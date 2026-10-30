@@ -1,0 +1,12 @@
+{
+  "name": "GClash",
+  "behavior": "Mod",
+  "space": "ui",
+  "components": {
+    "size": [1100, 720],
+    "html": { "resource": "page" }
+  },
+  "resources": {
+    "page": { "kind": "html", "path": "app.html" }
+  }
+}

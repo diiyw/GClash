@@ -1,0 +1,167 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// fetchClient downloads subscriptions. It never uses the mihomo dialer so the
+// download keeps working while the tunnel is switching modes.
+var fetchClient = &http.Client{Timeout: 30 * time.Second}
+
+// FetchSubscription downloads and parses a subscription URL into nodes.
+func FetchSubscription(ctx context.Context, sub Subscription) ([]Node, error) {
+	nodes, _, err := FetchSubscriptionDocument(ctx, sub)
+	return nodes, err
+}
+
+// SubscriptionUserInfo carries the quota a subscription server reports in its
+// Subscription-Userinfo response header.
+type SubscriptionUserInfo struct {
+	Upload   int64
+	Download int64
+	Total    int64
+	Expire   int64 // unix seconds, 0 when the server does not say
+}
+
+// FetchSubscriptionDocument also returns the proxy-groups the document shipped,
+// which nodes may reference through dialer-proxy.
+func FetchSubscriptionDocument(ctx context.Context, sub Subscription) ([]Node, []Group, error) {
+	nodes, groups, _, _, _, err := downloadSubscription(ctx, sub)
+	return nodes, groups, err
+}
+
+// downloadSubscription fetches the document and reports the file name the
+// server gave it, which is what the subscription is labelled with.
+func downloadSubscription(ctx context.Context, sub Subscription) ([]Node, []Group, []string, string, SubscriptionUserInfo, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sub.URL, nil)
+	if err != nil {
+		return nil, nil, nil, "", SubscriptionUserInfo{}, err
+	}
+	request.Header.Set("User-Agent", "GClash/1.0 (mihomo)")
+	response, err := fetchClient.Do(request)
+	if err != nil {
+		return nil, nil, nil, "", SubscriptionUserInfo{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, nil, nil, "", SubscriptionUserInfo{}, fmt.Errorf("gclash: subscription %s returned HTTP %d", sub.Name, response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+	if err != nil {
+		return nil, nil, nil, "", SubscriptionUserInfo{}, err
+	}
+	nodes, groups, rules, err := ParseSubscriptionDocument(body)
+	if err != nil {
+		return nil, nil, nil, "", SubscriptionUserInfo{}, err
+	}
+	for index := range nodes {
+		// Original keeps the provider name so a user rename survives the next
+		// refresh; Name is what the UI and the core see.
+		nodes[index].Original = nodes[index].Name
+		nodes[index].Name = sub.renameNode(nodes[index].Name)
+		nodes[index].ID = newID() + "-" + fmt.Sprint(index)
+		nodes[index].SubID = sub.ID
+		nodes[index].Created = time.Now()
+	}
+	// Group members reference node names, so they follow the rename.
+	for index := range groups {
+		for member, name := range groups[index].Proxies {
+			groups[index].Proxies[member] = sub.renameNode(name)
+		}
+	}
+	info := parseSubscriptionUserinfo(response.Header.Get("Subscription-Userinfo"))
+	return nodes, groups, rules, documentName(response, sub), info, nil
+}
+
+// parseSubscriptionUserinfo reads the quota header most subscription servers
+// send: "upload=1234; download=5678; total=1000; expire=1712345678".
+func parseSubscriptionUserinfo(header string) SubscriptionUserInfo {
+	var info SubscriptionUserInfo
+	for _, part := range strings.Split(header, ";") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		number, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "upload":
+			info.Upload = number
+		case "download":
+			info.Download = number
+		case "total":
+			info.Total = number
+		case "expire":
+			info.Expire = number
+		}
+	}
+	return info
+}
+
+// documentName is the name of the downloaded document: the server's
+// Content-Disposition file name when there is one, otherwise the last segment
+// of the URL. Either way the subscription is labelled with a file name instead
+// of its URL.
+func documentName(response *http.Response, sub Subscription) string {
+	if _, params, err := mime.ParseMediaType(response.Header.Get("Content-Disposition")); err == nil {
+		if name := sanitizeFileName(params["filename"]); name != "" {
+			return name
+		}
+	}
+	return SubscriptionName(sub.URL)
+}
+
+// sanitizeFileName keeps a header value usable as a label.
+func sanitizeFileName(raw string) string {
+	name := strings.Trim(strings.TrimSpace(raw), `"'`)
+	if index := strings.LastIndexAny(name, `/\`); index >= 0 {
+		name = name[index+1:]
+	}
+	return strings.TrimSpace(name)
+}
+
+// RefreshSubscription downloads the subscription and stores its nodes.
+func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, error) {
+	state := e.store.Snapshot()
+	var target Subscription
+	found := false
+	for _, sub := range state.Subscriptions {
+		if sub.ID == id {
+			target, found = sub, true
+			break
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("gclash: subscription %s does not exist", id)
+	}
+	nodes, groups, rules, file, info, err := downloadSubscription(ctx, target)
+	if err != nil {
+		e.setError(err)
+		_ = e.store.SetSubscriptionError(id, err)
+		return nil, err
+	}
+	// The label follows the downloaded file name while the user has not picked
+	// one, so the card never shows a long URL.
+	if err := e.store.SetSubscriptionFileName(id, file); err != nil {
+		return nil, err
+	}
+	if err := e.store.SetSubscriptionUserInfo(id, info); err != nil {
+		return nil, err
+	}
+	if err := e.store.ReplaceSubscriptionNodesWithGroups(id, nodes, groups, rules); err != nil {
+		return nil, err
+	}
+	if err := e.Apply(); err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}

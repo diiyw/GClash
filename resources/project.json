@@ -1,0 +1,22 @@
+{
+  "entry": "main.json",
+  "scenes": [
+    "main.json"
+  ],
+  "clearColor": "#14161b",
+  "window": {
+    "width": 1100,
+    "height": 720,
+    "title": "GClash",
+    "icon": "",
+    "vsync": null,
+    "fps": null,
+    "tps": null
+  },
+  "viewport": {
+    "width": 1100,
+    "height": 720,
+    "mode": "contain"
+  },
+  "engine": {}
+}

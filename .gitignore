@@ -1,0 +1,7 @@
+/gclash
+/gclash.exe
+*.test
+# runtime data written next to a locally built binary
+config.yaml
+mihomo.log
+mihomo.pid

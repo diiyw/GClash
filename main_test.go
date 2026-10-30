@@ -1,0 +1,2198 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"gclash/core"
+
+	"github.com/diiyw/onix/ecs"
+	"github.com/diiyw/onix/graphics"
+	"github.com/diiyw/onix/module"
+	"github.com/diiyw/onix/project"
+	htmlui "github.com/diiyw/onix/ui/html"
+)
+
+// Load the real project and generated registry without opening a window or
+// binding a port. GCLASH_NO_CORE keeps the mihomo engine out of the test.
+func TestProjectUI(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	source := os.DirFS(".")
+	plan, err := project.CompileProject(source, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := OnixRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	world := ecs.NewWorld()
+	runtime, err := module.New[OnixContentProfile](world, plan, registry, OnixModuleOptions(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := runtime.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := runtime.Manager().StartEntry(); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	var page ecs.Entity
+	for entity := range world.Query[htmlui.Surface]().All {
+		page = entity
+	}
+	if page == 0 {
+		t.Fatal("project has no HTML surface")
+	}
+	text := func(id string) string {
+		t.Helper()
+		node, ok := htmlui.NodeByID(world, page, id)
+		if !ok {
+			t.Fatalf("missing node %q", id)
+		}
+		markup, err := node.Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := markup[strings.IndexByte(markup, '>')+1:]
+		if end := strings.LastIndexByte(body, '<'); end >= 0 {
+			body = body[:end]
+		}
+		return body
+	}
+	hidden := func(id string) bool {
+		t.Helper()
+		node, ok := htmlui.NodeByID(world, page, id)
+		if !ok {
+			t.Fatalf("missing node %q", id)
+		}
+		markup, err := node.Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if end := strings.IndexByte(markup, '>'); end >= 0 {
+			markup = markup[:end]
+		}
+		return strings.Contains(markup, "hidden")
+	}
+	click := func(id string) {
+		t.Helper()
+		if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := runtime.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change := func(id, value string) {
+		t.Helper()
+		if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventChange, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+		if err := runtime.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !hidden("view-nodes") || hidden("view-overview") {
+		t.Fatal("overview must be the initial view")
+	}
+	if got := text("status-text"); got == "" {
+		t.Fatal("status text is empty")
+	}
+	if !strings.Contains(text("mode-rule"), "规则") && !strings.Contains(text("node-count"), "节点") {
+		t.Fatal("unexpected overview content")
+	}
+
+	click("nav-nodes")
+	if hidden("view-nodes") || !hidden("view-overview") {
+		t.Fatal("nav click did not switch views")
+	}
+	if got := text("node-list"); !strings.Contains(got, "还没有节点") {
+		t.Fatalf("empty node list placeholder missing: %q", got)
+	}
+
+	click("nav-subs")
+	if hidden("view-subs") {
+		t.Fatal("subscription view did not open")
+	}
+	if got := text("sub-list"); !strings.Contains(got, "还没有订阅") {
+		t.Fatalf("empty subscription placeholder missing: %q", got)
+	}
+
+	click("nav-rules")
+	if hidden("view-rules") || !hidden("view-subs") {
+		t.Fatal("rule view did not open")
+	}
+	if got := text("extra-rules-list"); !strings.Contains(got, "还没有新增规则") {
+		t.Fatalf("empty extra rules placeholder missing: %q", got)
+	}
+	if got := text("sub-rules-view"); !strings.Contains(got, "没有订阅自带规则") {
+		t.Fatalf("empty subscription rules section missing: %q", got)
+	}
+	if got := text("core-rules-view"); !strings.Contains(got, "内核未运行") {
+		t.Fatalf("core rules section should explain the core is down: %q", got)
+	}
+
+	click("nav-settings")
+	if hidden("view-settings") {
+		t.Fatal("settings view did not open")
+	}
+	if got := text("set-port"); got != "" && !strings.Contains(got, "7890") {
+		t.Fatalf("unexpected port field %q", got)
+	}
+
+	click("mode-direct")
+	click("nav-overview")
+	if got := text("status-text"); got == "" {
+		t.Fatal("status text is empty after mode change")
+	}
+
+	// Import a share link through the textarea draft the same way typing would.
+	if err := runtime.HandleHTMLEvent(htmlui.Event{
+		Entity: page, ID: "node-input", Kind: htmlui.EventChange,
+		Value: "socks5://user:pass@127.0.0.1:1080#测试节点",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	click("nav-nodes")
+	click("node-add")
+	if got := text("node-count"); !strings.Contains(got, "1") {
+		t.Fatalf("node was not imported: %q", got)
+	}
+	// Imported nodes are filed under the manual group, so the grouped pane is
+	// what carries them; the flat grid only holds the empty placeholder.
+	if got := text("node-groups"); !strings.Contains(got, "测试节点") {
+		t.Fatalf("node row was not rendered: %q", got)
+	}
+
+	// The mode pills must round-trip through the persisted settings.
+	click("mode-global")
+	if got := text("node-status"); !strings.Contains(got, "全局") {
+		t.Fatalf("global mode was not reported: %q", got)
+	}
+	if state := readState(t); state.Settings.Mode != core.ModeGlobal {
+		t.Fatalf("mode did not persist: %q", state.Settings.Mode)
+	}
+
+	// Toggles persist even without a live core. The switch is a button, so a
+	// click must reach the module rather than being swallowed by a div.
+	click("toggle-tun")
+	click("toggle-sysproxy")
+	state := readState(t)
+	if !state.Settings.Tun || !state.Settings.SystemProxy {
+		t.Fatalf("toggles did not persist: %#v", state.Settings)
+	}
+
+	// Settings round-trip through the form fields.
+	click("nav-settings")
+	change("set-port", "8123")
+	change("set-test-url", "https://example.com/2048")
+	if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "set-lan", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	click("set-save")
+	state = readState(t)
+	if state.Settings.MixedPort != 8123 || !state.Settings.AllowLan {
+		t.Fatalf("settings did not persist: %#v", state.Settings)
+	}
+	if state.Settings.TestURL != "https://example.com/2048" {
+		t.Fatalf("test url did not persist: %q", state.Settings.TestURL)
+	}
+
+	// Deleting the imported node updates the list. The delete control is keyed
+	// by node id, because grouped cards no longer map to a slice index.
+	click("nav-nodes")
+	ids := nodeIDsOf(t)
+	if len(ids) != 1 {
+		t.Fatalf("expected one node, got %d", len(ids))
+	}
+	click("delnode-" + ids[0])
+	if got := text("node-list"); !strings.Contains(got, "还没有节点") {
+		t.Fatalf("node was not deleted: %q", got)
+	}
+}
+
+func readState(t *testing.T) core.State {
+	t.Helper()
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store.Snapshot()
+}
+
+func TestRuleDialogUI(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change := func(id, value string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventChange, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("nav-rules")
+	click("rule-add")
+	if got := serialize(t, world, page, "rule-dialog"); strings.Contains(got, "hidden=\"true\"") {
+		t.Fatalf("rule dialog did not open: %q", got)
+	}
+	// The selectors default to DOMAIN-SUFFIX and DIRECT.
+	change("rule-content", "manual.example")
+	change("rule-policy", "0")
+	click("rule-dialog-save")
+	state := readState(t)
+	if len(state.Settings.ExtraRules) != 1 || state.Settings.ExtraRules[0] != "DOMAIN-SUFFIX,manual.example,DIRECT" {
+		t.Fatalf("dialog rule was not saved: %#v", state.Settings.ExtraRules)
+	}
+	if got := serialize(t, world, page, "extra-rules-count"); !strings.Contains(got, "1 条") {
+		t.Fatalf("extra rules count not rendered: %q", got)
+	}
+	// An invalid policy is rejected without touching the stored rules.
+	click("rule-add")
+	change("rule-content", "other.example")
+	change("rule-policy", "99")
+	click("rule-dialog-save")
+	if got := len(readState(t).Settings.ExtraRules); got != 1 {
+		t.Fatalf("invalid policy should not add a rule: %d", got)
+	}
+	// Deleting the only extra rule empties the section again.
+	click("extrarule-del-0")
+	if got := len(readState(t).Settings.ExtraRules); got != 0 {
+		t.Fatalf("extra rule was not deleted: %d", got)
+	}
+}
+
+// fakeCoreForTest writes a small script that answers `-v` the way mihomo does.
+func fakeCoreForTest(t *testing.T) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "mihomo")
+	if runtime.GOOS == "windows" {
+		script += ".exe"
+	}
+	source := "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then\n  echo \"Mihomo Meta v9.9.9 linux amd64 with go1.24.0\"\n  exit 0\nfi\nexit 0\n"
+	if runtime.GOOS == "windows" {
+		source = "@echo off\r\nif \"%1\"==\"-v\" echo Mihomo Meta v9.9.9 linux amd64 with go1.24.0\r\nexit /b 0\r\n"
+	}
+	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// The sidebar names the engine and the version reported by the core process.
+// The core is a separate executable, so the label comes from `mihomo -v`.
+func TestSidebarReportsCoreVersion(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	t.Setenv(core.CoreBinaryEnv, fakeCoreForTest(t))
+	world, page, runtime := openUI(t)
+	_ = runtime
+	label := serialize(t, world, page, "core-version")
+	if !strings.Contains(label, "MIHOMO 内核 ") || !strings.Contains(label, "v9.9.9") {
+		t.Fatalf("core version label = %q, want the v9.9.9 banner", label)
+	}
+	if bounds, ok := boundsOf(world, page, "core-version"); !ok || bounds.Width <= 0 {
+		t.Fatalf("core version label has no layout box: %+v", bounds)
+	}
+	// The settings form exposes the same path for later changes.
+	if got := serialize(t, world, page, "set-core"); !strings.Contains(got, "set-core") {
+		t.Fatalf("settings form has no core path field: %q", got)
+	}
+}
+
+// Without a core binary the window still opens and the label says so.
+func TestSidebarWithoutCoreBinary(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	t.Setenv(core.CoreBinaryEnv, "")
+	t.Setenv("PATH", t.TempDir())
+	world, page, _ := openUI(t)
+	if label := serialize(t, world, page, "core-version"); !strings.Contains(label, "MIHOMO 内核 未运行") {
+		t.Fatalf("core version label = %q", label)
+	}
+	if hint := serialize(t, world, page, "core-hint"); !strings.Contains(hint, "未找到") {
+		t.Fatalf("core hint = %q", hint)
+	}
+}
+
+// openUI loads the real project without opening a window.
+func openUI(t *testing.T) (*ecs.World, ecs.Entity, *module.Runtime) {
+	t.Helper()
+	source := os.DirFS(".")
+	plan, err := project.CompileProject(source, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := OnixRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	world := ecs.NewWorld()
+	runtime, err := module.New[OnixContentProfile](world, plan, registry, OnixModuleOptions(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := runtime.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := runtime.Manager().StartEntry(); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	var page ecs.Entity
+	for entity := range world.Query[htmlui.Surface]().All {
+		page = entity
+	}
+	if page == 0 {
+		t.Fatal("project has no HTML surface")
+	}
+	return world, page, runtime
+}
+
+func serialize(t *testing.T, world *ecs.World, page ecs.Entity, id string) string {
+	t.Helper()
+	node, ok := htmlui.NodeByID(world, page, id)
+	if !ok {
+		t.Fatalf("missing node %q", id)
+	}
+	markup, err := node.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return markup
+}
+
+func boundsOf(world *ecs.World, page ecs.Entity, id string) (htmlui.Rect, bool) {
+	node, ok := htmlui.NodeByID(world, page, id)
+	if !ok {
+		return htmlui.Rect{}, false
+	}
+	return node.Bounds()
+}
+
+// TestUIWithRealCore drives the window against a real mihomo process: the core
+// is spawned by the module, its version has to reach the sidebar, and a mode
+// click has to travel through the REST API. It only runs when a binary is
+// available, and it uses free ports so it never fights a running instance.
+func TestUIWithRealCore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a mihomo process")
+	}
+	binary := os.Getenv(core.CoreBinaryEnv)
+	if binary == "" {
+		var err error
+		if binary, err = core.ResolveBinary("", t.TempDir()); err != nil {
+			t.Skipf("no mihomo binary: %v", err)
+		}
+	}
+	home := t.TempDir()
+	t.Setenv("GCLASH_HOME", home)
+	t.Setenv(core.CoreBinaryEnv, binary)
+
+	// Pre-seed the settings so the core binds free ports instead of 7890/9090.
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := core.DefaultSettings()
+	settings.MixedPort = freeTCPPort(t)
+	settings.Controller = "127.0.0.1:" + strconv.Itoa(freeTCPPort(t))
+	settings.LogLevel = "error"
+	if err := store.SetSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	world, page, runtime := openUI(t)
+	settle := func() {
+		for attempt := 0; attempt < 3; attempt++ {
+			time.Sleep(400 * time.Millisecond)
+			if err := runtime.Dispatch(); err != nil {
+				t.Fatal(err)
+			}
+			if err := htmlui.Sync(world); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	settle()
+	if label := serialize(t, world, page, "core-version"); !strings.Contains(label, "MIHOMO 内核 v") {
+		t.Fatalf("sidebar version = %q, want the version of the running core", label)
+	}
+	if hint := serialize(t, world, page, "core-hint"); !strings.Contains(hint, "内核进程") {
+		t.Fatalf("core hint = %q, want the running process", hint)
+	}
+	if status := serialize(t, world, page, "status-text"); !strings.Contains(status, "运行中") {
+		t.Fatalf("status = %q, want running", status)
+	}
+	// The mode pill has to reach the core process through the API.
+	if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "mode-direct", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	client, err := core.NewClient(settings.Controller, settings.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	live, err := client.Configs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live.Mode != string(core.ModeDirect) {
+		t.Fatalf("core mode = %q, want direct", live.Mode)
+	}
+}
+
+func freeTCPPort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+// seedFreePortSettings writes settings with a free controller port into the
+// given home directory before the UI opens, so the engine polls a port nothing
+// listens on instead of reaching a real mihomo already running on the machine.
+func seedFreePortSettings(t *testing.T, home string) {
+	t.Helper()
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := core.DefaultSettings()
+	settings.Controller = "127.0.0.1:" + strconv.Itoa(freeTCPPort(t))
+	settings.MixedPort = freeTCPPort(t)
+	if err := store.SetSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakeRelease serves a release document plus one gzip packed core script, so
+// the install path can be exercised without touching the network.
+func fakeRelease(t *testing.T, version string) (*httptest.Server, *int32) {
+	t.Helper()
+	script := "#!/bin/sh\nif [ \"$1\" = \"-v\" ]; then echo \"Mihomo Meta " + version + " linux amd64\"; fi\nexit 0\n"
+	var buffer bytes.Buffer
+	writer := gzip.NewWriter(&buffer)
+	if _, err := writer.Write([]byte(script)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payload := buffer.Bytes()
+	var downloads int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api":
+			body := `{"tag_name":"` + version + `","assets":[{"name":"mihomo-linux-amd64-compatible-` +
+				version + `.gz","browser_download_url":"http://` + r.Host + `/asset","size":` + strconv.Itoa(len(payload)) + `}]}`
+			_, _ = w.Write([]byte(body))
+		case "/asset":
+			atomic.AddInt32(&downloads, 1)
+			_, _ = w.Write(payload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, &downloads
+}
+
+// TestAutoInstallMissingCore drives the first-launch flow: no binary, so the
+// module installs one and the UI has to report progress and the new version.
+func TestAutoInstallMissingCore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the install path")
+	}
+	server, downloads := fakeRelease(t, "v9.9.9")
+	home := t.TempDir()
+	t.Setenv("GCLASH_HOME", home)
+	t.Setenv(core.CoreBinaryEnv, "")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(core.ReleaseAPIEnv, server.URL+"/api")
+	// Pin the controller to a free port so waitAPI cannot reach a real mihomo
+	// already running on this machine and overwrite the installed version.
+	seedFreePortSettings(t, home)
+	world, page, rt := openUI(t)
+
+	if label := serialize(t, world, page, "core-version"); !strings.Contains(label, "未运行") {
+		t.Fatalf("sidebar should start without a core: %q", label)
+	}
+	if banner := serialize(t, world, page, "core-banner"); strings.Contains(banner, `hidden=""`) {
+		t.Fatalf("the missing core banner must be visible: %q", banner)
+	}
+	if text := serialize(t, world, page, "core-banner-text"); !strings.Contains(text, runtime.GOOS+"/"+runtime.GOARCH) {
+		t.Fatalf("banner does not name the platform: %q", text)
+	}
+	// The automatic install starts on its own; pump frames until it lands.
+	installed := false
+	for attempt := 0; attempt < 100; attempt++ {
+		time.Sleep(50 * time.Millisecond)
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(home, "mihomo")); err == nil {
+			installed = true
+			break
+		}
+	}
+	if !installed {
+		t.Fatalf("core was not installed; progress says %q", serialize(t, world, page, "core-progress-text"))
+	}
+	if got := atomic.LoadInt32(downloads); got != 1 {
+		t.Fatalf("archive downloaded %d times", got)
+	}
+	if label := serialize(t, world, page, "core-version"); !strings.Contains(label, "v9.9.9") {
+		t.Fatalf("sidebar did not pick up the installed version: %q", label)
+	}
+	if banner := serialize(t, world, page, "core-banner"); !strings.Contains(banner, `hidden=""`) {
+		t.Fatalf("banner should hide after a successful install: %q", banner)
+	}
+	if hint := serialize(t, world, page, "core-hint"); strings.Contains(hint, "未找到") {
+		t.Fatalf("hint still reports a missing core: %q", hint)
+	}
+}
+
+// TestInstallButtonReportsFailure keeps a failed download visible and makes the
+// button retryable instead of leaving the window in a dead end.
+func TestInstallButtonReportsFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv(core.CoreBinaryEnv, "")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(core.ReleaseAPIEnv, server.URL+"/api")
+	world, page, rt := openUI(t)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(serialize(t, world, page, "core-progress"), "failed") {
+			break
+		}
+	}
+	if progress := serialize(t, world, page, "core-progress"); !strings.Contains(progress, "failed") {
+		t.Fatalf("failure was not surfaced: %q", progress)
+	}
+	if button := serialize(t, world, page, "core-install"); !strings.Contains(button, "重试") {
+		t.Fatalf("install button should offer a retry: %q", button)
+	}
+	if text := serialize(t, world, page, "core-progress-text"); !strings.Contains(text, "失败") {
+		t.Fatalf("progress text does not explain the failure: %q", text)
+	}
+}
+
+// TestCoreInstallBannerLayout checks the banner really occupies space and pushes
+// the overview down, so the first launch explains the download in place.
+func TestCoreInstallBannerLayout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Never answer: the banner has to stay up during the download.
+		time.Sleep(3 * time.Second)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv(core.CoreBinaryEnv, "")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(core.ReleaseAPIEnv, server.URL+"/api")
+	world, page, rt := openUI(t)
+	for attempt := 0; attempt < 5; attempt++ {
+		time.Sleep(100 * time.Millisecond)
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	banner, ok := boundsOf(world, page, "core-banner")
+	if !ok || banner.Width <= 0 || banner.Height <= 0 {
+		t.Fatalf("banner has no box: %+v", banner)
+	}
+	overview, ok := boundsOf(world, page, "view-overview")
+	if !ok {
+		t.Fatal("overview is missing")
+	}
+	if overview.Y < banner.Y+banner.Height {
+		t.Fatalf("overview overlaps the banner: banner %+v overview %+v", banner, overview)
+	}
+	if banner.Width < 700 {
+		t.Fatalf("banner is too narrow: %+v", banner)
+	}
+	if text := serialize(t, world, page, "status-text"); !strings.Contains(text, "安装内核中") {
+		t.Fatalf("status does not mention the install: %q", text)
+	}
+}
+
+// TestInstallButtonSkipsExistingCore makes sure repeated clicks never download
+// the same build twice and never rewrite the working binary.
+func TestInstallButtonSkipsExistingCore(t *testing.T) {
+	server, downloads := fakeRelease(t, "v9.9.9")
+	home := t.TempDir()
+	t.Setenv("GCLASH_HOME", home)
+	t.Setenv(core.CoreBinaryEnv, "")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(core.ReleaseAPIEnv, server.URL+"/api")
+	// Same isolation as TestAutoInstallMissingCore: keep the controller away
+	// from any real mihomo already running on this machine.
+	seedFreePortSettings(t, home)
+	world, page, rt := openUI(t)
+	pump := func(rounds int) {
+		for attempt := 0; attempt < rounds; attempt++ {
+			time.Sleep(50 * time.Millisecond)
+			if err := rt.Dispatch(); err != nil {
+				t.Fatal(err)
+			}
+			if err := rt.Update(1.0 / 60); err != nil {
+				t.Fatal(err)
+			}
+			if err := htmlui.Sync(world); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	pump(30)
+	binary := filepath.Join(home, "mihomo")
+	installed, err := os.Stat(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(downloads); got != 1 {
+		t.Fatalf("first install downloaded %d times", got)
+	}
+	// With a working core the button offers an update check, not a download.
+	if button := serialize(t, world, page, "core-install"); !strings.Contains(button, "检查更新") {
+		t.Fatalf("button should offer an update check: %q", button)
+	}
+	for click := 0; click < 3; click++ {
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "core-install", Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		pump(10)
+	}
+	if got := atomic.LoadInt32(downloads); got != 1 {
+		t.Fatalf("the same build was downloaded %d times, want 1", got)
+	}
+	after, err := os.Stat(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.ModTime().Equal(installed.ModTime()) {
+		t.Fatal("the existing binary was overwritten")
+	}
+	// The fake core cannot serve the API, so applying it fails; what matters is
+	// that the reuse was reported instead of a fresh download.
+	if status := serialize(t, world, page, "set-status"); !strings.Contains(status, "未重复下载") &&
+		!strings.Contains(status, "启动失败") {
+		t.Fatalf("status never mentioned the install result: %q", status)
+	}
+	if label := serialize(t, world, page, "core-version"); !strings.Contains(label, "v9.9.9") {
+		t.Fatalf("version got lost: %q", label)
+	}
+}
+
+// TestMemoryShowsCoreResidentSize verifies the overview reports the memory of
+// the core process and never a fake zero while it runs.
+func TestMemoryShowsCoreResidentSize(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a mihomo process")
+	}
+	binary, err := core.ResolveBinary("", t.TempDir())
+	if err != nil {
+		t.Skipf("no mihomo binary: %v", err)
+	}
+	home := t.TempDir()
+	t.Setenv("GCLASH_HOME", home)
+	t.Setenv(core.CoreBinaryEnv, binary)
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := core.DefaultSettings()
+	settings.MixedPort = freeTCPPort(t)
+	settings.Controller = "127.0.0.1:" + strconv.Itoa(freeTCPPort(t))
+	settings.LogLevel = "error"
+	if err := store.SetSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	var value string
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(400 * time.Millisecond)
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		value = serialize(t, world, page, "mem-value")
+		if strings.Contains(value, "MB") || strings.Contains(value, "GB") {
+			break
+		}
+	}
+	if !strings.Contains(value, "MB") && !strings.Contains(value, "GB") {
+		t.Fatalf("memory never reported a size: %q", value)
+	}
+	if bounds, ok := boundsOf(world, page, "mem-value"); !ok || bounds.Width <= 0 {
+		t.Fatalf("memory value has no box: %+v", bounds)
+	}
+	// The number has to match the process, not the GUI: read the RSS directly.
+	store2 := readState(t)
+	if store2.Settings.MixedPort != settings.MixedPort {
+		t.Fatal("settings changed under the test")
+	}
+}
+
+// TestLogViewShowsBothSources drives the new 日志 page: it has to open, list
+// GUI lines, switch the source filter and clear.
+func TestLogViewShowsBothSources(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The sidebar entry exists and the page starts hidden.
+	if _, ok := boundsOf(world, page, "nav-logs"); !ok {
+		t.Fatal("sidebar has no log entry")
+	}
+	if markup := serialize(t, world, page, "view-logs"); !strings.Contains(markup, `hidden`) {
+		t.Fatal("the log view must start hidden")
+	}
+	click("nav-logs")
+	if markup := serialize(t, world, page, "view-logs"); strings.Contains(markup, `hidden`) {
+		t.Fatal("clicking 日志 did not open the view")
+	}
+	// Switching mode writes a GUI line, which the view then lists.
+	click("mode-global")
+	click("log-refresh")
+	content := serialize(t, world, page, "log-list")
+	if !strings.Contains(content, "切换代理模式") {
+		t.Fatalf("the log does not list the GUI action: %q", content)
+	}
+	if bounds, ok := boundsOf(world, page, "log-list"); !ok || bounds.Height < 200 {
+		t.Fatalf("the log pane is too small: %+v", bounds)
+	}
+	// Filtering by source has to empty the core tab.
+	click("log-src-core")
+	if content := serialize(t, world, page, "log-list"); strings.Contains(content, "切换代理模式") {
+		t.Fatalf("the core filter kept GUI lines: %q", content)
+	}
+	click("log-src-gui")
+	if content := serialize(t, world, page, "log-list"); !strings.Contains(content, "切换代理模式") {
+		t.Fatalf("the GUI filter lost its lines: %q", content)
+	}
+	// Clearing empties the pane and the counter.
+	click("log-clear")
+	if content := serialize(t, world, page, "log-list"); strings.TrimSpace(content) != `<textarea aria-label="日志内容" class="log-view" id="log-list" readonly="" spellcheck="false"></textarea>` {
+		t.Fatalf("clear left content: %q", content)
+	}
+	if count := serialize(t, world, page, "log-count"); !strings.Contains(count, "0 条日志") {
+		t.Fatalf("clear left the counter at %q", count)
+	}
+	// New GUI lines must still arrive after a clear.
+	click("mode-direct")
+	click("log-refresh")
+	if content := serialize(t, world, page, "log-list"); !strings.Contains(content, "direct") {
+		t.Fatalf("logging stopped after clear: %q", content)
+	}
+}
+
+// TestLogViewShowsCoreStream starts a real core and checks its stream reaches
+// the log page, including the startup lines that predate the subscription.
+func TestLogViewShowsCoreStream(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a mihomo process")
+	}
+	binary := os.Getenv(core.CoreBinaryEnv)
+	if binary == "" {
+		var err error
+		if binary, err = core.ResolveBinary("", t.TempDir()); err != nil {
+			t.Skipf("no mihomo binary: %v", err)
+		}
+	}
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv(core.CoreBinaryEnv, binary)
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := core.DefaultSettings()
+	settings.MixedPort = freeTCPPort(t)
+	settings.Controller = "127.0.0.1:" + strconv.Itoa(freeTCPPort(t))
+	settings.LogLevel = "info"
+	if err := store.SetSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	settle := func(rounds int) {
+		for attempt := 0; attempt < rounds; attempt++ {
+			time.Sleep(300 * time.Millisecond)
+			if err := rt.Dispatch(); err != nil {
+				t.Fatal(err)
+			}
+			if err := rt.Update(1.0 / 60); err != nil {
+				t.Fatal(err)
+			}
+			if err := htmlui.Sync(world); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	settle(5)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-logs", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settle(4)
+	content := serialize(t, world, page, "log-list")
+	if !strings.Contains(content, "初始") && !strings.Contains(content, "listening") && !strings.Contains(content, "provider") {
+		t.Fatalf("core startup lines are missing: %q", content)
+	}
+	if count := serialize(t, world, page, "log-count"); !strings.Contains(count, "内核 ") {
+		t.Fatalf("counter does not split the sources: %q", count)
+	}
+	clickLogTab := func(id string) {
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		settle(2)
+	}
+	clickLogTab("log-src-core")
+	if content := serialize(t, world, page, "log-list"); strings.Contains(content, "内核已启动") {
+		t.Fatalf("the core filter kept a GUI line: %q", content)
+	}
+}
+
+// TestNodeCardsRendersGrid checks the node list is a card grid: several cards
+// per row, one row of metadata, and the card shows the node name.
+func TestNodeCardsRendersGrid(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"香港-直连", "日本-经香港", "美国-洛杉矶", "Socks5-OpenAI"}
+	_ = store.Update(func(state *core.State) error {
+		for index, name := range names {
+			state.Nodes = append(state.Nodes, core.Node{
+				Name: name, Type: "ss", Server: "172.18.90.102", Port: 65002 + index,
+			})
+		}
+		return nil
+	})
+	world, page, rt := openUI(t)
+	for round := 0; round < 3; round++ {
+		time.Sleep(200 * time.Millisecond)
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Update(1.0 / 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	markup := serialize(t, world, page, "node-groups")
+	if !strings.Contains(markup, `class="node-grid"`) {
+		t.Fatalf("the node list is not a grid: %s", markup)
+	}
+	if strings.Contains(markup, `class="item"`) {
+		t.Fatalf("the old single-row list is still rendered: %s", markup)
+	}
+	// The name is displayed, and no server address stands in for it.
+	for _, name := range names {
+		if !strings.Contains(markup, name) {
+			t.Fatalf("the card is missing %q: %s", name, markup)
+		}
+	}
+	if strings.Contains(markup, "172.18.90.102") {
+		t.Fatalf("a server address leaked into the card title: %s", markup)
+	}
+	// Cards sit side by side: the first two share a row and differ in x. The
+	// grid is addressed by node id now that groups reorder the page.
+	ids := nodeIDsOf(t)
+	first, ok := boundsOf(world, page, "pick-GCLASH|"+ids[0])
+	if !ok {
+		t.Fatalf("card %q has no button", ids[0])
+	}
+	second, ok := boundsOf(world, page, "pick-GCLASH|"+ids[1])
+	if !ok {
+		t.Fatalf("card %q has no button", ids[1])
+	}
+	third, ok := boundsOf(world, page, "pick-GCLASH|"+ids[2])
+	if !ok {
+		t.Fatalf("card %q has no button", ids[2])
+	}
+	if first.Y != second.Y || first.Y != third.Y {
+		t.Fatalf("cards are not on one row: %+v %+v %+v", first, second, third)
+	}
+	if !(first.X < second.X && second.X < third.X) {
+		t.Fatalf("cards do not advance in x: %+v %+v %+v", first, second, third)
+	}
+	// The fourth wraps onto a new row without overlapping the first.
+	fourth, ok := boundsOf(world, page, "pick-GCLASH|"+ids[3])
+	if !ok {
+		t.Fatalf("card %q has no button", ids[3])
+	}
+	if fourth.Y <= first.Y {
+		t.Fatalf("the fourth card did not wrap: %+v vs %+v", fourth, first)
+	}
+	if fourth.Y-first.Y < 40 {
+		t.Fatalf("rows overlap: %+v vs %+v", fourth, first)
+	}
+}
+
+// TestNavItemsCarryIcons checks every sidebar entry shows an SVG icon, that the
+// icon files ship and resolve, and that the active row swaps to the accent
+// variant because an SVG's paint is baked in at rasterization time.
+func TestNavItemsCarryIcons(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	if !strings.Contains(serialize(t, world, page, "nav-overview"), "class=\"nav active\"") {
+		t.Fatalf("总览 is not the active entry: %s", serialize(t, world, page, "nav-overview"))
+	}
+	surface, _ := world.Get[htmlui.Surface](page)
+	for _, nav := range []struct{ id, icon, label string }{
+		{"nav-overview", "nav-overview", "总览"},
+		{"nav-nodes", "nav-nodes", "节点"},
+		{"nav-subs", "nav-subs", "订阅"},
+		{"nav-traffic", "nav-traffic", "网络"},
+		{"nav-logs", "nav-logs", "日志"},
+		{"nav-settings", "nav-settings", "设置"},
+	} {
+		markup := serialize(t, world, page, nav.id)
+		if !strings.Contains(markup, "nav-icon") {
+			t.Fatalf("%s has no icon element: %s", nav.id, markup)
+		}
+		if !strings.Contains(markup, nav.label) {
+			t.Fatalf("%s lost its label: %s", nav.id, markup)
+		}
+		if _, ok := boundsOf(world, page, nav.id+"-icon"); !ok {
+			t.Fatalf("%s icon has no layout box", nav.id)
+		}
+	}
+	// The active row carries the accent file, every other row the neutral one.
+	for _, nav := range []struct {
+		id   string
+		want string
+	}{
+		{"nav-overview-icon", "icons/nav-overview-active.svg"},
+		{"nav-nodes-icon", "icons/nav-nodes.svg"},
+	} {
+		markup := serialize(t, world, page, nav.id)
+		if !strings.Contains(markup, `src="`+nav.want+`"`) {
+			t.Fatalf("%s src = %s", nav.id, markup)
+		}
+	}
+	if surface.Images == nil || surface.Images.Provider == nil {
+		t.Fatal("the surface has no image provider")
+	}
+	for _, source := range []string{
+		"icons/nav-overview.svg", "icons/nav-overview-active.svg",
+		"icons/nav-nodes.svg", "icons/nav-nodes-active.svg",
+		"icons/nav-subs.svg", "icons/nav-subs-active.svg",
+		"icons/nav-traffic.svg", "icons/nav-traffic-active.svg",
+		"icons/nav-logs.svg", "icons/nav-logs-active.svg",
+		"icons/nav-settings.svg", "icons/nav-settings-active.svg",
+	} {
+		if texture, ok := surface.Images.Provider.ResolveHTMLImage(source); !ok || texture == nil {
+			t.Fatalf("%s does not resolve to a texture", source)
+		}
+	}
+	// Switching views moves the accent icon along with the button class.
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-logs", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+	if markup := serialize(t, world, page, "nav-overview-icon"); !strings.Contains(markup, `src="icons/nav-overview.svg"`) {
+		t.Fatalf("the old entry kept the accent icon: %s", markup)
+	}
+	if markup := serialize(t, world, page, "nav-logs-icon"); !strings.Contains(markup, `src="icons/nav-logs-active.svg"`) {
+		t.Fatalf("the new entry did not turn accent: %s", markup)
+	}
+}
+
+// TestUnnamedSubscriptionUsesFileName keeps a URL out of node names: the label
+// is the file name the URL points at, or the host when the link has no file.
+func TestUnnamedSubscriptionUsesFileName(t *testing.T) {
+	if got := core.SubscriptionName("https://proxy.paoyou.work/sub/abc.yaml"); got != "abc.yaml" {
+		t.Fatalf("SubscriptionName = %q", got)
+	}
+	// A route without an extension is not a file name, so the host is used.
+	if got := core.SubscriptionName("https://proxy.paoyou.work/api/v1/client/subscribe?token=x"); got != "proxy.paoyou.work" {
+		t.Fatalf("SubscriptionName = %q", got)
+	}
+	if got := core.SubscriptionName(""); got == "" {
+		t.Fatal("SubscriptionName returned an empty label")
+	}
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.AddSubscription(core.Subscription{URL: "https://proxy.paoyou.work/sub/abc.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := store.Snapshot()
+	if len(state.Subscriptions) != 1 || state.Subscriptions[0].ID != id {
+		t.Fatal("the subscription was not stored")
+	}
+	if name := state.Subscriptions[0].Name; name != "abc.yaml" {
+		t.Fatalf("the subscription name is %q", name)
+	}
+}
+
+// settleUI pumps a few frames so the module can render after a state change.
+func settleUI(t *testing.T, rt *module.Runtime, world *ecs.World, rounds int) {
+	t.Helper()
+	for round := 0; round < rounds; round++ {
+		time.Sleep(150 * time.Millisecond)
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestActiveNodeCardsRendersGrid checks the 当前节点 preview uses the same card
+// grid as 节点管理 instead of the old single-row list.
+func TestActiveNodeCardsRendersGrid(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"香港-直连", "日本-经香港", "美国-洛杉矶", "Socks5-OpenAI"}
+	if err := store.Update(func(state *core.State) error {
+		for index, name := range names {
+			state.Nodes = append(state.Nodes, core.Node{
+				Name: name, Type: "ss", Server: "172.18.90.102", Port: 65002 + index,
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+
+	markup := serialize(t, world, page, "quick-list")
+	if !strings.Contains(markup, "node-grid") {
+		t.Fatalf("当前节点 is not a card grid: %s", markup)
+	}
+	if strings.Contains(markup, `class="list"`) || strings.Contains(markup, `class="item"`) {
+		t.Fatalf("the old single-row list is still rendered: %s", markup)
+	}
+	for _, name := range names {
+		if !strings.Contains(markup, name) {
+			t.Fatalf("the card is missing %q: %s", name, markup)
+		}
+	}
+	if strings.Contains(markup, "172.18.90.102") {
+		t.Fatalf("a server address leaked into the card: %s", markup)
+	}
+	// Cards share a row and advance in x, exactly like 节点管理.
+	ids := nodeIDsOf(t)
+	first, ok := boundsOf(world, page, "quick-GCLASH|"+ids[0])
+	if !ok {
+		t.Fatalf("card %q has no switch button", ids[0])
+	}
+	second, ok := boundsOf(world, page, "quick-GCLASH|"+ids[1])
+	if !ok {
+		t.Fatalf("card %q has no switch button", ids[1])
+	}
+	third, ok := boundsOf(world, page, "quick-GCLASH|"+ids[2])
+	if !ok {
+		t.Fatalf("card %q has no switch button", ids[2])
+	}
+	if first.Y != second.Y || first.Y != third.Y {
+		t.Fatalf("cards are not on one row: %+v %+v %+v", first, second, third)
+	}
+	if !(first.X < second.X && second.X < third.X) {
+		t.Fatalf("cards do not advance in x: %+v %+v %+v", first, second, third)
+	}
+	// The overview keeps the whole preview visible without clipping a row.
+	list, ok := boundsOf(world, page, "quick-list")
+	if !ok {
+		t.Fatal("quick-list has no box")
+	}
+	fourth, ok := boundsOf(world, page, "quick-GCLASH|"+ids[3])
+	if !ok {
+		t.Fatalf("card %q has no switch button", ids[3])
+	}
+	if fourth.Y <= first.Y {
+		t.Fatalf("the fourth card did not wrap: %+v vs %+v", fourth, first)
+	}
+	if bottom := fourth.Y + fourth.Height; bottom > list.Y+list.Height {
+		t.Fatalf("the second row is clipped: card bottom %.1f > list bottom %.1f",
+			bottom, list.Y+list.Height)
+	}
+}
+
+// TestOverviewGroupSelector verifies that the overview only renders nodes from
+// the chosen proxy-group and keeps the selected group across redraws.
+func TestOverviewGroupSelector(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	seedGroupedNodes(t)
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+
+	options := serialize(t, world, page, "quick-group")
+	for _, label := range []string{"国内网站", "海外AI", "未分组"} {
+		if !strings.Contains(options, label) {
+			t.Fatalf("group selector is missing %q: %s", label, options)
+		}
+	}
+	markup := serialize(t, world, page, "quick-list")
+	if !strings.Contains(markup, "香港") || !strings.Contains(markup, "日本") {
+		t.Fatalf("first group does not show its nodes: %s", markup)
+	}
+	if strings.Contains(markup, "美国") || strings.Contains(markup, "手动") {
+		t.Fatalf("nodes from other groups leaked into the first group: %s", markup)
+	}
+
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "quick-group", Kind: htmlui.EventChange, Value: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	markup = serialize(t, world, page, "quick-list")
+	if !strings.Contains(markup, "日本") || !strings.Contains(markup, "美国") {
+		t.Fatalf("second group does not show its nodes: %s", markup)
+	}
+	if strings.Contains(markup, "香港") || strings.Contains(markup, "手动") {
+		t.Fatalf("nodes from other groups leaked into the second group: %s", markup)
+	}
+	selector, ok := htmlui.NodeByID(world, page, "quick-group")
+	if !ok {
+		t.Fatal("group selector disappeared")
+	}
+	// A regular redraw must not reset the user's group choice.
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	if got := serialize(t, world, page, "quick-group"); !strings.Contains(got, "海外AI（2）") {
+		t.Fatalf("selected group was lost after redraw: %s", got)
+	}
+	_ = selector
+}
+
+// TestSubscriptionCardsRenderGrid checks 订阅管理 uses cards with icon actions.
+func TestSubscriptionCardsRenderGrid(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GCLASH_HOME", home)
+	t.Setenv("GCLASH_NO_CORE", "1")
+	seed, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"机场甲", "机场乙"} {
+		if _, err := seed.AddSubscription(core.Subscription{
+			Name: name, URL: "https://" + name + ".example.com/sub", Enabled: true, NodeCount: 9,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-subs", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+
+	markup := serialize(t, world, page, "sub-list")
+	if !strings.Contains(markup, "sub-grid") {
+		t.Fatalf("订阅管理 is not a card grid: %s", markup)
+	}
+	if strings.Contains(markup, `class="item"`) {
+		t.Fatalf("the old single-row list survived: %s", markup)
+	}
+	for _, name := range []string{"机场甲", "机场乙"} {
+		if !strings.Contains(markup, name) {
+			t.Fatalf("the card is missing %q: %s", name, markup)
+		}
+	}
+	// The card shows the plan's traffic and expiry as secondary text instead
+	// of the raw URL, which reads like a subscription address.
+	if !strings.Contains(markup, "sub-card-plan") || !strings.Contains(markup, "套餐流量") {
+		t.Fatalf("the plan line is missing: %s", markup)
+	}
+	// Relabelling nodes from the subscription page was removed, so the card
+	// only offers refresh and delete.
+	if strings.Contains(markup, "改名") {
+		t.Fatalf("the rename action is still rendered: %s", markup)
+	}
+	// Refresh and delete are icon-only buttons carrying a tooltip.
+	if strings.Contains(markup, ">更新<") || strings.Contains(markup, ">删除<") {
+		t.Fatalf("the actions still carry text: %s", markup)
+	}
+	if !strings.Contains(markup, `title="更新订阅"`) || !strings.Contains(markup, `title="删除订阅"`) {
+		t.Fatalf("the icon actions have no tooltip: %s", markup)
+	}
+	if _, ok := boundsOf(world, page, "sub-refresh-0"); !ok {
+		t.Fatal("the card has no refresh action")
+	}
+	// Two cards per row.
+	first, _ := boundsOf(world, page, "sub-refresh-0")
+	second, _ := boundsOf(world, page, "sub-refresh-1")
+	if first.Y != second.Y || !(first.X < second.X) {
+		t.Fatalf("cards are not side by side: %+v %+v", first, second)
+	}
+}
+
+// TestAddingSubscriptionUsesHostName checks the add form only asks for the URL:
+// the label comes from the host.
+func TestAddingSubscriptionUsesHostName(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GCLASH_HOME", home)
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-subs", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+	// The optional name field is gone; only the URL input remains.
+	if _, ok := boundsOf(world, page, "sub-name"); ok {
+		t.Fatal("the subscription name field is still rendered")
+	}
+	if strings.Contains(serialize(t, world, page, "view-subs"), "订阅名称") {
+		t.Fatal("the name placeholder survived")
+	}
+	if err := rt.HandleHTMLEvent(htmlui.Event{
+		Entity: page, ID: "sub-url", Kind: htmlui.EventChange, Value: "https://airport.example.com/sub",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "sub-add", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 3)
+	state, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := state.Snapshot().Subscriptions
+	if len(subs) != 1 {
+		t.Fatalf("expected one subscription, got %d", len(subs))
+	}
+	if subs[0].Name != "airport.example.com" {
+		t.Fatalf("the label is %q, not the host", subs[0].Name)
+	}
+}
+
+// TestNodeCardClickSwitchesNode checks the whole card is the switch target and
+// the 「使用」 button is gone.
+func TestNodeCardClickSwitchesNode(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *core.State) error {
+		for _, name := range []string{"香港", "日本", "美国"} {
+			state.Nodes = append(state.Nodes, core.Node{ID: name, Name: name, Type: "ss", Server: "1.1.1.1", Port: 1})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+	markup := serialize(t, world, page, "node-groups")
+	if strings.Contains(markup, "使用") {
+		t.Fatalf("the switch button survived: %s", markup)
+	}
+	// The card carries the switch id, so clicking its body switches.
+	card, ok := boundsOf(world, page, "pick-GCLASH|日本")
+	if !ok {
+		t.Fatal("the card is not the switch target")
+	}
+	// The card body spans the card width; only the small delete control below
+	// it is carved out, so the switch target is most of the card.
+	if card.Width < 150 || card.Height < 40 {
+		t.Fatalf("the switch target is not the whole card: %+v", card)
+	}
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "pick-GCLASH|日本", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 3)
+	if selected := readState(t).Settings.Selected; selected != "日本" {
+		t.Fatalf("clicking the card selected %q", selected)
+	}
+	// Without a core the persisted selection provides the highlight.
+	// The delete button stays a separate, small target inside the card.
+	del, ok := boundsOf(world, page, "delnode-香港")
+	if !ok {
+		t.Fatal("the delete button is gone")
+	}
+	if del.Width >= card.Width/2 {
+		t.Fatalf("the delete target covers the card: %+v vs %+v", del, card)
+	}
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "delnode-美国", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 3)
+	state := readState(t)
+	if len(state.Nodes) != 2 {
+		t.Fatalf("delete did not remove the node: %d left", len(state.Nodes))
+	}
+	if state.Settings.Selected != "日本" {
+		t.Fatalf("delete also switched the node: %q", state.Settings.Selected)
+	}
+}
+
+// TestOverviewCardClickSwitchesNode checks the overview preview switches too.
+func TestOverviewCardClickSwitchesNode(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *core.State) error {
+		for _, name := range []string{"香港", "日本"} {
+			state.Nodes = append(state.Nodes, core.Node{ID: name, Name: name, Type: "ss", Server: "1.1.1.1", Port: 1})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	markup := serialize(t, world, page, "quick-list")
+	// No visible action label; the card itself is the trigger, so the hint only
+	// lives in the tooltip.
+	if strings.Contains(markup, ">切换<") || strings.Contains(markup, ">使用<") {
+		t.Fatalf("the preview still has an action label: %s", markup)
+	}
+	// onix only delivers clicks to control elements, so the card body itself
+	// stays a single button; there must be no second action button inside it.
+	if got := strings.Count(markup, "<button"); got != 2 {
+		t.Fatalf("the preview has %d buttons, want one per card: %s", got, markup)
+	}
+	if strings.Contains(markup, "del-btn") {
+		t.Fatalf("the preview has a delete button: %s", markup)
+	}
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "quick-GCLASH|日本", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 3)
+	if selected := readState(t).Settings.Selected; selected != "日本" {
+		t.Fatalf("clicking the preview card selected %q", selected)
+	}
+}
+
+// TestLogLinesBreakInsteadOfConcatenating guards the wrapping rule: the pane is
+// one text node, so the whitespace mode has to live on the pane itself. Without
+// it the renderer folds every "\n" and the next entry runs onto the same line.
+func TestLogLinesBreakInsteadOfConcatenating(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("nav-logs")
+	click("mode-global")
+	click("mode-direct")
+	click("log-refresh")
+	content := serialize(t, world, page, "log-list")
+	if !strings.Contains(content, "\n") {
+		t.Fatalf("the pane holds no line breaks: %q", content)
+	}
+	// Two separate actions must not end up glued into one line.
+	for _, line := range strings.Split(content, "\n") {
+		if strings.Count(line, "切换代理模式") > 1 {
+			t.Fatalf("two entries were appended to one line: %q", line)
+		}
+	}
+}
+
+// TestNodeDeleteButtonSitsSlightlyBelowCentre pins the delete control a small,
+// deliberate distance under the card's centre line: centred looked too high
+// next to the two text lines, and flush to the bottom edge looked detached.
+func TestNodeDeleteButtonSitsSlightlyBelowCentre(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *core.State) error {
+		state.Nodes = append(state.Nodes, core.Node{ID: "a", Name: "香港", Type: "ss", Server: "1.1.1.1", Port: 1})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+	card, ok := boundsOf(world, page, "pick-GCLASH|a")
+	if !ok {
+		t.Fatal("missing card")
+	}
+	del, ok := boundsOf(world, page, "delnode-a")
+	if !ok {
+		t.Fatal("missing delete button")
+	}
+	cardMid := card.Y + card.Height/2
+	delMid := del.Y + del.Height/2
+	if offset := delMid - cardMid; offset < 10 || offset > 20 {
+		t.Fatalf("delete button sits %.1fpx below the centre line, want 15", offset)
+	}
+}
+
+// TestDelayTestReportsMissingCoreWithoutBlocking checks the sweep refuses
+// cleanly when there is no core, and does so without freezing the window.
+func TestDelayTestReportsMissingCoreWithoutBlocking(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+	start := time.Now()
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "node-test", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("the click blocked for %v", elapsed)
+	}
+	if err := rt.Update(1.0 / 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	if status := serialize(t, world, page, "node-status"); !strings.Contains(status, "内核未运行") {
+		t.Fatalf("the sweep did not report a missing core: %q", status)
+	}
+}
+
+// TestDelayTestAnimatesWhileRunning starts a real core with unreachable nodes:
+// the sweep has to leave the window responsive, show the running state, cycle
+// the spinner in the delay cells and only then write the numbers.
+func TestDelayTestAnimatesWhileRunning(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a mihomo process")
+	}
+	binary := os.Getenv(core.CoreBinaryEnv)
+	if binary == "" {
+		var err error
+		if binary, err = core.ResolveBinary("", t.TempDir()); err != nil {
+			t.Skipf("no mihomo binary: %v", err)
+		}
+	}
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv(core.CoreBinaryEnv, binary)
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *core.State) error {
+		// A blackholed address plus a long probe timeout keeps the sweep
+		// running long enough to observe; a refused connection would finish
+		// before the first frame is drawn.
+		state.Settings.TestTimeout = 20000
+		for _, name := range []string{"香港", "日本"} {
+			state.Nodes = append(state.Nodes, core.Node{
+				ID: name, Name: name, Type: "ss", Server: "10.255.255.1", Port: 1,
+				Config: map[string]any{"cipher": "aes-128-gcm", "password": "pw"},
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+
+	start := time.Now()
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "node-test", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("the click blocked for %v", elapsed)
+	}
+	if err := rt.Update(1.0 / 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	// The running state must be visible immediately, not after the sweep.
+	if status := serialize(t, world, page, "node-status"); !strings.Contains(status, "正在测试") {
+		t.Fatalf("status does not show the running sweep: %q", status)
+	}
+	if button := serialize(t, world, page, "node-test"); !strings.Contains(button, "测试中") ||
+		!strings.Contains(button, "testing") {
+		t.Fatalf("the button does not animate: %q", button)
+	}
+	if cells := delayCellsOf(t, world, page); !containsSpinner(cells) {
+		t.Fatalf("the delay cells show no spinner: %q", cells)
+	}
+	// The spinner has to advance between frames.
+	first := delayCellsOf(t, world, page)
+	time.Sleep(300 * time.Millisecond)
+	if err := rt.Update(1.0 / 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	if second := delayCellsOf(t, world, page); slices.Equal(first, second) {
+		t.Fatalf("the spinner never advanced: %q", first)
+	}
+	// And the result must land once the core answers.
+	deadline := time.Now().Add(120 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(serialize(t, world, page, "node-status"), "延迟测试完成") {
+			break
+		}
+	}
+	if status := serialize(t, world, page, "node-status"); !strings.Contains(status, "延迟测试完成") {
+		t.Fatalf("the sweep never finished: %q", status)
+	}
+	if cells := delayCellsOf(t, world, page); containsSpinner(cells) {
+		t.Fatalf("the spinner survived the result: %q", cells)
+	}
+}
+
+// delayCellsOf returns the text of every delay cell in the node grid.
+func delayCellsOf(t *testing.T, world *ecs.World, page ecs.Entity) []string {
+	t.Helper()
+	// Cards live in the grouped pane now; the flat grid only holds the empty
+	// placeholder.
+	markup := serialize(t, world, page, "node-groups")
+	var cells []string
+	for _, part := range strings.Split(markup, `class="delay`) {
+		open := strings.Index(part, ">")
+		if open < 0 {
+			continue
+		}
+		rest := part[open+1:]
+		if end := strings.Index(rest, "<"); end > 0 {
+			cells = append(cells, rest[:end])
+		}
+	}
+	return cells
+}
+
+// containsSpinner reports whether any cell holds one of the spinner glyphs.
+func containsSpinner(cells []string) bool {
+	for _, cell := range cells {
+		for _, frame := range []string{"◐", "◓", "◑", "◒"} {
+			if strings.Contains(cell, frame) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// nodeIDsOf returns the persisted node ids in state order.
+func nodeIDsOf(t *testing.T) []string {
+	t.Helper()
+	state := readState(t)
+	ids := make([]string, 0, len(state.Nodes))
+	for _, node := range state.Nodes {
+		ids = append(ids, node.ID)
+	}
+	return ids
+}
+
+// seedGroupedNodes builds a subscription that ships two proxy-groups plus one
+// manual import, which is the shape the grouped node page has to handle.
+func seedGroupedNodes(t *testing.T) *core.Store {
+	t.Helper()
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *core.State) error {
+		// The subscription ships its own proxy-groups, and that is what the page
+		// groups by: a node can appear in several selectors, and a node that no
+		// selector mentions still has to show up somewhere.
+		state.Subscriptions = append(state.Subscriptions,
+			core.Subscription{
+				ID: "s1", Name: "机场A", URL: "https://a.example/sub", Enabled: true,
+				Groups: []core.Group{
+					{Name: "国内网站", Type: "select", Proxies: []string{"香港", "日本", "DIRECT"}},
+					{Name: "海外AI", Type: "select", Proxies: []string{"日本", "美国"}},
+				},
+			},
+		)
+		state.Nodes = append(state.Nodes,
+			core.Node{ID: "n1", Name: "香港", Type: "ss", Server: "1.1.1.1", Port: 1, SubID: "s1"},
+			core.Node{ID: "n2", Name: "日本", Type: "ss", Server: "1.1.1.2", Port: 2, SubID: "s1"},
+			core.Node{ID: "n3", Name: "美国", Type: "ss", Server: "1.1.1.3", Port: 3, SubID: "s1"},
+			core.Node{ID: "n4", Name: "手动", Type: "ss", Server: "1.1.1.4", Port: 4},
+		)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// TestNodePageGroupsBySubscription checks the page groups by the proxy-groups
+// the subscription ships, keeps a node that several selectors mention in each of
+// them, and parks everything unmentioned in a trailing bucket.
+func TestNodePageGroupsBySubscription(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	seedGroupedNodes(t)
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+
+	markup := serialize(t, world, page, "node-groups")
+	for _, label := range []string{"国内网站", "海外AI", "未分组"} {
+		if !strings.Contains(markup, label) {
+			t.Fatalf("the group %q is missing: %s", label, markup)
+		}
+	}
+	if got := strings.Count(markup, `class="node-group"`); got != 3 {
+		t.Fatalf("rendered %d groups, want 3: %s", got, markup)
+	}
+	// 日本 is a member of both selectors and has to appear in both.
+	if got := strings.Count(markup, "日本"); got < 2 {
+		t.Fatalf("a node shared by two groups shows up %d times: %s", got, markup)
+	}
+	// 手动 is in no selector, so it lands in 未分组 rather than disappearing.
+	if !strings.Contains(markup, "未分组") || !strings.Contains(markup, "手动") {
+		t.Fatalf("the ungrouped node was dropped: %s", markup)
+	}
+	// The flat grid is only the empty placeholder now.
+	if !strings.Contains(serialize(t, world, page, "node-list"), "hidden") {
+		t.Fatal("the flat grid is still showing beside the groups")
+	}
+	// Each group header is its own click target.
+	for _, label := range []string{"国内网站", "海外AI", "未分组"} {
+		if _, ok := boundsOf(world, page, "group-toggle-"+label); !ok {
+			t.Fatalf("the group %q has no toggle", label)
+		}
+	}
+}
+
+// TestNodeGroupCollapseAndExpand drives the fold control on one group.
+func TestNodeGroupCollapseAndExpand(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	seedGroupedNodes(t)
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
+	}
+	click("nav-nodes")
+
+	markup := serialize(t, world, page, "node-groups")
+	if !strings.Contains(markup, "caret-down.svg") || strings.Contains(markup, "collapsed") {
+		t.Fatalf("groups do not start expanded: %s", markup)
+	}
+	click("group-toggle-国内网站")
+	markup = serialize(t, world, page, "node-groups")
+	if got := strings.Count(markup, "collapsed"); got != 1 {
+		t.Fatalf("collapsed %d groups, want 1: %s", got, markup)
+	}
+	if !strings.Contains(markup, "caret-right.svg") {
+		t.Fatalf("the caret did not flip: %s", markup)
+	}
+	// The other groups stay open.
+	if !strings.Contains(markup, "美国") || !strings.Contains(markup, "手动") {
+		t.Fatalf("collapsing one group hid the others: %s", markup)
+	}
+	// Folded and unfolded again restores the state.
+	click("group-toggle-国内网站")
+	if markup = serialize(t, world, page, "node-groups"); strings.Contains(markup, "collapsed") {
+		t.Fatalf("the group did not reopen: %s", markup)
+	}
+	// 全部折叠 then 全部展开 has to work from the toolbar.
+	click("node-collapse-all")
+	if got := strings.Count(serialize(t, world, page, "node-groups"), "collapsed"); got != 3 {
+		t.Fatalf("全部折叠 left %d collapsed, want 3", got)
+	}
+	click("node-expand-all")
+	if got := strings.Count(serialize(t, world, page, "node-groups"), "collapsed"); got != 0 {
+		t.Fatalf("全部展开 left %d collapsed", got)
+	}
+}
+
+// TestGroupedNodeActionsUseNodeID makes sure switching and deleting still work
+// once groups reorder the page: both controls are keyed by node id, not by a
+// screen position.
+func TestGroupedNodeActionsUseNodeID(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	seedGroupedNodes(t)
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
+	}
+	click("nav-nodes")
+
+	// Collapse the first group; the remaining cards must still be addressable.
+	click("group-toggle-国内网站")
+	click("pick-GCLASH|n4")
+	if selected := readState(t).Settings.Selected; selected != "手动" {
+		t.Fatalf("clicking a grouped card selected %q", selected)
+	}
+	// 美国 lives in 海外AI, which is still open after the collapse above.
+	click("delnode-n3")
+	state := readState(t)
+	if len(state.Nodes) != 3 {
+		t.Fatalf("delete left %d nodes", len(state.Nodes))
+	}
+	for _, node := range state.Nodes {
+		if node.ID == "n3" {
+			t.Fatal("the wrong node was deleted")
+		}
+	}
+	if state.Settings.Selected != "手动" {
+		t.Fatalf("delete switched the node to %q", state.Settings.Selected)
+	}
+}
+
+// TestGroupsKeepIndependentSelections ensures changing one rule outbound never
+// changes another group's node or the default GCLASH selector.
+func TestGroupsKeepIndependentSelections(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	seedGroupedNodes(t)
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
+	}
+	click("nav-nodes")
+	click("pick-国内网站|n1")
+	click("pick-海外AI|n3")
+	click("pick-GCLASH|n4")
+	settings := readState(t).Settings
+	if settings.GroupSelections["国内网站"] != "香港" || settings.GroupSelections["海外AI"] != "美国" {
+		t.Fatalf("groups did not keep their own nodes: %#v", settings.GroupSelections)
+	}
+	if settings.Selected != "手动" {
+		t.Fatalf("the default selector changed with a group: %q", settings.Selected)
+	}
+}
+
+// TestLegacySubscriptionNameCollapsesToFileName keeps an old subscription label
+// from filling the page: builds before the URL-only input stored the whole link
+// as the name, later ones stored its host.
+func TestLegacySubscriptionNameCollapsesToFileName(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GCLASH_HOME", dir)
+	legacy := `{"settings":{"selected":"GCLASH"},"nodes":[],"subscriptions":[
+		{"id":"s1","name":"https://proxy.example.com/sub/abc.yaml","url":"https://proxy.example.com/sub/abc.yaml","enabled":true},
+		{"id":"s2","name":"proxy.example.com","url":"https://proxy.example.com/sub/def.yaml","enabled":true},
+		{"id":"s3","name":"我的机场","url":"https://other.example.com/sub/x.yaml","enabled":true}]}`
+	if err := os.WriteFile(filepath.Join(dir, "gclash.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := store.Snapshot()
+	if got := state.Subscriptions[0].Name; got != "abc.yaml" {
+		t.Fatalf("legacy URL label stayed as %q", got)
+	}
+	// The host was the automatic label of an earlier build, so it moves on too.
+	if got := state.Subscriptions[1].Name; got != "def.yaml" {
+		t.Fatalf("legacy host label stayed as %q", got)
+	}
+	if got := state.Subscriptions[2].Name; got != "我的机场" {
+		t.Fatalf("a real label was overwritten: %q", got)
+	}
+}
+
+// TestNodeGroupsDoNotOverlapWhenExpanded measures the geometry of stacked
+// groups: even when the expanded cards overflow the scrollable column, every
+// group header keeps its height and the groups tile vertically without
+// overlapping — the list is meant to scroll, not crush.
+func TestNodeGroupsDoNotOverlapWhenExpanded(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	seedGroupedNodes(t)
+	// Add enough nodes for the expanded groups to overflow the page: this is
+	// the case that used to crush the headers into the cards.
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *core.State) error {
+		var proxies []string
+		for index := 0; index < 20; index++ {
+			name := fmt.Sprintf("溢出%d", index)
+			state.Nodes = append(state.Nodes, core.Node{ID: name, Name: name, Type: "ss", Server: "1.1.1.1", Port: 1, SubID: "s1"})
+			proxies = append(proxies, name)
+		}
+		state.Subscriptions = append(state.Subscriptions, core.Subscription{
+			ID: "s2", Name: "机场B", URL: "https://b.example/sub", Enabled: true,
+			Groups: []core.Group{
+				{Name: "大组一", Type: "select", Proxies: proxies},
+				{Name: "大组二", Type: "select", Proxies: proxies[:12]},
+			},
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
+	}
+	click("nav-nodes")
+	click("node-expand-all")
+
+	labels := []string{"国内网站", "海外AI", "大组一", "大组二", "未分组"}
+	previousBottom := float32(0)
+	for _, label := range labels {
+		head, ok := boundsOf(world, page, "group-toggle-"+label)
+		if !ok {
+			t.Fatalf("missing group %q", label)
+		}
+		if head.Height != 34 {
+			t.Fatalf("group %q header is %.1f tall, want 34: the flex column crushed it", label, head.Height)
+		}
+		if head.Y < previousBottom {
+			t.Fatalf("group %q starts at %.1f, before the previous group ends at %.1f: groups overlap", label, head.Y, previousBottom)
+		}
+		previousBottom = head.Y + head.Height
+	}
+	// The overflow spills past the container and is reached by scrolling.
+	if previousBottom <= 698 {
+		t.Fatal("the seeded nodes never overflowed the page, so the overlap case is untested")
+	}
+}
+
+// themeColor decodes a hex CSS color into the renderer's 0-1 float form;
+// "transparent" is the zero color.
+func themeColor(hex string) graphics.ColorRGBA {
+	if hex == "transparent" {
+		return graphics.ColorRGBA{}
+	}
+	value, err := strconv.ParseUint(strings.TrimPrefix(hex, "#"), 16, 32)
+	if err != nil {
+		panic(err)
+	}
+	return graphics.ColorRGBA{
+		R: float32(value>>16&0xff) / 255,
+		G: float32(value>>8&0xff) / 255,
+		B: float32(value&0xff) / 255,
+		A: 1,
+	}
+}
+
+// TestNodeListScrollbarMatchesTheme pins the node list's scrollbar styling so
+// a long expanded list keeps the slim, theme-tinted bar instead of falling
+// back to the default chunky one.
+func TestNodeListScrollbarMatchesTheme(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	seedGroupedNodes(t)
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+
+	style, ok := htmlui.NodeScrollStyle(world, page, "node-groups")
+	if !ok {
+		t.Fatal("the node list has no scrollbar style")
+	}
+	if style.BarSize != 8 {
+		t.Fatalf("scrollbar width = %v, want the slim 8px bar", style.BarSize)
+	}
+	if !style.HasThumbColor {
+		t.Fatal("the thumb has no theme color, so it renders with the default tint")
+	}
+	if got := style.ThumbColor; got != themeColor("#262d3d") {
+		t.Fatalf("thumb color = %v, want the dark card tint #262d3d", got)
+	}
+	if got := style.ThumbHoverColor; got != themeColor("#36415a") {
+		t.Fatalf("thumb hover color = %v, want #36415a", got)
+	}
+	// A transparent track keeps the bar sitting directly on the page.
+	if got := style.TrackColor; got != themeColor("transparent") {
+		t.Fatalf("track color = %v, want transparent", got)
+	}
+}

@@ -1,0 +1,1024 @@
+// Package core holds GClash's persistent application data: settings, proxy
+// subscriptions and the node list. Everything lives in one JSON file under the
+// user configuration directory so the GUI and the mihomo core always agree.
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Mode is the tunnel mode exposed in the UI.
+type Mode string
+
+const (
+	ModeRule   Mode = "rule"
+	ModeGlobal Mode = "global"
+	ModeDirect Mode = "direct"
+)
+
+// Node is one proxy entry. Config carries the mihomo proxy mapping without the
+// name, which the store keeps unique and stable.
+type Node struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Original is the provider name, which survives a user rename and keys the
+	// subscription's Renames map.
+	Original string         `json:"original,omitempty"`
+	Type     string         `json:"type"`
+	Server   string         `json:"server"`
+	Port     int            `json:"port"`
+	Config   map[string]any `json:"config,omitempty"`
+	SubID    string         `json:"subId,omitempty"`
+	Delay    int            `json:"delay"`
+	Created  time.Time      `json:"created"`
+}
+
+// renameNode returns the user label for a provider node name.
+func (s *Subscription) renameNode(name string) string {
+	if s.Renames == nil {
+		return name
+	}
+	if label, ok := s.Renames[name]; ok && label != "" {
+		return label
+	}
+	return name
+}
+
+// SetNodeRename records a custom label for one provider node.
+func (s *Store) SetNodeRename(subID, original, label string) error {
+	return s.Update(func(state *State) error {
+		for index := range state.Subscriptions {
+			if state.Subscriptions[index].ID != subID {
+				continue
+			}
+			sub := &state.Subscriptions[index]
+			if sub.Renames == nil {
+				sub.Renames = map[string]string{}
+			}
+			label = strings.TrimSpace(label)
+			if label == "" || label == original {
+				delete(sub.Renames, original)
+				// Clearing the label means "go back to the provider name".
+				label = original
+			} else {
+				sub.Renames[original] = label
+			}
+			// Rename the stored node right away so the UI updates without a
+			// round trip to the provider.
+			taken := make(map[string]bool, len(state.Nodes))
+			for _, node := range state.Nodes {
+				if node.SubID != subID {
+					taken[node.Name] = true
+				}
+			}
+			for node := range state.Nodes {
+				if state.Nodes[node].SubID != subID || state.Nodes[node].Original != original {
+					continue
+				}
+				state.Nodes[node].Name = uniqueName(taken, label, state.Nodes[node].Type)
+			}
+			return nil
+		}
+		return fmt.Errorf("gclash: subscription %s does not exist", subID)
+	})
+}
+
+// SubscriptionName derives a readable label from a subscription URL, so an
+// unnamed subscription never leaks "https://..." into node names. A URL that
+// ends in a file name uses it — proxy.example.com/sub/abc.yaml becomes
+// "abc.yaml" — and anything else falls back to the host, because "/sub" is a
+// route rather than a file.
+func SubscriptionName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "订阅"
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return trimmed
+	}
+	if name := documentFileName(parsed.Path); name != "" {
+		return name
+	}
+	return parsed.Host
+}
+
+// documentFileName returns the last segment of a URL path when it looks like a
+// downloaded document, i.e. it carries an extension.
+func documentFileName(encoded string) string {
+	path, err := url.PathUnescape(strings.TrimSpace(encoded))
+	if err != nil {
+		path = encoded
+	}
+	path = strings.TrimSuffix(path, "/")
+	if index := strings.LastIndex(path, "/"); index >= 0 {
+		path = path[index+1:]
+	}
+	if path == "" || filepath.Ext(path) == "" {
+		return ""
+	}
+	return path
+}
+
+// urlHost returns the host of a subscription URL, or "" when it has none.
+func urlHost(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return parsed.Host
+}
+
+// Subscription is a remote proxy list source.
+type Subscription struct {
+	// Rules holds the rules the subscription document itself shipped; they are
+	// applied after the local-network fallback of the generated config.
+	Rules       []string  `json:"rules,omitempty"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	URL         string    `json:"url"`
+	Enabled     bool      `json:"enabled"`
+	Interval    int       `json:"interval"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+	LastError   string    `json:"lastError,omitempty"`
+	NodeCount   int       `json:"nodeCount"`
+	// Upload, Download, TrafficTotal and ExpireAt come from the server's
+	// Subscription-Userinfo header: the quota the plan offers and when it ends.
+	Upload        int64     `json:"upload,omitempty"`
+	Download      int64     `json:"download,omitempty"`
+	TrafficTotal  int64     `json:"trafficTotal,omitempty"`
+	ExpireAt      time.Time `json:"expireAt,omitempty"`
+	UseProxy    bool      `json:"useProxy"`
+	FilterRegex string    `json:"filterRegex,omitempty"`
+	// FileName is the name of the document the last download produced, taken
+	// from Content-Disposition or the URL. The label follows it while the user
+	// has not picked a name of their own.
+	FileName string `json:"fileName,omitempty"`
+	// Groups holds the proxy-groups the subscription shipped, so nodes that use
+	// dialer-proxy can point at them.
+	Groups []Group `json:"groups,omitempty"`
+	// Renames maps a provider node name to the label the user prefers. It is
+	// applied on every refresh, so a renamed node keeps its label.
+	Renames map[string]string `json:"renames,omitempty"`
+}
+
+// Group is one proxy-group from a subscription. Proxies keeps the member order
+// and may reference other groups or built-ins such as DIRECT.
+type Group struct {
+	Name     string   `json:"name"`
+	Type     string   `json:"type"`
+	Proxies  []string `json:"proxies,omitempty"`
+	URL      string   `json:"url,omitempty"`
+	Interval int      `json:"interval,omitempty"`
+	// Config carries the remaining options (icon, url-test params, filters).
+	Config map[string]any `json:"config,omitempty"`
+}
+
+// RuleSubscription is a public Clash/mihomo rule source. Rules keeps the last
+// successfully downloaded document so a later network failure never wipes it.
+type RuleSubscription struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	URL       string    `json:"url"`
+	Enabled   bool      `json:"enabled"`
+	Interval  int       `json:"interval"` // hours; 0 disables automatic updates
+	UpdatedAt time.Time `json:"updatedAt"`
+	LastError string    `json:"lastError,omitempty"`
+	Rules     []string  `json:"rules,omitempty"`
+	// Format "mrs" marks a single remote .mrs document that the core itself
+	// downloads and updates through its rule-provider API.
+	Format string `json:"format,omitempty"`
+}
+
+// Settings are the user-visible switches of the core.
+type Settings struct {
+	Mode         Mode   `json:"mode"`
+	SystemProxy  bool   `json:"systemProxy"`
+	Tun          bool   `json:"tun"`
+	MixedPort    int    `json:"mixedPort"`
+	Controller   string `json:"controller"`
+	Secret       string `json:"secret"`
+	AllowLan     bool   `json:"allowLan"`
+	IPv6         bool   `json:"ipv6"`
+	UnifiedDelay bool   `json:"unifiedDelay"`
+	LogLevel     string `json:"logLevel"`
+	TestURL      string `json:"testUrl"`
+	TestTimeout  int    `json:"testTimeout"`
+	Selected     string `json:"selected"`
+	// GroupSelections remembers each proxy-group's own choice. Selected is kept
+	// as the GCLASH/default-selector choice for compatibility with old configs.
+	GroupSelections map[string]string `json:"groupSelections,omitempty"`
+	RuleSet         []string          `json:"ruleSet,omitempty"`
+	// ExtraRules are rules the user added by hand in the rules page. They run
+	// after the subscription rules and before the terminal MATCH.
+	ExtraRules []string `json:"extraRules,omitempty"`
+	// CoreBinary pins the mihomo executable. Empty means "look next to the
+	// app data directory, then $PATH".
+	CoreBinary string `json:"coreBinary,omitempty"`
+	// RecordTraffic keeps the network page recording connections. It is on by
+	// default; a false value is persisted, so the zero value cannot mean "unset".
+	RecordTraffic bool `json:"recordTraffic"`
+}
+
+// State is the whole persisted document.
+type State struct {
+	Settings      Settings           `json:"settings"`
+	Nodes         []Node             `json:"nodes"`
+	Subscriptions []Subscription     `json:"subscriptions"`
+	RuleSources   []RuleSubscription `json:"ruleSources,omitempty"`
+	// Groups are proxies the user added by hand; subscription groups live on
+	// their Subscription so deleting it removes them too.
+	Groups []Group `json:"groups,omitempty"`
+}
+
+// DefaultSettings returns a working baseline that never needs an upstream
+// config file.
+func DefaultSettings() Settings {
+	return Settings{
+		Mode:        ModeRule,
+		MixedPort:   7890,
+		Controller:  "127.0.0.1:9090",
+		LogLevel:    "warning",
+		TestURL:     "https://www.gstatic.com/generate_204",
+		TestTimeout: 5000,
+		Selected:    "GCLASH",
+	}
+}
+
+// DefaultRules keeps rule mode usable before the user supplies a rule set. It
+// avoids GEOIP/GEOSITE rules so a first launch never needs a geodata download
+// before traffic can flow.
+var DefaultRules = []string{
+	"DOMAIN-SUFFIX,local,DIRECT",
+	"DOMAIN-SUFFIX,localhost,DIRECT",
+	"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+	"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+	"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+	"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+	"IP-CIDR6,::1/128,DIRECT,no-resolve",
+	"MATCH,GCLASH",
+}
+
+// Store persists State and notifies listeners about changes.
+type Store struct {
+	mu     sync.Mutex
+	path   string
+	state  State
+	saveMu sync.Mutex
+	// hasRecordTraffic remembers whether the loaded document contained the
+	// recordTraffic key, so the setting can default to on.
+	hasRecordTraffic bool
+}
+
+// Path reports the JSON document backing the store.
+func (s *Store) Path() string { return s.path }
+
+// Dir reports the configuration directory used by the store.
+func (s *Store) Dir() string { return filepath.Dir(s.path) }
+
+// Open loads the state document, creating defaults on first run. An empty
+// directory resolves GCLASH_HOME first, then the platform config directory.
+func Open(directory string) (*Store, error) {
+	if directory == "" {
+		directory = os.Getenv("GCLASH_HOME")
+	}
+	if directory == "" {
+		directory, _ = os.UserConfigDir()
+		directory = filepath.Join(directory, "gclash")
+	}
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		return nil, err
+	}
+	store := &Store{path: filepath.Join(directory, "gclash.json"), state: State{Settings: DefaultSettings()}}
+	data, err := os.ReadFile(store.path)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &store.state); err != nil {
+			return nil, fmt.Errorf("gclash: read %s: %w", store.path, err)
+		}
+		store.hasRecordTraffic = strings.Contains(string(data), `"recordTraffic"`)
+	case errors.Is(err, os.ErrNotExist):
+	default:
+		return nil, err
+	}
+	store.normalize()
+	if err := store.save(); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+func (s *Store) normalize() {
+	defaults := DefaultSettings()
+	if s.state.Settings.MixedPort <= 0 {
+		s.state.Settings.MixedPort = defaults.MixedPort
+	}
+	if s.state.Settings.Controller == "" {
+		s.state.Settings.Controller = defaults.Controller
+	}
+	if s.state.Settings.TestURL == "" {
+		s.state.Settings.TestURL = defaults.TestURL
+	}
+	if s.state.Settings.TestTimeout <= 0 {
+		s.state.Settings.TestTimeout = defaults.TestTimeout
+	}
+	if s.state.Settings.LogLevel == "" {
+		s.state.Settings.LogLevel = defaults.LogLevel
+	}
+	switch s.state.Settings.Mode {
+	case ModeRule, ModeGlobal, ModeDirect:
+	default:
+		s.state.Settings.Mode = ModeRule
+	}
+	if s.state.Settings.Selected == "" {
+		s.state.Settings.Selected = GroupName
+	}
+	// Documents written before the switch existed carry no recordTraffic key.
+	// Recording is the default, so only an explicit false turns it off.
+	if !s.hasRecordTraffic {
+		s.state.Settings.RecordTraffic = true
+	}
+	// Older builds prefixed every node name with its subscription label
+	// ("Lan · 香港-直连"), which pushed the real name out of the UI cards.
+	subNames := make(map[string]string, len(s.state.Subscriptions))
+	for _, sub := range s.state.Subscriptions {
+		if sub.Name != "" {
+			subNames[sub.ID] = sub.Name
+		}
+	}
+	names := make(map[string]bool, len(s.state.Nodes))
+	for index := range s.state.Nodes {
+		node := &s.state.Nodes[index]
+		if node.ID == "" {
+			node.ID = newID()
+		}
+		if label := subNames[node.SubID]; label != "" {
+			node.Name = strings.TrimPrefix(node.Name, label+" · ")
+		}
+		node.Name = uniqueName(names, node.Name, node.Type)
+		if node.Created.IsZero() {
+			node.Created = time.Now()
+		}
+	}
+	for index := range s.state.RuleSources {
+		source := &s.state.RuleSources[index]
+		if source.ID == "" {
+			source.ID = newID()
+		}
+		if source.Name == "" {
+			source.Name = SubscriptionName(source.URL)
+		}
+		if source.Interval < 0 {
+			source.Interval = 0
+		}
+	}
+	for index := range s.state.Subscriptions {
+		if s.state.Subscriptions[index].ID == "" {
+			s.state.Subscriptions[index].ID = newID()
+		}
+		// Older builds stored the whole URL, or its host, as the label, which
+		// then stood in for a name. Both collapse to the downloaded file name;
+		// a hand-picked name is left alone.
+		sub := &s.state.Subscriptions[index]
+		label := strings.TrimSpace(sub.Name)
+		if label == "" || strings.Contains(label, "://") || label == urlHost(sub.URL) {
+			sub.Name = SubscriptionName(sub.URL)
+		}
+	}
+}
+
+func uniqueName(used map[string]bool, name, kind string) string {
+	if name == "" {
+		name = kind
+	}
+	if !used[name] {
+		used[name] = true
+		return name
+	}
+	for suffix := 2; ; suffix++ {
+		candidate := name + " " + strconv.Itoa(suffix)
+		if !used[candidate] {
+			used[candidate] = true
+			return candidate
+		}
+	}
+}
+
+// Snapshot returns a deep copy of the current state.
+func (s *Store) Snapshot() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.clone()
+}
+
+func (s State) clone() State {
+	copyState := s
+	copyState.Nodes = make([]Node, len(s.Nodes))
+	for index, node := range s.Nodes {
+		copyState.Nodes[index] = node.clone()
+	}
+	copyState.Subscriptions = append([]Subscription(nil), s.Subscriptions...)
+	copyState.RuleSources = make([]RuleSubscription, len(s.RuleSources))
+	for index, source := range s.RuleSources {
+		copyState.RuleSources[index] = source
+		copyState.RuleSources[index].Rules = append([]string(nil), source.Rules...)
+	}
+	if s.Settings.RuleSet != nil {
+		copyState.Settings.RuleSet = append([]string(nil), s.Settings.RuleSet...)
+	}
+	if s.Settings.ExtraRules != nil {
+		copyState.Settings.ExtraRules = append([]string(nil), s.Settings.ExtraRules...)
+	}
+	if s.Settings.GroupSelections != nil {
+		copyState.Settings.GroupSelections = make(map[string]string, len(s.Settings.GroupSelections))
+		for group, selected := range s.Settings.GroupSelections {
+			copyState.Settings.GroupSelections[group] = selected
+		}
+	}
+	for index := range s.Subscriptions {
+		if s.Subscriptions[index].Rules != nil {
+			copyState.Subscriptions[index].Rules = append([]string(nil), s.Subscriptions[index].Rules...)
+		}
+	}
+	return copyState
+}
+
+func (n Node) clone() Node {
+	copyNode := n
+	if n.Config != nil {
+		copyNode.Config = make(map[string]any, len(n.Config))
+		for key, value := range n.Config {
+			copyNode.Config[key] = value
+		}
+	}
+	return copyNode
+}
+
+// Update mutates the state under the store lock and persists the result.
+func (s *Store) Update(fn func(*State) error) error {
+	s.mu.Lock()
+	previous := s.state.clone()
+	if err := fn(&s.state); err != nil {
+		s.state = previous
+		s.mu.Unlock()
+		return err
+	}
+	s.normalize()
+	s.mu.Unlock()
+	return s.save()
+}
+
+func (s *Store) save() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.Lock()
+	data, err := json.MarshalIndent(s.state, "", "  ")
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	temp := s.path + ".tmp"
+	if err := os.WriteFile(temp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(temp, s.path)
+}
+
+// SetSettings replaces the settings block.
+func (s *Store) SetSettings(settings Settings) error {
+	return s.Update(func(state *State) error {
+		state.Settings = settings
+		return nil
+	})
+}
+
+// SetMode stores the tunnel mode.
+func (s *Store) SetMode(mode Mode) error {
+	return s.Update(func(state *State) error {
+		state.Settings.Mode = mode
+		return nil
+	})
+}
+
+// DeleteNode removes a node by ID.
+func (s *Store) DeleteNode(id string) error {
+	return s.Update(func(state *State) error {
+		for index := range state.Nodes {
+			if state.Nodes[index].ID != id {
+				continue
+			}
+			state.Nodes = append(state.Nodes[:index], state.Nodes[index+1:]...)
+			return nil
+		}
+		return os.ErrNotExist
+	})
+}
+
+// AddSubscription stores a subscription record.
+func (s *Store) AddSubscription(sub Subscription) (string, error) {
+	if sub.ID == "" {
+		sub.ID = newID()
+	}
+	if sub.Name == "" {
+		sub.Name = SubscriptionName(sub.URL)
+	}
+	sub.Enabled = true
+	err := s.Update(func(state *State) error {
+		for index := range state.Subscriptions {
+			if state.Subscriptions[index].ID == sub.ID {
+				state.Subscriptions[index] = sub
+				return nil
+			}
+		}
+		state.Subscriptions = append(state.Subscriptions, sub)
+		return nil
+	})
+	return sub.ID, err
+}
+
+// SetSubscriptionUserInfo records the quota header the server sent with the
+// latest download, so the card can show the plan's traffic and expiry.
+func (s *Store) SetSubscriptionUserInfo(id string, info SubscriptionUserInfo) error {
+	return s.Update(func(state *State) error {
+		for index := range state.Subscriptions {
+			if state.Subscriptions[index].ID != id {
+				continue
+			}
+			sub := &state.Subscriptions[index]
+			sub.Upload = info.Upload
+			sub.Download = info.Download
+			sub.TrafficTotal = info.Total
+			if info.Expire > 0 {
+				sub.ExpireAt = time.Unix(info.Expire, 0)
+			} else {
+				sub.ExpireAt = time.Time{}
+			}
+			return nil
+		}
+		return fmt.Errorf("gclash: subscription %s does not exist", id)
+	})
+}
+
+// SetSubscriptionFileName records the file name of a downloaded subscription
+// document. While the label is still the automatic one — empty, the name
+// derived from the URL, or the previously downloaded file — the label adopts
+// the new file name, so a card never falls back to a URL.
+func (s *Store) SetSubscriptionFileName(id, file string) error {
+	file = strings.TrimSpace(file)
+	if file == "" {
+		return nil
+	}
+	return s.Update(func(state *State) error {
+		for index := range state.Subscriptions {
+			sub := &state.Subscriptions[index]
+			if sub.ID != id {
+				continue
+			}
+			label := strings.TrimSpace(sub.Name)
+			automatic := label == "" || label == sub.FileName || label == SubscriptionName(sub.URL)
+			sub.FileName = file
+			if automatic {
+				sub.Name = file
+			}
+			return nil
+		}
+		return fmt.Errorf("gclash: subscription %s does not exist", id)
+	})
+}
+
+// DeleteSubscription removes a subscription and the nodes it owns.
+func (s *Store) DeleteSubscription(id string) error {
+	return s.Update(func(state *State) error {
+		for index := range state.Subscriptions {
+			if state.Subscriptions[index].ID != id {
+				continue
+			}
+			state.Subscriptions = append(state.Subscriptions[:index], state.Subscriptions[index+1:]...)
+			kept := state.Nodes[:0]
+			for _, node := range state.Nodes {
+				if node.SubID != id {
+					kept = append(kept, node)
+				}
+			}
+			state.Nodes = kept
+			return nil
+		}
+		return os.ErrNotExist
+	})
+}
+
+// ReplaceSubscriptionNodes swaps the nodes owned by a subscription.
+func (s *Store) ReplaceSubscriptionNodes(id string, nodes []Node) error {
+	return s.ReplaceSubscriptionNodesWithGroups(id, nodes, nil, nil)
+}
+
+// ReplaceSubscriptionNodesWithGroups also stores the subscription's proxy
+// groups, keeping only members that are part of this node set.
+func (s *Store) ReplaceSubscriptionNodesWithGroups(id string, nodes []Node, groups []Group, rules []string) error {
+	return s.Update(func(state *State) error {
+		kept := make([]Node, 0, len(state.Nodes)+len(nodes))
+		for _, node := range state.Nodes {
+			if node.SubID != id {
+				kept = append(kept, node)
+			}
+		}
+		// Two subscriptions may ship the same node name, and mihomo refuses a
+		// duplicate proxy name, so the newcomer gets a suffix. Group members
+		// follow the same rename.
+		taken := make(map[string]bool, len(kept)+len(nodes))
+		for _, node := range kept {
+			taken[node.Name] = true
+		}
+		renamed := make(map[string]string, len(nodes))
+		for index := range nodes {
+			original := nodes[index].Name
+			nodes[index].Name = uniqueName(taken, original, nodes[index].Type)
+			if nodes[index].Name != original {
+				renamed[original] = nodes[index].Name
+			}
+		}
+		for index := range groups {
+			for member, name := range groups[index].Proxies {
+				if updated, ok := renamed[name]; ok {
+					groups[index].Proxies[member] = updated
+				}
+			}
+		}
+		state.Nodes = append(kept, nodes...)
+		// Re-point the selection: a refresh replaces the node objects, so a
+		// stored name may no longer exist and the core would reject it with
+		// "Selector update error: proxy not exist".
+		selected := state.Settings.Selected
+		for index := range state.Nodes {
+			if updated, ok := renamed[selected]; ok && state.Nodes[index].Name == updated {
+				state.Settings.Selected = updated
+				break
+			}
+		}
+		for group, selected := range state.Settings.GroupSelections {
+			if updated, ok := renamed[selected]; ok {
+				state.Settings.GroupSelections[group] = updated
+			}
+		}
+		for index := range state.Subscriptions {
+			if state.Subscriptions[index].ID == id {
+				state.Subscriptions[index].UpdatedAt = time.Now()
+				state.Subscriptions[index].NodeCount = len(nodes)
+				state.Subscriptions[index].LastError = ""
+				state.Subscriptions[index].Groups = groups
+				state.Subscriptions[index].Rules = rules
+			}
+		}
+		return nil
+	})
+}
+
+// AddRuleSource stores a public rule document and enables it immediately.
+func (s *Store) AddRuleSource(source RuleSubscription) (string, error) {
+	if source.ID == "" {
+		source.ID = newID()
+	}
+	if source.Name == "" {
+		source.Name = SubscriptionName(source.URL)
+	}
+	source.Enabled = true
+	err := s.Update(func(state *State) error {
+		for _, existing := range state.RuleSources {
+			if existing.URL == source.URL {
+				return fmt.Errorf("gclash: rule source already exists")
+			}
+		}
+		state.RuleSources = append(state.RuleSources, source)
+		return nil
+	})
+	return source.ID, err
+}
+
+// SetRuleSourceEnabled includes or excludes a downloaded rule set.
+func (s *Store) SetRuleSourceEnabled(id string, enabled bool) error {
+	return s.Update(func(state *State) error {
+		for index := range state.RuleSources {
+			if state.RuleSources[index].ID == id {
+				state.RuleSources[index].Enabled = enabled
+				return nil
+			}
+		}
+		return fmt.Errorf("gclash: rule source %s does not exist", id)
+	})
+}
+
+// SetRuleSourceInterval changes a source's automatic update period in hours.
+func (s *Store) SetRuleSourceInterval(id string, hours int) error {
+	if hours < 0 || hours > 8760 {
+		return fmt.Errorf("gclash: rule update interval must be between 0 and 8760 hours")
+	}
+	return s.Update(func(state *State) error {
+		for index := range state.RuleSources {
+			if state.RuleSources[index].ID == id {
+				state.RuleSources[index].Interval = hours
+				return nil
+			}
+		}
+		return fmt.Errorf("gclash: rule source %s does not exist", id)
+	})
+}
+
+// DeleteRuleSource removes a rule document and its cached rules.
+func (s *Store) DeleteRuleSource(id string) error {
+	return s.Update(func(state *State) error {
+		for index := range state.RuleSources {
+			if state.RuleSources[index].ID == id {
+				state.RuleSources = append(state.RuleSources[:index], state.RuleSources[index+1:]...)
+				return nil
+			}
+		}
+		return os.ErrNotExist
+	})
+}
+
+// ReplaceRules atomically saves a successfully parsed rule document.
+func (s *Store) ReplaceRules(id string, rules []string) error {
+	return s.Update(func(state *State) error {
+		for index := range state.RuleSources {
+			if state.RuleSources[index].ID == id {
+				state.RuleSources[index].Rules = append([]string(nil), rules...)
+				state.RuleSources[index].UpdatedAt = time.Now()
+				state.RuleSources[index].LastError = ""
+				return nil
+			}
+		}
+		return fmt.Errorf("gclash: rule source %s does not exist", id)
+	})
+}
+
+// MarkRuleSourceUpdated records a successful provider-side update timestamp.
+func (s *Store) MarkRuleSourceUpdated(id string) error {
+	return s.Update(func(state *State) error {
+		for index := range state.RuleSources {
+			if state.RuleSources[index].ID == id {
+				state.RuleSources[index].UpdatedAt = time.Now()
+				state.RuleSources[index].LastError = ""
+				return nil
+			}
+		}
+		return fmt.Errorf("gclash: rule source %s does not exist", id)
+	})
+}
+
+// SetRuleSourceError reports a failed update without touching cached rules.
+func (s *Store) SetRuleSourceError(id string, failure error) error {
+	return s.Update(func(state *State) error {
+		for index := range state.RuleSources {
+			if state.RuleSources[index].ID == id {
+				state.RuleSources[index].LastError = failure.Error()
+				return nil
+			}
+		}
+		return fmt.Errorf("gclash: rule source %s does not exist", id)
+	})
+}
+
+// SetSubscriptionError records a failed refresh.
+func (s *Store) SetSubscriptionError(id string, failure error) error {
+	return s.Update(func(state *State) error {
+		for index := range state.Subscriptions {
+			if state.Subscriptions[index].ID != id {
+				continue
+			}
+			if failure == nil {
+				state.Subscriptions[index].LastError = ""
+			} else {
+				state.Subscriptions[index].LastError = failure.Error()
+			}
+		}
+		return nil
+	})
+}
+
+// newID returns a short unique identifier.
+func newID() string {
+	idCounter++
+	return strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(idCounter)
+}
+
+var idCounter int
+
+// ParseLink converts a share link into a node. Only schemes that mihomo can
+// consume without extra dependencies are handled here.
+func ParseLink(link string) (Node, error) {
+	link = strings.TrimSpace(link)
+	scheme, _, ok := strings.Cut(link, "://")
+	if !ok {
+		return Node{}, fmt.Errorf("gclash: %q is not a share link", link)
+	}
+	parsed, err := url.Parse(link)
+	if err != nil {
+		return Node{}, fmt.Errorf("gclash: %q: %w", link, err)
+	}
+	node := Node{Type: strings.ToLower(scheme), Config: map[string]any{}, Name: linkName(link)}
+	switch node.Type {
+	case "ss":
+		if err := parseShadowsocks(node.Config, link); err != nil {
+			return Node{}, err
+		}
+	case "ssr", "vmess", "vless", "hysteria", "hysteria2", "hy2", "tuic", "wireguard":
+		return Node{}, fmt.Errorf("gclash: %q is not supported yet, use a subscription with a proxy list instead", node.Type)
+	case "socks5", "socks":
+		node.Type = "socks5"
+		node.Config["server"] = parsed.Hostname()
+		node.Config["port"] = portNumber(parsed.Port())
+		if parsed.User != nil {
+			node.Config["username"] = parsed.User.Username()
+			if password, ok := parsed.User.Password(); ok {
+				node.Config["password"] = password
+			}
+		}
+	case "http", "https":
+		node.Config["server"] = parsed.Hostname()
+		node.Config["port"] = portNumber(parsed.Port())
+		if node.Type == "https" {
+			node.Config["tls"] = true
+		}
+		node.Type = "http"
+		if parsed.User != nil {
+			node.Config["username"] = parsed.User.Username()
+			if password, ok := parsed.User.Password(); ok {
+				node.Config["password"] = password
+			}
+		}
+	case "trojan":
+		node.Config["server"] = parsed.Hostname()
+		node.Config["port"] = portNumber(parsed.Port())
+		node.Config["password"] = parsed.User.Username()
+		applyQuery(node.Config, parsed.Query())
+	default:
+		return Node{}, fmt.Errorf("gclash: unsupported link scheme %q", scheme)
+	}
+	node.Server, _ = node.Config["server"].(string)
+	node.Port = intValue(node.Config["port"])
+	if node.Server == "" || node.Port <= 0 {
+		return Node{}, fmt.Errorf("gclash: %s link has no usable server address", node.Type)
+	}
+	if node.Name == "" {
+		node.Name = node.Server
+	}
+	return node, nil
+}
+
+// linkName returns the URL fragment used as a display name.
+func linkName(link string) string {
+	_, fragment, found := strings.Cut(link, "#")
+	if !found {
+		return ""
+	}
+	name, err := url.PathUnescape(strings.TrimSpace(fragment))
+	if err != nil {
+		return strings.TrimSpace(fragment)
+	}
+	return strings.TrimSpace(name)
+}
+
+// parseShadowsocks accepts ss://base64(method:password@host:port)?plugin...#name
+func parseShadowsocks(config map[string]any, link string) error {
+	body := strings.TrimPrefix(link, "ss://")
+	body, _, _ = strings.Cut(body, "#")
+	if queryIndex := strings.IndexByte(body, '?'); queryIndex >= 0 {
+		query, _ := url.ParseQuery(body[queryIndex+1:])
+		body = body[:queryIndex]
+		applyQuery(config, query)
+	}
+	payload := body
+	if decoded, err := tryBase64(body); err == nil {
+		payload = decoded
+	} else if index := strings.IndexByte(body, '@'); index >= 0 {
+		// SIP002 user info form: ss://base64(method:password)@host:port
+		if decoded, err := tryBase64(body[:index]); err == nil {
+			payload = decoded + body[index:]
+		}
+	}
+	at := strings.LastIndexByte(payload, '@')
+	if at < 0 {
+		return fmt.Errorf("gclash: ss link payload is malformed")
+	}
+	credentials, address := payload[:at], payload[at+1:]
+	method, password, ok := strings.Cut(credentials, ":")
+	if !ok || method == "" {
+		return fmt.Errorf("gclash: ss link has no method")
+	}
+	host, port, ok := strings.Cut(address, ":")
+	if !ok {
+		return fmt.Errorf("gclash: ss link has no server")
+	}
+	config["server"] = host
+	config["port"] = portNumber(port)
+	config["cipher"] = method
+	config["password"] = password
+	return nil
+}
+
+func portNumber(text string) int {
+	number, err := strconv.Atoi(strings.TrimSpace(text))
+	if err != nil {
+		return 0
+	}
+	return number
+}
+
+func intValue(value any) int {
+	return portNumber(stringify(value))
+}
+
+func stringify(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return typed
+	case float64:
+		return strconv.FormatInt(int64(typed), 10)
+	case int:
+		return strconv.Itoa(typed)
+	default:
+		return fmt.Sprint(typed)
+	}
+}
+
+// applyQuery maps the transport options of a share link into mihomo keys.
+func applyQuery(config map[string]any, query url.Values) {
+	if query == nil {
+		return
+	}
+	if sni := query.Get("sni"); sni != "" {
+		config["sni"] = sni
+	}
+	if peer := query.Get("peer"); peer != "" {
+		config["sni"] = peer
+	}
+	if query.Get("allowInsecure") == "1" || query.Get("insecure") == "1" {
+		config["skip-cert-verify"] = true
+	}
+	switch query.Get("type") {
+	case "ws":
+		config["network"] = "ws"
+		options := map[string]any{}
+		if path := query.Get("path"); path != "" {
+			options["path"] = path
+		}
+		if host := query.Get("host"); host != "" {
+			options["headers"] = map[string]any{"Host": host}
+		}
+		if len(options) > 0 {
+			config["ws-opts"] = options
+		}
+	case "grpc":
+		config["network"] = "grpc"
+		if name := query.Get("serviceName"); name != "" {
+			config["grpc-opts"] = map[string]any{"grpc-service-name": name}
+		}
+	}
+}
+
+// ParseSubscription decodes a subscription body into nodes. Both base64
+// encoded share link lists and mihomo/clash YAML proxy lists are supported.
+func ParseSubscription(body []byte) ([]Node, error) {
+	nodes, _, _, err := ParseSubscriptionDocument(body)
+	return nodes, err
+}
+
+// ParseSubscriptionDocument is ParseSubscription plus the proxy-groups and the
+// rules the document shipped.
+func ParseSubscriptionDocument(body []byte) ([]Node, []Group, []string, error) {
+	trimmed := strings.TrimSpace(string(body))
+	if strings.HasPrefix(trimmed, "{") || strings.Contains(trimmed, "proxies:") {
+		return parseProxyDocument(body)
+	}
+	decoded, err := tryBase64(trimmed)
+	if err != nil {
+		decoded = trimmed
+	}
+	var nodes []Node
+	for _, line := range strings.Split(decoded, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		node, err := ParseLink(line)
+		if err != nil {
+			continue
+		}
+		nodes = append(nodes, node)
+	}
+	if len(nodes) == 0 {
+		return nil, nil, nil, fmt.Errorf("gclash: subscription contains no usable node")
+	}
+	return nodes, nil, nil, nil
+}

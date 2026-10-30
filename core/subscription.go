@@ -1,0 +1,195 @@
+package core
+
+import (
+	"encoding/base64"
+	"fmt"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// tryBase64 decodes standard, URL-safe, padded and unpadded base64 payloads.
+func tryBase64(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	value = strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\r', '\n', '\t':
+			return -1
+		}
+		return r
+	}, value)
+	if value == "" {
+		return "", fmt.Errorf("empty payload")
+	}
+	encodings := []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding,
+	}
+	for _, encoding := range encodings {
+		if decoded, err := encoding.DecodeString(value); err == nil {
+			return string(decoded), nil
+		}
+	}
+	return "", fmt.Errorf("not base64")
+}
+
+// parseProxyDocument reads the proxies, the proxy-groups and the rules of a
+// clash/mihomo document. The groups matter: a node may set dialer-proxy to one
+// of them, and mihomo refuses to start when that reference is missing.
+func parseProxyDocument(body []byte) ([]Node, []Group, []string, error) {
+	var document struct {
+		Proxies      []map[string]any `yaml:"proxies"`
+		ProxyGroups  []map[string]any `yaml:"proxy-groups"`
+		ProxyProvide []map[string]any `yaml:"proxy-providers"`
+		Rules        []string         `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(body, &document); err != nil {
+		return nil, nil, nil, fmt.Errorf("gclash: subscription yaml: %w", err)
+	}
+	nodes := make([]Node, 0, len(document.Proxies))
+	for index, entry := range document.Proxies {
+		node, err := nodeFromMapping(entry)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("gclash: proxy %d: %w", index, err)
+		}
+		nodes = append(nodes, node)
+	}
+	groups := make([]Group, 0, len(document.ProxyGroups))
+	for index, entry := range document.ProxyGroups {
+		group, err := groupFromMapping(entry)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("gclash: proxy group %d: %w", index, err)
+		}
+		groups = append(groups, group)
+	}
+	if len(nodes) == 0 {
+		return nil, nil, nil, fmt.Errorf("gclash: subscription contains no proxies")
+	}
+	rules, err := ParseRules([]byte(strings.Join(document.Rules, "\n")))
+	if err != nil {
+		// A bad rule in the document must not take the whole subscription
+		// down: the nodes are still usable, the rules are simply skipped.
+		rules = nil
+	}
+	return nodes, groups, rules, nil
+}
+
+// groupFromMapping turns one proxy-group mapping into a Group.
+func groupFromMapping(entry map[string]any) (Group, error) {
+	name, _ := entry["name"].(string)
+	kind, _ := entry["type"].(string)
+	if name == "" {
+		return Group{}, fmt.Errorf("proxy group name is missing")
+	}
+	if kind == "" {
+		return Group{}, fmt.Errorf("proxy group %s has no type", name)
+	}
+	group := Group{Name: name, Type: strings.ToLower(kind), Config: map[string]any{}}
+	for key, value := range entry {
+		switch key {
+		case "name", "type":
+		case "proxies":
+			names, _ := value.([]any)
+			for _, item := range names {
+				if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+					group.Proxies = append(group.Proxies, text)
+				}
+			}
+		case "url":
+			group.URL, _ = value.(string)
+		case "interval":
+			group.Interval = intValue(value)
+		default:
+			group.Config[key] = normalizeYAML(value)
+		}
+	}
+	return group, nil
+}
+
+// builtinProxy reports whether the name belongs to mihomo itself and therefore
+// must never be renamed or filtered out.
+func builtinProxy(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL":
+		return true
+	}
+	return false
+}
+
+// groupsFromSubscription keeps a subscription's groups but drops members that
+// are not part of this node set, plus any group that ends up empty.
+func groupsFromSubscription(groups []Group, nodes []Node) []Group {
+	available := make(map[string]bool, len(nodes)+len(groups))
+	for _, node := range nodes {
+		available[node.Name] = true
+	}
+	for _, group := range groups {
+		available[group.Name] = true
+	}
+	for _, builtin := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"} {
+		available[builtin] = true
+	}
+
+	out := make([]Group, 0, len(groups))
+	for _, group := range groups {
+		kept := make([]string, 0, len(group.Proxies))
+		for _, member := range group.Proxies {
+			if available[member] {
+				kept = append(kept, member)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		group.Proxies = kept
+		out = append(out, group)
+	}
+	return out
+}
+
+// nodeFromMapping turns one mihomo proxy mapping into a Node.
+func nodeFromMapping(entry map[string]any) (Node, error) {
+	name, _ := entry["name"].(string)
+	kind, _ := entry["type"].(string)
+	if kind == "" {
+		return Node{}, fmt.Errorf("proxy type is missing")
+	}
+	node := Node{Name: name, Type: strings.ToLower(kind), Config: map[string]any{}}
+	for key, value := range entry {
+		if key == "name" {
+			continue
+		}
+		node.Config[key] = normalizeYAML(value)
+	}
+	node.Config["name"] = ""
+	node.Server, _ = node.Config["server"].(string)
+	node.Port = intValue(node.Config["port"])
+	return node, nil
+}
+
+// normalizeYAML converts YAML decodings into JSON friendly values so the node
+// can be persisted and re-encoded cheaply.
+func normalizeYAML(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[key] = normalizeYAML(item)
+		}
+		return out
+	case map[any]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[fmt.Sprint(key)] = normalizeYAML(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for index, item := range typed {
+			out[index] = normalizeYAML(item)
+		}
+		return out
+	default:
+		return value
+	}
+}

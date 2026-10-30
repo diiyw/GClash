@@ -1,0 +1,243 @@
+package core
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+func TestParseRulesFormats(t *testing.T) {
+	for name, body := range map[string]string{
+		"rules":   "rules:\n  - DOMAIN-SUFFIX,example.com,PROXY\n  - MATCH,REJECT\n",
+		"payload": "payload:\n  - DOMAIN-SUFFIX,example.com\n  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n",
+		"plain":   "# comment\nDOMAIN,example.com,GCLASH\nIP-CIDR6,::1/128,DIRECT,no-resolve\n",
+		"yaml":    "- DOMAIN-SUFFIX,example.com,REJECT\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			rules, err := ParseRules([]byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rules) == 0 || !strings.Contains(rules[0], "example.com") {
+				t.Fatalf("unexpected rules %#v", rules)
+			}
+			if name == "rules" && rules[0] != "DOMAIN-SUFFIX,example.com,GCLASH" {
+				t.Fatalf("PROXY was not redirected: %q", rules[0])
+			}
+			if name == "payload" && rules[0] != "DOMAIN-SUFFIX,example.com,GCLASH" {
+				t.Fatalf("missing outbound did not get a default: %q", rules[0])
+			}
+		})
+	}
+}
+
+func TestParseRulesRejectsInvalidDocument(t *testing.T) {
+	if _, err := ParseRules([]byte("not a rule\n")); err == nil {
+		t.Fatal("invalid rule was accepted")
+	}
+}
+
+func TestBuildConfigMergesPublicRules(t *testing.T) {
+	state := State{Settings: DefaultSettings(), RuleSources: []RuleSubscription{
+		{Enabled: true, Rules: []string{"DOMAIN-SUFFIX,public.example,GCLASH", "MATCH,REJECT"}},
+		{Enabled: false, Rules: []string{"DOMAIN-SUFFIX,disabled.example,DIRECT"}},
+	}}
+	config, err := BuildConfig(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal([]byte(config), &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Rules[0] != "DOMAIN-SUFFIX,public.example,GCLASH" {
+		t.Fatalf("public rule does not have priority: %#v", document.Rules)
+	}
+	for _, rule := range document.Rules {
+		if strings.Contains(rule, "disabled.example") {
+			t.Fatal("disabled source reached generated config")
+		}
+	}
+	if document.Rules[len(document.Rules)-1] != "MATCH,GCLASH" {
+		t.Fatalf("unexpected terminal rule: %#v", document.Rules)
+	}
+}
+
+func TestBuildConfigRuleOrder(t *testing.T) {
+	settings := DefaultSettings()
+	settings.ExtraRules = []string{"DOMAIN-SUFFIX,extra.example,DIRECT"}
+	state := State{
+		Settings: settings,
+		RuleSources: []RuleSubscription{
+			{Enabled: true, Format: "mrs", URL: "https://example.com/geosite-google.mrs"},
+			{Enabled: true, Rules: []string{"DOMAIN-SUFFIX,public.example,GCLASH"}},
+		},
+		Subscriptions: []Subscription{
+			{Enabled: true, Rules: []string{"DOMAIN-SUFFIX,sub.example,DIRECT", "MATCH,REJECT"}},
+			{Enabled: false, Rules: []string{"DOMAIN-SUFFIX,suboff.example,DIRECT"}},
+		},
+	}
+	config, err := BuildConfig(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal([]byte(config), &document); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"RULE-SET,geosite-google,GCLASH",
+		"DOMAIN-SUFFIX,public.example,GCLASH",
+		"DOMAIN-SUFFIX,sub.example,DIRECT",
+		"DOMAIN-SUFFIX,extra.example,DIRECT",
+	}
+	rules := document.Rules[:len(want)]
+	for index, expected := range want {
+		if rules[index] != expected {
+			t.Fatalf("rule %d = %q, want %q (all: %#v)", index, rules[index], expected, document.Rules)
+		}
+	}
+	for _, rule := range document.Rules {
+		if strings.Contains(rule, "suboff.example") {
+			t.Fatal("disabled subscription reached the config")
+		}
+	}
+	if document.Rules[len(document.Rules)-1] != "MATCH,GCLASH" {
+		t.Fatalf("terminal rule missing: %#v", document.Rules)
+	}
+}
+
+func TestSubscriptionDocumentRulesAreParsed(t *testing.T) {
+	body := []byte(`proxies:
+  - name: n1
+    type: socks5
+    server: 1.2.3.4
+    port: 1080
+rules:
+  - DOMAIN-SUFFIX,example.com,PROXY
+  - MATCH,DIRECT
+`)
+	nodes, _, rules, err := ParseSubscriptionDocument(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 1 {
+		t.Fatalf("nodes = %d", len(nodes))
+	}
+	if len(rules) != 2 || rules[0] != "DOMAIN-SUFFIX,example.com,GCLASH" || rules[1] != "MATCH,DIRECT" {
+		t.Fatalf("subscription rules = %#v", rules)
+	}
+}
+
+func TestRefreshRuleSourceAndScheduledUpdate(t *testing.T) {
+	t.Setenv("GCLASH_NO_CORE", "1")
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte("payload:\n  - DOMAIN-SUFFIX,scheduled.example\n"))
+	}))
+	defer server.Close()
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.AddRuleSource(RuleSubscription{Name: "public", URL: server.URL, Interval: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store)
+	rules, err := engine.RefreshRuleSource(context.Background(), id)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("refresh = %d rules, %v", len(rules), err)
+	}
+	updated, failed := engine.RefreshDueRuleSources(time.Now())
+	if updated != 0 || failed != 0 || requests.Load() != 1 {
+		t.Fatalf("fresh source updated too early: %d %d %d", updated, failed, requests.Load())
+	}
+	updated, failed = engine.RefreshDueRuleSources(time.Now().Add(25 * time.Hour))
+	if updated != 1 || failed != 0 || requests.Load() != 2 {
+		t.Fatalf("due source was not updated: %d %d %d", updated, failed, requests.Load())
+	}
+	if !strings.Contains(engine.Config(), "DOMAIN-SUFFIX,scheduled.example,GCLASH") {
+		t.Fatalf("downloaded rule missing from config:\n%s", engine.Config())
+	}
+}
+
+func TestRuleSourceFailureKeepsCachedRules(t *testing.T) {
+	t.Setenv("GCLASH_NO_CORE", "1")
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	var fail atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			http.Error(w, "unavailable", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte("DOMAIN-SUFFIX,cached.example,DIRECT\n"))
+	}))
+	defer server.Close()
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.AddRuleSource(RuleSubscription{Name: "public", URL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store)
+	if _, err := engine.RefreshRuleSource(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	fail.Store(true)
+	if _, err := engine.RefreshRuleSource(context.Background(), id); err == nil {
+		t.Fatal("failed update returned no error")
+	}
+	source := store.Snapshot().RuleSources[0]
+	if source.LastError == "" || len(source.Rules) != 1 || source.Rules[0] != "DOMAIN-SUFFIX,cached.example,DIRECT" {
+		t.Fatalf("cached rules were not retained: %#v", source)
+	}
+}
+
+func TestRuleSourceStoreRoundTrip(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.AddRuleSource(RuleSubscription{URL: "https://example.com/rules.yaml", Interval: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceRules(id, []string{"DOMAIN,example.com,DIRECT"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetRuleSourceInterval(id, 72); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetRuleSourceEnabled(id, false); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := reopened.Snapshot().RuleSources[0]
+	if source.ID != id || source.Interval != 72 || source.Enabled || len(source.Rules) != 1 {
+		t.Fatalf("round trip lost rule source: %#v", source)
+	}
+	snapshot := reopened.Snapshot()
+	snapshot.RuleSources[0].Rules[0] = "changed"
+	if reopened.Snapshot().RuleSources[0].Rules[0] == "changed" {
+		t.Fatal("snapshot exposed mutable cached rules")
+	}
+}

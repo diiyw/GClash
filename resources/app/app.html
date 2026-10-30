@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>GClash</title>
+<style>
+* { box-sizing: border-box; }
+/* unified slim scrollbar across the whole app (Wails/webkit + fallback) */
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: #262d3d; border-radius: 4px; }
+*::-webkit-scrollbar-thumb:hover { background: #36415a; }
+* { scrollbar-width: thin; scrollbar-color: #262d3d transparent; }
+html, body { margin: 0; width: 1100px; height: 720px; background: #0f1116; color: #d8dee9; font-family: sans-serif; font-size: 13px; }
+button, input, textarea { font-family: sans-serif; font-size: 13px; color: #d8dee9; }
+button { border: 0; background: transparent; cursor: pointer; padding: 0; color: inherit; }
+[hidden] { display: none; }
+
+.app { display: flex; width: 1100px; height: 720px; }
+
+/* sidebar */
+.sidebar { width: 216px; height: 720px; padding: 22px 16px; background: #12141b; border-right: 1px solid #1e222c; display: flex; flex-direction: column; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px 24px; }
+.mark { width: 34px; height: 34px; border-radius: 10px; background: #4f8cff; color: #0b0d12; font-size: 18px; font-weight: 700; text-align: center; line-height: 34px; }
+.brand b { display: block; font-size: 15px; letter-spacing: .2px; }
+.brand span { display: block; margin-top: 2px; font-size: 11px; color: #6b7385; letter-spacing: .4px; }
+nav { display: flex; flex-direction: column; gap: 4px; }
+.nav { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 11px; border-radius: 8px; text-align: left; color: #97a0b3; font-size: 13px; }
+.nav:hover { background: #191d26; color: #d8dee9; }
+.nav.active { background: #1c2333; color: #8fb6ff; font-weight: 600; }
+/* The SVG rasterizer bakes its paint in, so the accent variant ships as its own
+   file and an active row swaps src. */
+.nav-icon { display: block; flex: 0 0 17px; width: 17px; height: 17px; object-fit: contain; }
+.nav-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.side-foot { margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 12px; border-radius: 10px; background: #161922; font-size: 12px; color: #8992a4; }
+.dot { width: 8px; height: 8px; border-radius: 4px; background: #55607a; }
+.dot.on { background: #37d399; }
+.dot.warn { background: #f2b53c; }
+
+/* content */
+.content { flex: 1; height: 720px; padding: 22px 24px; display: flex; flex-direction: column; }
+.view { display: flex; flex-direction: column; gap: 14px; }
+/* the log page fills the content column so its pane can scroll on its own */
+#view-logs { flex: 1; min-height: 0; }
+/* The overview gives its remaining height to the current-node card. */
+#view-overview { flex: 1; min-height: 0; }
+#view-overview > * { flex-shrink: 0; }
+.quick-card { display: flex; flex-direction: column; flex: 1 1 auto !important; min-height: 0; }
+.quick-card > .row { flex-shrink: 0; }
+/* the node grid does the same, so it can scroll instead of pushing the cards */
+#view-nodes { flex: 1; min-height: 0; }
+/* subscription cards: two per row, since each carries a URL line */
+.sub-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; flex: 1; min-height: 0; overflow: auto; align-content: start; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+#view-subs { flex: 1; min-height: 0; }
+/* The rules page stacks four sections, so it scrolls as a whole instead of
+   letting flex shrink the cards into each other. */
+#view-rules { flex: 1; min-height: 0; overflow: auto; }
+#view-rules > * { flex-shrink: 0; }
+.rule-controls { display: flex; align-items: center; gap: 5px; }
+.rule-controls .switch { width: 34px; height: 20px; }
+.rule-controls .switch .knob { width: 14px; height: 14px; }
+.rule-controls .switch.on .knob { left: 17px; }
+.rule-interval { padding: 3px 5px; border-radius: 5px; font-size: 10px; color: #8fb6ff; white-space: nowrap; }
+.rule-interval:hover { background: #1e2737; }
+/* The dialog covers the whole window (.app is the positioning root), so the
+   card lands on the true window centre, not the centre of the content pane. */
+.dialog-wrap { position: absolute; left: 0; top: 0; width: 1100px; height: 720px; background: rgba(8,10,14,.55); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.dialog { width: 420px; background: #171b24; border: 1px solid #2c3550; border-radius: 12px; padding: 18px 20px; box-shadow: 0 18px 48px rgba(0,0,0,.5); }
+.rules-text { max-height: 220px; overflow: auto; font-family: monospace; font-size: 11px; line-height: 17px; color: #b7c0d2; background: #10131a; border: 1px solid #1e222c; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+.sub-card { display: flex; flex-direction: column; gap: 6px; height: 96px; padding: 10px 12px; border-radius: 10px; background: #171b24; border: 1px solid #1e222c; }
+.sub-card.failed { border-color: #54313a; }
+.sub-card.active { border-color: #3d6fd4; background: #182238; }
+.sub-card.active .sub-name { color: #9fc4ff; }
+.sub-card-plan { font-size: 10px; color: #8b93a7; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sub-card-plan .sub-card-plan-value { color: #a9c6ff; }
+.sub-card-top { display: flex; align-items: center; gap: 8px; }
+.sub-name { flex: 1; min-width: 0; font-size: 12px; color: #dfe5f2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sub-card-url { font-size: 10px; color: #6b7385; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sub-card-bottom { display: flex; align-items: center; gap: 8px; margin-top: auto; }
+/* inline node-relabel editor inside the subscription grid */
+.view-head { display: flex; align-items: flex-end; justify-content: space-between; }
+h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: .2px; }
+h2 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: 1.2px; color: #6f7a90; text-transform: uppercase; }
+.sub { margin: 6px 0 0; font-size: 12px; color: #6f7a90; }
+.card { background: #14171f; border: 1px solid #1e222c; border-radius: 12px; padding: 16px 18px; }
+.card.tight { padding: 12px 14px; }
+.row { display: flex; align-items: center; gap: 10px; }
+.spacer { flex: 1; }
+
+/* mode pills */
+.pills { display: flex; gap: 6px; padding: 4px; background: #12141b; border: 1px solid #1e222c; border-radius: 10px; }
+.pill { height: 30px; padding: 0 16px; border-radius: 7px; font-size: 12px; color: #97a0b3; font-weight: 600; }
+.pill:hover { background: #191d26; }
+.pill.active { background: #22324f; color: #a9c6ff; }
+
+/* switches */
+.switch { width: 44px; height: 24px; border-radius: 12px; background: #262b38; position: relative; }
+.switch .knob { position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 9px; background: #7b8496; }
+.switch.on { background: #24406b; }
+.switch.on .knob { left: 23px; background: #6ea1ff; }
+.switch-label { font-size: 12px; color: #d8dee9; }
+
+/* stats */
+.stats { display: flex; gap: 12px; }
+.stat { flex: 1; background: #14171f; border: 1px solid #1e222c; border-radius: 12px; padding: 14px 16px; }
+.stat span { display: block; font-size: 11px; letter-spacing: .6px; color: #6f7a90; }
+.stat b { display: block; margin-top: 8px; font-size: 20px; font-weight: 600; letter-spacing: .2px; }
+.stat small { font-size: 12px; color: #6f7a90; font-weight: 400; }
+
+/* lists */
+.list { display: flex; flex-direction: column; gap: 6px; max-height: 336px; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+/* node cards: 2-3 per row depending on the window width */
+.node-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-content: start; }
+/* The current-node grid fills its card; long groups scroll inside the card. */
+.node-grid.compact { flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+.group-list { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+/* groups scroll instead of shrinking: without flex-shrink: 0 the column packs
+   expanded groups into the remaining space and the stacked cards overlap */
+.node-group { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
+.group-head { display: flex; align-items: center; gap: 8px; flex-shrink: 0; width: 100%; height: 34px; padding: 0 10px; border-radius: 8px; background: #14171f; border: 1px solid #1e222c; color: #dfe5f2; text-align: left; cursor: pointer; }
+.group-head:hover { background: #1a1f2a; border-color: #2c3550; }
+.group-caret { flex: 0 0 auto; width: 12px; height: 12px; display: block; }
+.group-name { font-size: 12px; font-weight: 600; color: #dfe5f2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.group-count { flex: 0 0 auto; font-size: 11px; color: #7f8ba3; padding: 2px 7px; border-radius: 5px; background: #1e2331; }
+.group-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-content: start; }
+.node-group.collapsed .group-grid { display: none; }
+.node-card { display: flex; flex-direction: row; align-items: center; gap: 8px; height: 74px; padding: 6px 10px; border-radius: 10px; background: #171b24; border: 1px solid #1e222c; }
+.node-card.active { border-color: #3d6fd4; background: #182238; }
+.node-card.clickable:hover { border-color: #2c3550; }
+.node-name { flex: 1; min-width: 0; font-size: 12px; color: #dfe5f2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.node-card.active .node-name { color: #9fc4ff; }
+.item { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 12px; border-radius: 9px; background: #171b24; border: 1px solid #1e222c; }
+.item:hover { background: #1b2029; }
+.item.active { border-color: #3a6bc4; background: #18202f; }
+.name { flex: 1; font-size: 13px; overflow: hidden; white-space: nowrap; }
+.tag { font-size: 11px; color: #7f8ba3; background: #1e2331; border-radius: 5px; padding: 3px 7px; }
+.delay { width: 66px; text-align: right; font-size: 12px; color: #7f8ba3; }
+.delay.fast { color: #43cf9a; }
+.delay.slow { color: #e5a54b; }
+.delay.dead { color: #e5675f; }
+.delay.testing { color: #7f9dc9; }
+@keyframes gclash-pulse { 0% { opacity: 1; } 50% { opacity: 0.45; } 100% { opacity: 1; } }
+.testing { animation: gclash-pulse 900ms infinite; }
+.ghost.testing { color: #9fc4ff; }
+.link { padding: 5px 10px; border-radius: 6px; font-size: 12px; color: #8fb6ff; }
+.link:hover { background: #1e2737; }
+.link.danger { color: #e5877f; }
+.link.danger:hover { background: #2a1d1e; }
+.icon-btn { display: block; flex: 0 0 auto; appearance: none; padding: 4px 10px; border-radius: 6px; color: #aab3c5; font-size: 14px; line-height: 16px; text-align: center; }
+.icon-btn:hover { background: #1e2737; color: #cfd8ea; }
+.icon-btn.danger:hover { background: #2a1d1e; color: #e5877f; }
+.del-btn { display: block; flex: 0 0 auto; align-self: flex-start; margin-top: 33px; padding: 4px 7px; appearance: none; border-radius: 6px; color: #e5877f; font-size: 13px; line-height: 16px; text-align: center; cursor: pointer; }
+.del-btn:hover { background: #2a1d1e; }
+.node-card.clickable { cursor: pointer; }
+.node-card.clickable:hover { border-color: #2c3550; background: #1a1f2a; }
+/* onix delivers clicks only to control elements (button/input/select/textarea),
+   and a <button> cannot nest another <button>, nor does position:absolute work
+   for overlays here. The card body is therefore one button on the left and the
+   delete control is its sibling on the right: two disjoint hit areas, and the
+   delete control is vertically centred instead of hugging the bottom edge. */
+.node-card-hit { display: flex; flex-direction: column; justify-content: center; gap: 2px; flex: 1 1 0px; min-width: 0; padding: 0; appearance: none; background: transparent; border: 0; text-align: left; cursor: pointer; }
+.node-card-line { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.empty { padding: 26px; text-align: center; font-size: 12px; color: #636c7f; }
+
+/* forms */
+input[type=text], textarea, input[type=password], select { width: 100%; background: #10131a; border: 1px solid #232936; border-radius: 8px; padding: 9px 11px; color: #d8dee9; outline: 0; }
+input[type=text]:focus, textarea:focus, input[type=password]:focus, select:focus { border-color: #3a6bc4; }
+select { width: auto; min-width: 180px; max-width: 300px; height: 34px; padding: 0 30px 0 11px; font-family: sans-serif; font-size: 12px; }
+textarea { height: 74px; resize: none; line-height: 18px; }
+.primary { height: 34px; padding: 0 18px; border-radius: 8px; background: #4f8cff; color: #0b0d12; font-weight: 600; }
+.primary:hover { background: #6ea1ff; }
+.ghost { height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #232936; color: #b7c0d2; }
+.ghost:hover { background: #1b2029; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field span { font-size: 11px; letter-spacing: .6px; color: #6f7a90; }
+.grid2 { display: flex; gap: 14px; }
+.grid2 > * { flex: 1; }
+.hint { margin: 10px 0 0; font-size: 11px; color: #636c7f; }
+.status-line { font-size: 12px; color: #7f8ba3; }
+
+/* core install card */
+.core-missing { border-color: #4a3a1c; background: #1b1811; }
+.core-missing h2 { color: #d8a54b; }
+.progress { height: 6px; border-radius: 3px; background: #232936; overflow: hidden; margin: 10px 0 8px; }
+.progress > i { display: block; height: 6px; border-radius: 3px; background: #4f8cff; width: 0; }
+.progress.done > i { background: #37d399; }
+.progress.failed > i { background: #e5675f; }
+/* settings: the five cards exceed the content height, so the view scrolls
+   instead of letting flex shrink the cards into each other (same overlap
+   failure mode the node groups had) */
+#view-settings { flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+#view-settings > * { flex-shrink: 0; }
+/* traffic */
+#view-traffic { flex: 1; min-height: 0; }
+.traffic-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid #1e222c; border-radius: 8px; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+.traffic-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
+.traffic-table th { height: 30px; padding: 0 10px; background: #171b24; color: #7f8ba3; font-size: 10px; font-weight: 600; line-height: 30px; text-align: left; white-space: nowrap; }
+.traffic-table th > button { display: block; width: 100%; height: 30px; padding: 0; line-height: 30px; text-align: inherit; font-size: inherit; font-weight: inherit; color: inherit; }
+.traffic-table th > button:hover, .traffic-table th > button.active { color: #a9c6ff; background: #1c2333; }
+.traffic-table td { padding: 8px 10px; border-top: 1px solid #1e222c; color: #aab3c5; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.traffic-table tr.closed td { opacity: .58; }
+.traffic-table .traffic-host { font-family: monospace; color: #dfe5f2; }
+.traffic-table .traffic-number { width: 82px; text-align: right; font-family: monospace; }
+.traffic-table .traffic-state { width: 62px; }
+.traffic-table .traffic-time { width: 76px; font-family: monospace; }
+.traffic-table .traffic-rule { width: 100px; }
+.tag.live { color: #43cf9a; }
+
+/* logs */
+.log-card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.log-view { flex: 1; min-height: 0; overflow: auto; font-family: monospace; font-size: 11px; line-height: 17px; color: #b7c0d2; background: #10131a; border: 1px solid #1e222c; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+/* The pane is a single text node, so wrapping has to be declared on the pane
+   itself: pre-wrap keeps the core's leading spacing and turns every "\n" the
+   renderer writes into a real line break, and break-all splits long URLs and
+   paths that contain no spaces. */
+.log-empty { display: block; color: #636c7f; font-family: sans-serif; font-size: 12px; padding: 6px; }
+.notice { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 14px; border-radius: 10px; border: 1px solid #4a3a1c; background: #1b1811; font-size: 12px; color: #d8c08a; }
+.status-line strong { color: #a9c6ff; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><div class="mark">G</div><div><b>GClash</b><span id="core-version">MIHOMO 内核 未运行</span></div></div>
+    <nav>
+      <button id="nav-overview" class="nav active"><img id="nav-overview-icon" class="nav-icon" alt="" src="icons/nav-overview-active.svg"><span class="nav-label">总览</span></button>
+      <button id="nav-subs" class="nav"><img id="nav-subs-icon" class="nav-icon" alt="" src="icons/nav-subs.svg"><span class="nav-label">订阅</span></button>
+      <button id="nav-nodes" class="nav"><img id="nav-nodes-icon" class="nav-icon" alt="" src="icons/nav-nodes.svg"><span class="nav-label">节点</span></button>
+      <button id="nav-rules" class="nav"><img id="nav-rules-icon" class="nav-icon" alt="" src="icons/nav-rules.svg"><span class="nav-label">规则</span></button>
+      <button id="nav-traffic" class="nav"><img id="nav-traffic-icon" class="nav-icon" alt="" src="icons/nav-traffic.svg"><span class="nav-label">网络</span></button>
+      <button id="nav-logs" class="nav"><img id="nav-logs-icon" class="nav-icon" alt="" src="icons/nav-logs.svg"><span class="nav-label">日志</span></button>
+      <button id="nav-settings" class="nav"><img id="nav-settings-icon" class="nav-icon" alt="" src="icons/nav-settings.svg"><span class="nav-label">设置</span></button>
+    </nav>
+    <div class="side-foot"><span id="status-dot" class="dot"></span><span id="status-text">未启动</span></div>
+  </aside>
+
+  <main class="content">
+    <div id="core-banner" class="notice" hidden>
+      <span id="core-banner-text">未检测到 mihomo 内核</span>
+      <span class="spacer"></span>
+      <button id="core-install-banner" class="primary" style="height:28px">下载安装</button>
+    </div>
+
+    <!-- overview -->
+    <section id="view-overview" class="view">
+      <div class="view-head">
+        <div>
+          <h1>总览</h1>
+          <p class="sub">代理模式、系统代理、TUN 与实时流量</p>
+        </div>
+        <div class="pills">
+          <button id="mode-rule" class="pill">规则</button>
+          <button id="mode-global" class="pill">全局</button>
+          <button id="mode-direct" class="pill">直连</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>接管</h2>
+        <div class="row" style="margin-bottom:12px">
+          <button class="switch" id="toggle-sysproxy" aria-label="系统代理"><span class="knob"></span></button>
+          <span class="switch-label">系统代理</span>
+          <span class="spacer"></span>
+          <span id="sysproxy-hint" class="status-line">跟随网络设置</span>
+        </div>
+        <div class="row">
+          <button class="switch" id="toggle-tun" aria-label="TUN 模式"><span class="knob"></span></button>
+          <span class="switch-label">TUN 模式</span>
+          <span class="spacer"></span>
+          <span id="tun-hint" class="status-line">需要管理员权限</span>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><span>上传速率</span><b id="up-rate">0 B/s</b></div>
+        <div class="stat"><span>下载速率</span><b id="down-rate">0 B/s</b></div>
+        <div class="stat"><span>活动连接</span><b id="conn-count">0</b></div>
+        <div class="stat"><span>内核内存</span><b id="mem-value">-</b></div>
+      </div>
+
+      <div class="card quick-card">
+        <div class="row" style="margin-bottom:12px">
+          <h2 style="margin:0">当前节点</h2>
+          <span class="spacer"></span>
+          <button id="quick-test" class="ghost">测试延迟</button>
+        </div>
+        <div class="row" style="margin-bottom:12px">
+          <span class="status-line">分组</span>
+          <select id="quick-group" aria-label="选择节点分组"><option>未分组</option></select>
+          <span id="active-proxy" class="status-line">未选择</span>
+          <span class="spacer"></span>
+          <span id="total-traffic" class="status-line">↑ 0 B · ↓ 0 B</span>
+        </div>
+        <div id="quick-list" class="node-grid compact"></div>
+      </div>
+    </section>
+
+    <!-- nodes -->
+    <section id="view-nodes" class="view" hidden>
+      <div class="view-head">
+        <div><h1>节点</h1><p class="sub">支持分享链接批量导入，选择后立即生效</p></div>
+        <div class="row"><button id="node-expand-all" class="ghost">全部展开</button><button id="node-collapse-all" class="ghost">全部折叠</button><button id="node-test" class="ghost">测试全部延迟</button></div>
+      </div>
+      <div class="card tight">
+        <div id="node-input-slot"><textarea id="node-input" placeholder="粘贴分享链接，每行一个：ss:// vmess:// trojan:// socks5:// http://"></textarea></div>
+        <div class="row" style="margin-top:10px">
+          <span id="node-count" class="status-line">0 个节点</span>
+          <span id="node-status" class="status-line">支持 ss:// socks5:// http:// trojan:// 分享链接</span>
+          <span class="spacer"></span>
+          <button id="node-clear" class="ghost">清空输入</button>
+          <button id="node-add" class="primary">导入节点</button>
+        </div>
+      </div>
+      <div id="node-groups" class="group-list"></div>
+      <div id="node-list" class="node-grid" hidden></div>
+    </section>
+
+    <!-- subscriptions -->
+    <section id="view-subs" class="view" hidden>
+      <div class="view-head">
+        <div><h1>订阅</h1><p class="sub" id="sub-count">拉取远程订阅并自动生成节点</p></div>
+        <div class="row"><button id="sub-refresh-all" class="ghost">全部更新</button></div>
+      </div>
+      <div class="card tight">
+        <div id="sub-url-slot"><input id="sub-url" type="text" placeholder="订阅地址 https://example.com/sub"></div>
+        <div class="row" style="margin-top:10px">
+          <span id="sub-status" class="status-line">输入订阅地址后点击添加</span>
+          <span class="spacer"></span>
+          <button id="sub-add" class="primary">添加订阅</button>
+        </div>
+      </div>
+      <div id="sub-list" class="sub-grid"></div>
+    </section>
+
+    <!-- public proxy rules -->
+    <section id="view-rules" class="view" hidden>
+      <div class="view-head">
+        <div><h1>规则</h1><p class="sub" id="rule-count">内核规则、订阅规则与新增规则</p></div>
+        <div class="row"><button id="rule-add" class="primary">添加规则</button></div>
+      </div>
+      <div class="card tight" style="margin-top:14px">
+        <div class="row" style="margin-bottom:10px">
+          <h2 style="margin:0">订阅规则</h2>
+          <span class="spacer"></span>
+          <span id="sub-rules-count" class="status-line">0 条</span>
+        </div>
+        <div id="sub-rules-view" class="rules-text">订阅文档的 rules 字段会自动应用</div>
+      </div>
+      <div class="card tight" style="margin-top:14px">
+        <div class="row" style="margin-bottom:10px">
+          <h2 style="margin:0">新增规则</h2>
+          <span class="spacer"></span>
+          <span id="extra-rules-count" class="status-line">0 条</span>
+        </div>
+        <div id="extra-rules-list" class="rules-text">还没有新增规则</div>
+      </div>
+      <div class="card tight" style="margin-top:14px">
+        <div class="row" style="margin-bottom:10px">
+          <h2 style="margin:0">内核规则</h2>
+          <span class="spacer"></span>
+          <span id="core-rules-count" class="status-line">0 条</span>
+        </div>
+        <div id="core-rules-view" class="rules-text">内核当前加载的规则</div>
+      </div>
+    </section>
+
+    <!-- add-rule dialog -->
+    <section id="rule-dialog" class="dialog-wrap" hidden>
+      <div class="dialog">
+        <div class="row" style="margin-bottom:12px">
+          <h2 style="margin:0">添加规则</h2>
+          <span class="spacer"></span>
+          <button id="rule-dialog-close" class="icon-btn" title="关闭">×</button>
+        </div>
+        <div class="field" style="margin-bottom:10px">
+          <span>规则类型</span>
+          <select id="rule-type" aria-label="规则类型"></select>
+        </div>
+        <div class="field" style="margin-bottom:10px">
+          <span>代理内容</span>
+          <input id="rule-content" type="text" placeholder="例如 example.com 或 1.2.3.0/24">
+        </div>
+        <div class="field" style="margin-bottom:12px">
+          <span>代理策略</span>
+          <select id="rule-policy" aria-label="代理策略"></select>
+        </div>
+        <div class="row">
+          <span id="rule-dialog-status" class="status-line">规则内容必填</span>
+          <span class="spacer"></span>
+          <button id="rule-dialog-cancel" class="ghost">取消</button>
+          <button id="rule-dialog-save" class="primary">添加</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- traffic -->
+    <section id="view-traffic" class="view" hidden>
+      <div class="view-head">
+        <div><h1>网络</h1><p class="sub" id="traffic-count">通过代理的实时连接与历史记录（各最多 500 条）</p></div>
+        <div class="row"><button id="traffic-clear" class="ghost">清空历史</button></div>
+      </div>
+      <div class="stats">
+        <div class="stat"><span>上传速率</span><b id="traffic-up-rate">0 B/s</b></div>
+        <div class="stat"><span>下载速率</span><b id="traffic-down-rate">0 B/s</b></div>
+        <div class="stat"><span>上传总量</span><b id="traffic-up-total">0 B</b></div>
+        <div class="stat"><span>下载总量</span><b id="traffic-down-total">0 B</b></div>
+      </div>
+      <div class="card tight" style="display:flex;flex-direction:column;flex:1;min-height:0">
+        <div class="traffic-table-wrap">
+          <table class="traffic-table">
+            <thead><tr><th class="traffic-state">状态</th><th>目标地址</th><th>代理链路</th><th class="traffic-rule">规则</th><th class="traffic-number"><button id="traffic-sort-upload" title="按上传速度排序">上传 ↕</button></th><th class="traffic-number"><button id="traffic-sort-download" title="按下载速度排序">下载 ↕</button></th><th class="traffic-time">开始时间</th></tr></thead>
+            <tbody id="traffic-list"></tbody>
+          </table>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <span id="traffic-hint" class="status-line">历史保存在内存中，可在设置中关闭记录</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- logs -->
+    <section id="view-logs" class="view" hidden>
+      <div class="view-head">
+        <div><h1>日志</h1><p class="sub" id="log-count">内核与 GUI 的运行日志</p></div>
+        <div class="row">
+          <div class="pills">
+            <button id="log-src-all" class="pill active">全部</button>
+            <button id="log-src-core" class="pill">内核</button>
+            <button id="log-src-gui" class="pill">GUI</button>
+          </div>
+          <button id="log-refresh" class="ghost">刷新</button>
+          <button id="log-clear" class="ghost">清空</button>
+        </div>
+      </div>
+      <div class="card log-card">
+        <textarea id="log-list" class="log-view" readonly spellcheck="false" aria-label="日志内容"></textarea>
+        <div class="row" style="margin-top:10px">
+          <span id="log-hint" class="status-line">内核日志来自 RESTful /logs 事件流</span>
+          <span class="spacer"></span>
+          <span id="log-path" class="status-line"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- settings -->
+    <section id="view-settings" class="view" hidden>
+      <div class="view-head">
+        <div><h1>设置</h1><p class="sub">端口、面板与延迟测试参数</p></div>
+        <div class="row"><button id="set-save" class="primary">保存并应用</button></div>
+      </div>
+      <div class="card">
+        <h2>网络</h2>
+        <div class="grid2" style="margin-bottom:12px">
+          <label class="field"><span>混合端口</span><input id="set-port" type="text" placeholder="7890"></label>
+          <label class="field"><span>外部控制器</span><input id="set-controller" type="text" placeholder="127.0.0.1:9090"></label>
+        </div>
+        <div class="grid2">
+          <label class="field"><span>面板密钥</span><input id="set-secret" type="text" placeholder="留空表示不校验"></label>
+          <label class="field"><span>日志等级</span><input id="set-log" type="text" placeholder="warning / info / debug"></label>
+        </div>
+      </div>
+      <div class="card">
+        <h2>内核</h2>
+        <label class="field" style="margin-bottom:12px"><span>mihomo 可执行文件路径（留空自动查找）</span><input id="set-core" type="text" placeholder="例如 /usr/local/bin/mihomo"></label>
+        <div class="row">
+          <span id="core-hint" class="status-line">内核作为独立进程运行，GClash 通过 RESTful API 控制它</span>
+          <span class="spacer"></span>
+          <button id="core-install" class="primary" style="height:28px">下载安装内核</button>
+          <button id="core-refresh" class="link">重新检测</button>
+        </div>
+        <div id="core-progress-box" hidden style="margin-top:12px">
+          <div id="core-progress" class="progress"><i id="core-progress-bar"></i></div>
+          <div class="row">
+            <span id="core-progress-text" class="status-line">准备中…</span>
+            <span class="spacer"></span>
+            <span id="core-progress-percent" class="status-line">0%</span>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>延迟测试</h2>
+        <div class="grid2">
+          <label class="field"><span>测试地址</span><input id="set-test-url" type="text" placeholder="https://www.gstatic.com/generate_204"></label>
+          <label class="field"><span>超时（毫秒）</span><input id="set-timeout" type="text" placeholder="5000"></label>
+        </div>
+      </div>
+      <div class="card">
+        <h2>网络记录</h2>
+        <div class="row">
+          <button class="switch" id="set-record-traffic" aria-label="记录网络连接"><span class="knob"></span></button>
+          <span class="switch-label">记录通过代理的网络连接（实时与历史各最多 500 条）</span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>高级</h2>
+        <div class="row" style="margin-bottom:12px">
+          <button class="switch" id="set-lan" aria-label="允许局域网"><span class="knob"></span></button><span class="switch-label">允许局域网连接</span>
+          <span class="spacer"></span>
+          <button class="switch" id="set-ipv6" aria-label="启用 IPv6"><span class="knob"></span></button><span class="switch-label">启用 IPv6</span>
+          <span class="spacer"></span>
+          <button class="switch" id="set-unified" aria-label="统一延迟"><span class="knob"></span></button><span class="switch-label">统一延迟</span>
+        </div>
+        <div class="row">
+          <span id="set-status" class="status-line">修改后点击右上角保存</span>
+          <span class="spacer"></span>
+          <span id="config-path" class="status-line"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div hidden>
+  <option id="quick-group-option-template">分组</option>
+  <option id="dialog-option-template">选项</option>
+  <textarea id="node-input-template"></textarea>
+  <input id="field-template" type="text">
+  <div id="group-template" class="node-group">
+    <button class="group-head" id="group-toggle">
+      <img class="group-caret" id="group-caret" alt="" src="icons/caret-down.svg">
+      <span class="group-name" id="group-name">分组</span>
+      <span class="spacer"></span>
+      <span class="group-count" id="group-count">0</span>
+    </button>
+    <div class="node-grid" id="group-grid"></div>
+  </div>
+  <div id="row-template" class="node-card">
+    <button class="node-card-hit" id="row-pick" title="切换到此节点">
+      <span class="node-card-line">
+        <span class="node-dot dot" id="row-dot"></span>
+        <span class="node-name" id="row-name">节点</span>
+        <span class="delay" id="row-delay">-</span>
+      </span>
+      <span class="node-card-line"><span class="tag" id="row-type">type</span></span>
+    </button>
+    <button class="del-btn" id="row-delete" title="删除节点">×</button>
+  </div>
+  <div id="sub-template" class="sub-card">
+    <div class="sub-card-top">
+      <span class="sub-name" id="row-name">订阅</span>
+      <span class="tag" id="row-state">ok</span>
+    </div>
+    <div class="sub-card-plan" id="row-url">套餐流量 — · 到期 —</div>
+    <div class="sub-card-bottom">
+      <span class="tag" id="row-count">0</span>
+      <span class="spacer"></span>
+      <button class="icon-btn" id="row-refresh" aria-label="更新订阅" title="更新订阅">↻</button>
+      <button class="icon-btn danger" id="row-delete" aria-label="删除订阅" title="删除订阅">×</button>
+    </div>
+  </div>
+  <table><tbody><tr id="traffic-row-template">
+    <td id="traffic-state"><span class="tag live">活动</span></td>
+    <td class="traffic-host" id="traffic-host">example.com:443</td>
+    <td id="traffic-chain">节点</td>
+    <td id="traffic-rule">MATCH</td>
+    <td class="traffic-number" id="traffic-upload">0 B</td>
+    <td class="traffic-number" id="traffic-download">0 B</td>
+    <td class="traffic-time" id="traffic-start">00:00:00</td>
+  </tr></tbody></table>
+  <div id="quick-template" class="node-card">
+    <button class="node-card-hit" id="row-pick" title="切换到此节点">
+      <span class="node-card-line">
+        <span class="node-dot dot" id="row-dot"></span>
+        <span class="node-name" id="row-name">节点</span>
+        <span class="delay" id="row-delay">-</span>
+      </span>
+      <span class="node-card-line"><span class="tag" id="row-type">type</span></span>
+    </button>
+  </div>
+</div>
+</body>
+</html>
