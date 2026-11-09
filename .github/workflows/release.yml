@@ -253,6 +253,6 @@ jobs:
             gh release upload "${{ needs.prepare.outputs.tag }}" release/* --clobber
           else
             gh release create "${{ needs.prepare.outputs.tag }}" release/* \
-              --target "${{ github.sha }}" \
+              --verify-tag \
               --title "$title" --notes-file "$notes"
           fi
