@@ -101,7 +101,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libx11-dev libxext-dev libxrender-dev libxi-dev \
             libwayland-dev libwayland-cursor0 libxkbcommon-dev \
-            libgl1-mesa-dev pkg-config xvfb
+            libgl1-mesa-dev pkg-config xvfb gsettings-desktop-schemas
 
       - name: Install Windows build dependencies
         if: matrix.platform == 'windows'
@@ -120,11 +120,8 @@ jobs:
           go install "github.com/goreleaser/nfpm/v2/cmd/nfpm@${NFPM_VERSION}"
           echo "$GOBIN" >> "$GITHUB_PATH"
 
-      - name: Run tests
-        if: matrix.platform == 'linux'
-        env:
-          GCLASH_NO_CORE: '1'
-        run: go test ./... -count=1
+      # Packaging verifies the release binary with a headless smoke test.
+      # Branch/PR tests run the full suite in ci.yml.
 
       - name: Build release package
         shell: bash

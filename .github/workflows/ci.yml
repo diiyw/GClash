@@ -25,12 +25,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libx11-dev libxext-dev libxrender-dev libxi-dev \
             libwayland-dev libwayland-cursor0 libxkbcommon-dev \
-            libgl1-mesa-dev pkg-config xvfb
+            libgl1-mesa-dev pkg-config xvfb gsettings-desktop-schemas
       - name: Verify modules
         run: |
           go mod verify
           go mod tidy -diff
       - name: Test
-        env:
-          GCLASH_NO_CORE: '1'
         run: go test ./... -count=1
