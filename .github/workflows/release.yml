@@ -238,7 +238,7 @@ jobs:
         run: |
           set -euo pipefail
           title="GClash v${VERSION}"
-          notes=$(mktemp)
+          notes="${{ runner.temp }}/release-notes.md"
           {
             echo "## 安装包"
             echo
