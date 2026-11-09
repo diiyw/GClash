@@ -192,14 +192,21 @@ jobs:
           mv dist/macos/GClash.dmg \
             "dist/macos/GClash_${VERSION}_${{ matrix.arch }}.dmg"
 
+      - name: Collect installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find dist -maxdepth 2 -type f \
+            \( -name 'GClash_*.deb' -o -name 'GClash_*.msi' -o -name 'GClash_*.dmg' \) \
+            -exec cp {} release/ \;
+          find release -maxdepth 1 -type f | grep -q .
+
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.platform }}-${{ matrix.arch || 'default' }}
-          path: |
-            dist/linux/*.deb
-            dist/windows/*.msi
-            dist/macos/*.dmg
+          path: release/*
           if-no-files-found: error
 
   release:
