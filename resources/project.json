@@ -8,7 +8,7 @@
     "width": 1100,
     "height": 720,
     "title": "GClash",
-    "icon": "",
+    "icon": "app/logo.svg",
     "vsync": null,
     "fps": null,
     "tps": null

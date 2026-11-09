@@ -3,11 +3,11 @@ package main
 
 import (
 	mod0 "gclash/resources/app"
-	onix "github.com/diiyw/onix"
-	graphics "github.com/diiyw/onix/graphics"
-	graphicssvg "github.com/diiyw/onix/graphics/codec/svg"
-	module "github.com/diiyw/onix/module"
-	project "github.com/diiyw/onix/project"
+	onix "github.com/onix-engine/onix"
+	graphics "github.com/onix-engine/onix/graphics"
+	graphicssvg "github.com/onix-engine/onix/graphics/codec/svg"
+	module "github.com/onix-engine/onix/module"
+	project "github.com/onix-engine/onix/project"
 	iofs "io/fs"
 )
 

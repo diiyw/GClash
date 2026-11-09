@@ -246,20 +246,52 @@ func (e *Engine) RefreshDueRuleSources(now time.Time) (updated int, failed int) 
 	return updated, failed
 }
 
-// rulesForState combines hand-written settings with enabled public sources.
-// Downloaded rules take precedence over the local-network fallback, and every
-// MATCH from a source is removed so the application's terminal MATCH stays last.
-func rulesForState(state State) []string {
-	combined := make([]string, 0, 32)
+// Rule origins reported by RuleEntries. The rules page groups a row by them and
+// only the extra ones can be deleted, because the others belong to a document
+// that the next refresh rewrites.
+const (
+	RuleOriginSource       = "source"
+	RuleOriginSubscription = "subscription"
+	RuleOriginExtra        = "extra"
+	RuleOriginBuiltin      = "builtin"
+	RuleOriginMatch        = "match"
+)
+
+// RuleEntry is one rule of the generated config together with where it came
+// from, so the rules page can list the whole table at once and still say who
+// owns each line.
+type RuleEntry struct {
+	Rule   string
+	Source string
+	Origin string
+	// Index is the position inside Settings.ExtraRules for a hand-written
+	// rule, so the list can delete exactly that entry. It is -1 otherwise.
+	Index int
+}
+
+// RuleEntries renders the ordered rule table of a configuration. The order is
+// the evaluation order: public sources, subscription rules, hand-written rules,
+// the local-network fallback and finally the terminal MATCH.
+func RuleEntries(state State) []RuleEntry {
+	entries := make([]RuleEntry, 0, 32)
+	add := func(origin, source string, rules []string) {
+		for _, rule := range rules {
+			entries = append(entries, RuleEntry{Rule: rule, Source: source, Origin: origin, Index: -1})
+		}
+	}
 	for _, source := range state.RuleSources {
 		if !source.Enabled {
 			continue
 		}
+		label := source.Name
+		if label == "" {
+			label = SubscriptionName(source.URL)
+		}
 		if mrsSource(source) {
-			combined = append(combined, "RULE-SET,"+providerNameForSource(source)+","+GroupName)
+			add(RuleOriginSource, label, []string{"RULE-SET," + providerNameForSource(source) + "," + GroupName})
 			continue
 		}
-		combined = append(combined, trimmedRules(source.Rules)...)
+		add(RuleOriginSource, label, trimmedRules(source.Rules))
 	}
 	// Subscription rules run next; PROXY outbounds were already rewritten to
 	// the GCLASH selector when the document was parsed.
@@ -267,16 +299,58 @@ func rulesForState(state State) []string {
 		if !sub.Enabled {
 			continue
 		}
-		combined = append(combined, trimmedRules(sub.Rules)...)
+		add(RuleOriginSubscription, SubscriptionLabel(sub), trimmedRules(sub.Rules))
 	}
-	combined = append(combined, trimmedRules(state.Settings.ExtraRules)...)
-	for _, rule := range rulesFor(state.Settings) {
-		if strings.HasPrefix(rule, "MATCH,") {
+	for index, rule := range state.Settings.ExtraRules {
+		rule = strings.TrimSpace(rule)
+		if rule == "" {
 			continue
 		}
-		combined = append(combined, rule)
+		entries = append(entries, RuleEntry{
+			Rule: rule, Source: "新增", Origin: RuleOriginExtra, Index: index,
+		})
 	}
-	return append(combined, "MATCH,"+GroupName)
+	builtin := "内置"
+	if len(state.Settings.RuleSet) > 0 {
+		builtin = "规则集"
+	}
+	add(RuleOriginBuiltin, builtin, trimmedRules(rulesFor(state.Settings)))
+	return append(entries, RuleEntry{
+		Rule: "MATCH," + GroupName, Source: "GClash", Origin: RuleOriginMatch, Index: -1,
+	})
+}
+
+// Kind is the rule type of the entry, e.g. DOMAIN-SUFFIX or MATCH.
+func (entry RuleEntry) Kind() string {
+	rule := entry.Rule
+	if index := strings.Index(rule, ","); index >= 0 {
+		return rule[:index]
+	}
+	return rule
+}
+
+// SubscriptionLabel is the human-readable name of a subscription, falling back
+// to the URL-derived one so a nameless subscription still has a label.
+func SubscriptionLabel(sub Subscription) string {
+	if name := strings.TrimSpace(sub.Name); name != "" {
+		return name
+	}
+	if name := SubscriptionName(sub.URL); name != "" {
+		return name
+	}
+	return "订阅"
+}
+
+// rulesForState combines hand-written settings with enabled public sources.
+// Downloaded rules take precedence over the local-network fallback, and every
+// MATCH from a source is removed so the application's terminal MATCH stays last.
+func rulesForState(state State) []string {
+	entries := RuleEntries(state)
+	combined := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		combined = append(combined, entry.Rule)
+	}
+	return combined
 }
 
 // trimmedRules drops blank lines and foreign terminal MATCH entries.

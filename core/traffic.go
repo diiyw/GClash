@@ -1,6 +1,7 @@
 package core
 
 import (
+	"net"
 	"sync"
 	"time"
 )
@@ -16,6 +17,10 @@ type ConnectionRecord struct {
 	DownloadRate int64
 	Chains       []string
 	Rule         string
+	RulePayload  string
+	Network      string
+	Source       string
+	Destination  string
 	Host         string
 	Address      string
 	Closed       bool
@@ -116,6 +121,10 @@ func (s *TrafficStore) Update(now time.Time, conns []Connection) {
 		record.Download = conn.Download
 		record.Chains = append([]string(nil), conn.Chains...)
 		record.Rule = conn.Rule
+		record.RulePayload = conn.RulePayload
+		record.Network = conn.Meta.Network
+		record.Source = net.JoinHostPort(conn.Meta.SourceIP, conn.Meta.SourcePort)
+		record.Destination = net.JoinHostPort(conn.Meta.DestinationIP, conn.Meta.DestinationPort)
 		record.Host = conn.Meta.Host
 		record.Address = conn.Meta.Address()
 	}

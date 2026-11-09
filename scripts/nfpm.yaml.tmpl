@@ -1,0 +1,20 @@
+name: gclash
+arch: __ARCH__
+platform: linux
+version: __VERSION__
+release: 1
+section: net
+priority: optional
+maintainer: diiyw <zhuohong@live.com>
+description: Desktop GUI for the mihomo proxy core
+vendor: GClash
+homepage: https://github.com/diiyw/GClash
+license: MIT
+contents:
+  - src: __STAGE__/usr/lib/gclash
+    dst: /usr/lib/gclash
+  - src: __STAGE__/usr/share
+    dst: /usr/share
+scripts:
+  postinstall: __ROOT__/postinstall.sh
+  preremove: __ROOT__/preremove.sh

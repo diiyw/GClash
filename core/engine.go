@@ -40,14 +40,20 @@ type Engine struct {
 	client    *Client
 	status    CoreStatus
 	install   *Installer
-	// memoryCancel stops the /memory subscription of the running core.
-	memoryCancel context.CancelFunc
-	memoryStream bool
-	// logCancel stops the /logs subscription of the running core.
-	logCancel context.CancelFunc
-	logs      *LogStore
-	statsMu   sync.Mutex
-	traffic   *TrafficStore
+	// streamCancel stops the /traffic, /memory, /logs and /connections
+	// subscriptions of the running core.
+	streamCancel     context.CancelFunc
+	streamsDone      chan struct{}
+	trafficStream    bool
+	connectionStream bool
+	memoryStream     bool
+	logs             *LogStore
+	statsMu          sync.Mutex
+	traffic          *TrafficStore
+	history          []HistorySample
+	// appliedPort is the mixed-port the child process currently owns. A change
+	// needs PUT /configs?force=true on a hot reload to re-create the listener.
+	appliedPort int
 
 	// Enabled is false when GCLASH_NO_CORE is set. The UI then exercises the
 	// store without starting the process, which keeps headless tests hermetic.
@@ -57,34 +63,95 @@ type Engine struct {
 // CoreStatus caches the counters the overview renders, refreshed in the
 // background so rendering never waits for the controller.
 type CoreStatus struct {
-	UploadRate    int64
-	DownloadRate  int64
-	UploadTotal   int64
-	DownloadTotal int64
-	Connections   int
-	Memory        uint64
-	Mode          Mode
-	at            time.Time
-	lastUpload    int64
-	lastDownload  int64
+	UploadRate         int64
+	DownloadRate       int64
+	UploadTotal        int64
+	DownloadTotal      int64
+	Connections        int
+	Memory             uint64
+	Mode               Mode
+	ConnectionsHistory []HistorySample
+	MemoryHistory      []HistorySample
+	at                 time.Time
+	lastUpload         int64
+	lastDownload       int64
+}
+
+// HistorySample is one timestamped rate sample of the rolling traffic history.
+type HistorySample struct {
+	At   time.Time
+	Up   int64
+	Down int64
+}
+
+// HistorySpan matches zashboard's 60-second overview chart window. The two
+// extra seconds are the same slack zashboard keeps for late stream samples.
+const (
+	HistorySpan       = 60 * time.Second
+	historyBufferSpan = 2 * time.Second
+)
+
+// RateFloor is the minimum scale of the speed charts. zashboard uses
+// 60 kB/s (decimal, not 60 KiB/s) so idle traffic stays at the baseline.
+const RateFloor int64 = 60 * 1000
+
+// appendRateSample stores a sample with e.mu held for writing.
+func (e *Engine) appendRateSample(sample HistorySample) {
+	e.history = append(e.history, sample)
+	e.history = trimHistoryAt(e.history, sample.At)
+}
+
+// rateHistory copies the zashboard 60-second window plus two buffer points.
+// The UI places each point at its own timestamp, matching TimeSeriesChart.
+func rateHistory(samples []HistorySample, now time.Time) []HistorySample {
+	cutoff := now.Add(-(HistorySpan + historyBufferSpan))
+	first := 0
+	for first < len(samples) && samples[first].At.Before(cutoff) {
+		first++
+	}
+	if first == len(samples) {
+		return nil
+	}
+	return append([]HistorySample(nil), samples[first:]...)
+}
+
+// trimHistoryAt keeps at most the chart window after the given timestamp.
+func trimHistoryAt(samples []HistorySample, now time.Time) []HistorySample {
+	cutoff := now.Add(-(HistorySpan + historyBufferSpan))
+	keep := 0
+	for keep < len(samples) && samples[keep].At.Before(cutoff) {
+		keep++
+	}
+	if keep == 0 {
+		return samples
+	}
+	return append([]HistorySample(nil), samples[keep:]...)
+}
+
+// trimHistory keeps the chart window after the current wall-clock time.
+func trimHistory(samples []HistorySample) []HistorySample {
+	return trimHistoryAt(samples, time.Now())
 }
 
 // Status is the snapshot the UI renders.
 type Status struct {
-	Running       bool
-	Mode          Mode
-	SystemProxy   bool
-	Tun           bool
-	MixedPort     int
-	UploadRate    int64
-	DownloadRate  int64
-	UploadTotal   int64
-	DownloadTotal int64
-	Connections   int
-	Memory        uint64
-	Version       string
-	Binary        string
-	Error         string
+	Running            bool
+	Mode               Mode
+	SystemProxy        bool
+	Tun                bool
+	MixedPort          int
+	UploadRate         int64
+	DownloadRate       int64
+	UploadTotal        int64
+	DownloadTotal      int64
+	Connections        int
+	Memory             uint64
+	Version            string
+	Binary             string
+	Error              string
+	History            []HistorySample
+	MemoryHistory      []HistorySample
+	ConnectionsHistory []HistorySample
 }
 
 // NewEngine binds an engine to the given store.
@@ -234,14 +301,24 @@ func BuildConfig(state State) (string, error) {
 	writef("    geoip: false")
 	writef("tun:")
 	writef("  enable: %t", settings.Tun)
-	writef("  stack: mixed")
+	writef("  stack: %s", settings.TunStackOrDefault())
 	writef("  device: gclash-tun")
 	writef("  auto-route: true")
 	writef("  auto-detect-interface: true")
 	writef("  dns-hijack:")
 	writef("    - any:53")
 
-	nodes := usableNodes(state.Nodes)
+	enabledSubs := make(map[string]bool, len(state.Subscriptions))
+	for _, sub := range state.Subscriptions {
+		enabledSubs[sub.ID] = sub.Enabled
+	}
+	available := state.Nodes[:0]
+	for _, node := range state.Nodes {
+		if node.SubID == "" || enabledSubs[node.SubID] {
+			available = append(available, node)
+		}
+	}
+	nodes := usableNodes(available)
 	// dialer-proxy must resolve to something mihomo knows, otherwise it aborts
 	// with "dialer-proxy not found". Groups are collected before the proxies are
 	// written so the check sees them all.
@@ -283,6 +360,9 @@ func BuildConfig(state State) (string, error) {
 		for _, group := range groups {
 			writef("      - %s", quoteIfNeeded(group.Name))
 		}
+		// Every group offers every outbound, DIRECT included, so the selector
+		// can always fall back to the local network.
+		writef("      - DIRECT")
 	}
 	writeRuleProviders(&builder, state)
 	writef("rules:")
@@ -392,6 +472,9 @@ func configGroups(state State, nodes []Node) []Group {
 		}
 		surviving = next
 	}
+
+	// Preserve the provider's member list. Adding every node to every selector
+	// changes region-specific routing and breaks url-test/fallback groups.
 	return surviving
 }
 
@@ -532,7 +615,9 @@ func (e *Engine) Apply() error {
 	}
 	e.mu.Lock()
 	e.client = client
+	previousPort := e.appliedPort
 	e.mu.Unlock()
+	force := e.ProcessAlive() && previousPort > 0 && previousPort != settings.MixedPort
 	// The settings page can toggle recording at any time; Apply is what every
 	// settings change funnels through, so the recorder tracks the store here.
 	e.traffic.SetEnabled(settings.RecordTraffic)
@@ -548,7 +633,10 @@ func (e *Engine) Apply() error {
 	defer cancel()
 	e.Log("info", "应用配置：%s，模式 %s，混合端口 %d", path, settings.Mode, settings.MixedPort)
 	if e.ProcessAlive() {
-		if err := e.reload(ctx, client, path); err == nil {
+		if err := e.reload(ctx, client, path, force); err == nil {
+			e.mu.Lock()
+			e.appliedPort = settings.MixedPort
+			e.mu.Unlock()
 			return e.applySystemProxy(settings.SystemProxy, settings.MixedPort)
 		}
 		// A hot reload can be rejected by a core that lost its state; fall
@@ -559,6 +647,9 @@ func (e *Engine) Apply() error {
 		e.setError(err)
 		return err
 	}
+	e.mu.Lock()
+	e.appliedPort = settings.MixedPort
+	e.mu.Unlock()
 	e.Log("info", "内核已启动：%s（%s）", e.binary, e.version)
 	return e.applySystemProxy(settings.SystemProxy, settings.MixedPort)
 }
@@ -583,8 +674,8 @@ func (e *Engine) writeConfig() (string, error) {
 }
 
 // reload asks the running core to load the freshly written configuration.
-func (e *Engine) reload(ctx context.Context, client *Client, path string) error {
-	if err := client.ReplaceConfigs(ctx, path); err != nil {
+func (e *Engine) reload(ctx context.Context, client *Client, path string, force bool) error {
+	if err := client.ReplaceConfigs(ctx, path, force); err != nil {
 		return err
 	}
 	if err := e.waitAPI(ctx, client); err != nil {
@@ -598,8 +689,7 @@ func (e *Engine) reload(ctx context.Context, client *Client, path string) error 
 	e.version = version
 	e.lastError = ""
 	e.mu.Unlock()
-	e.watchMemory(client)
-	e.watchLogs(client)
+	e.watchStreams(client)
 	return e.selectGroups(client)
 }
 
@@ -626,8 +716,7 @@ func (e *Engine) start(ctx context.Context, client *Client, path string) error {
 	e.version = version
 	e.lastError = ""
 	e.mu.Unlock()
-	e.watchMemory(client)
-	e.watchLogs(client)
+	e.watchStreams(client)
 	return e.selectGroups(client)
 }
 
@@ -652,13 +741,33 @@ func onOffText(enabled bool) string {
 	return "关闭"
 }
 
-// SetMode switches between global, rule and direct routing.
+// SetMode switches between global, rule and direct routing. Global mode routes
+// through mihomo's GLOBAL selector rather than GCLASH, so its saved choice is
+// restored before the patch: this keeps the two selectors independent and puts
+// the new mode's node in effect as part of the same action.
 func (e *Engine) SetMode(mode Mode) error {
+	client := e.Client()
+	previous := e.store.Snapshot().Settings.Mode
 	if err := e.store.SetMode(mode); err != nil {
 		return err
 	}
 	e.Log("info", "切换代理模式：%s", mode)
-	return e.patch(map[string]any{"mode": string(mode)})
+	if mode == ModeGlobal {
+		// PATCH /configs never rewrites a selector. Restore GLOBAL's own saved
+		// member before taking effect, so global mode does not silently use the
+		// rule-mode selector's last choice (mihomo's cachefile does that).
+		if err := e.selectGroups(client); err != nil {
+			_ = e.store.SetMode(previous)
+			return err
+		}
+	}
+	if err := e.patch(map[string]any{"mode": string(mode)}); err != nil {
+		// A rejected patch leaves the running tunnel in its old mode. Keep the
+		// persisted setting in agreement instead of showing a mode that lied.
+		_ = e.store.SetMode(previous)
+		return err
+	}
+	return nil
 }
 
 // patch sends one hot configuration update to the running core.
@@ -706,11 +815,11 @@ func (e *Engine) SetTun(enabled bool) error {
 	state := e.store.Snapshot()
 	settings := state.Settings
 	settings.Tun = enabled
-	if err := e.store.SetSettings(settings); err != nil {
-		return err
-	}
-	e.Log("info", "TUN：%s", onOffText(enabled))
 	if !e.Enabled {
+		if err := e.store.SetSettings(settings); err != nil {
+			return err
+		}
+		e.Log("info", "TUN：%s", onOffText(enabled))
 		return nil
 	}
 	client := e.Client()
@@ -719,10 +828,8 @@ func (e *Engine) SetTun(enabled bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	patch := map[string]any{"tun": map[string]any{"enable": enabled}}
+	patch := map[string]any{"tun": map[string]any{"enable": enabled, "stack": settings.TunStackOrDefault()}}
 	if err := client.PatchConfigs(ctx, patch); err != nil {
-		settings.Tun = !enabled
-		_ = e.store.SetSettings(settings)
 		e.setError(err)
 		return fmt.Errorf("切换 TUN 失败（需要管理员权限）：%w", err)
 	}
@@ -731,13 +838,15 @@ func (e *Engine) SetTun(enabled bool) error {
 		return err
 	}
 	if config.Tun.Enable != enabled {
-		settings.Tun = config.Tun.Enable
-		_ = e.store.SetSettings(settings)
 		if enabled {
 			return errors.New("内核未能创建 TUN 设备，请以管理员权限运行内核")
 		}
 		return errors.New("内核未能关闭 TUN 设备")
 	}
+	if err := e.store.SetSettings(settings); err != nil {
+		return err
+	}
+	e.Log("info", "TUN：%s", onOffText(enabled))
 	return nil
 }
 
@@ -862,6 +971,126 @@ func (e *Engine) ActiveGroups() map[string]string {
 	return selections
 }
 
+// TestProxy measures one proxy with the configured URL and timeout.
+func (e *Engine) TestProxy(name string) map[string]int {
+	client := e.Client()
+	if !e.Enabled || client == nil || !e.ProcessAlive() || strings.TrimSpace(name) == "" {
+		return nil
+	}
+	settings := e.store.Snapshot().Settings
+	testURL := strings.TrimSpace(settings.TestURL)
+	if testURL == "" {
+		testURL = DefaultSettings().TestURL
+	}
+	timeout := time.Duration(settings.TestTimeout) * time.Millisecond
+	if timeout <= 0 {
+		timeout = time.Duration(DefaultSettings().TestTimeout) * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+time.Second)
+	defer cancel()
+	delay, err := client.Delay(ctx, name, testURL, timeout)
+	if err != nil {
+		return map[string]int{name: -1}
+	}
+	return map[string]int{name: delay}
+}
+
+// TestGroup measures all testable members of a proxy group concurrently.
+func (e *Engine) TestGroup(group string) map[string]int {
+	client := e.Client()
+	if !e.Enabled || client == nil || !e.ProcessAlive() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	proxies, err := client.Proxies(ctx)
+	cancel()
+	if err != nil {
+		return nil
+	}
+	selected, ok := proxies[group]
+	if !ok {
+		return nil
+	}
+	results := make(map[string]int)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, name := range selected.All {
+		if proxy, exists := proxies[name]; !exists || !testableType(proxy.Type) {
+			continue
+		}
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			result := e.TestProxy(name)
+			mu.Lock()
+			for proxy, delay := range result {
+				results[proxy] = delay
+			}
+			mu.Unlock()
+		}(name)
+	}
+	wg.Wait()
+	return results
+}
+
+// RestartCore restarts the child process using the latest generated config.
+func (e *Engine) RestartCore() error {
+	if !e.Enabled {
+		return errors.New("内核已禁用")
+	}
+	e.stopStreams()
+	if err := e.stopCore(); err != nil {
+		return err
+	}
+	e.Log("info", "正在重启 mihomo 内核")
+	return e.Apply()
+}
+
+// CoreRuleProviders reports the rule providers the running core manages.
+func (e *Engine) CoreRuleProviders() map[string]RuleProvider {
+	client := e.Client()
+	if client == nil || !e.Enabled || !e.ProcessAlive() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	providers, err := client.RuleProviders(ctx)
+	if err != nil {
+		return nil
+	}
+	return providers
+}
+
+// QueryDNS resolves a hostname using the core's DNS configuration.
+func (e *Engine) QueryDNS(name, kind string) ([]DNSAnswer, error) {
+	client := e.Client()
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("请输入要查询的域名")
+	}
+	if client == nil || !e.Enabled || !e.ProcessAlive() {
+		return nil, errors.New("内核未运行，无法查询 DNS")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return client.QueryDNS(ctx, name, kind)
+}
+
+// UpdateGeoData refreshes the core's geographic databases.
+func (e *Engine) UpdateGeoData() error {
+	client := e.Client()
+	if client == nil || !e.Enabled || !e.ProcessAlive() {
+		return errors.New("内核未运行，无法更新 Geo 数据")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := client.UpdateGeoData(ctx); err != nil {
+		return err
+	}
+	e.Log("info", "Geo 数据更新完成")
+	return nil
+}
+
 // TestAll measures latency for every node through the core API concurrently.
 func (e *Engine) TestAll() map[string]int {
 	client := e.Client()
@@ -923,34 +1152,96 @@ func testableType(kind string) bool {
 	return kind != ""
 }
 
-// watchMemory subscribes to the core memory stream. The figure is the RSS of
-// the mihomo process, which is what the overview reports; /connections carries
-// the same field but never updates it, so a subscription is the only way to
-// read it.
-func (e *Engine) watchMemory(client *Client) {
-	e.mu.Lock()
-	if e.memoryCancel != nil {
-		e.memoryCancel()
-		e.memoryCancel = nil
-	}
+// watchStreams starts zashboard's four core subscriptions together: traffic,
+// memory, logs and connections. Until all streams are up, RefreshStats keeps
+// the legacy REST snapshots as a fallback.
+func (e *Engine) watchStreams(client *Client) {
+	e.stopStreams()
+	e.seedLogs()
+	level := e.store.Snapshot().Settings.LogLevel
 	ctx, cancel := context.WithCancel(context.Background())
-	e.memoryCancel = cancel
-	e.memoryStream = true
+	done := make(chan struct{})
+	e.mu.Lock()
+	e.streamCancel = cancel
+	e.streamsDone = done
 	e.mu.Unlock()
-	go func() {
-		err := client.Memory(ctx, func(value MemoryValue) {
+	var wg sync.WaitGroup
+	start := func(name string, run func(context.Context) error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := run(ctx); err != nil && ctx.Err() == nil {
+				e.Log("warn", "内核 %s 流中断：%v", name, err)
+				e.mu.Lock()
+				switch name {
+				case "memory":
+					e.memoryStream = false
+				case "traffic":
+					e.trafficStream = false
+				case "connections":
+					e.connectionStream = false
+				}
+				e.mu.Unlock()
+			}
+		}()
+	}
+	start("traffic", func(ctx context.Context) error {
+		return client.Traffic(ctx, func(value TrafficValue) {
+			e.applyTrafficSample(value)
+		})
+	})
+	start("memory", func(ctx context.Context) error {
+		return client.MemoryStream(ctx, func(value MemoryValue) {
 			e.mu.Lock()
+			e.memoryStream = true
 			e.status.Memory = value.Inuse
+			e.status.MemoryHistory = append(e.status.MemoryHistory, HistorySample{At: time.Now(), Up: int64(value.Inuse)})
+			e.status.MemoryHistory = trimHistory(e.status.MemoryHistory)
+			e.memoryStream = true
 			e.mu.Unlock()
 		})
-		e.mu.Lock()
-		if ctx.Err() == nil && err != nil {
-			// The stream broke while the core still runs: fall back to the
-			// process table on the next refresh instead of showing a stale 0.
-			e.memoryStream = false
-		}
-		e.mu.Unlock()
+	})
+	start("logs", func(ctx context.Context) error {
+		return client.LogStream(ctx, level, func(level, message string) {
+			e.logs.AddCore(level, message)
+		})
+	})
+	start("connections", func(ctx context.Context) error {
+		return client.ConnectionStream(ctx, func(value CoreStats) {
+			e.applyConnections(value)
+		})
+	})
+	go func() {
+		wg.Wait()
+		close(done)
 	}()
+}
+
+// applyTrafficSample records one core-published per-second blip and the totals.
+func (e *Engine) applyTrafficSample(value TrafficValue) {
+	now := time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.trafficStream = true
+	e.appendRateSample(HistorySample{At: now, Up: value.Up, Down: value.Down})
+	e.status.UploadRate = value.Up
+	e.status.DownloadRate = value.Down
+	e.status.UploadTotal = value.UpTotal
+	e.status.DownloadTotal = value.DownTotal
+}
+
+// applyConnections merges one /connections snapshot into the traffic recorder.
+func (e *Engine) applyConnections(value CoreStats) {
+	now := time.Now()
+	e.traffic.Update(now, value.Connections)
+	e.mu.Lock()
+	e.connectionStream = true
+	e.status.Connections = len(value.Connections)
+	e.status.UploadTotal = value.UploadTotal
+	e.status.DownloadTotal = value.DownloadTotal
+	e.status.ConnectionsHistory = append(e.status.ConnectionsHistory, HistorySample{At: now, Up: int64(len(value.Connections))})
+	e.status.ConnectionsHistory = trimHistory(e.status.ConnectionsHistory)
+	e.mu.Unlock()
 }
 
 // seedLogs copies what the core already wrote to mihomo.log into the store.
@@ -1003,49 +1294,36 @@ func parseCoreLogLine(line string) (time.Time, string, string) {
 	return when, level, message
 }
 
-// watchLogs subscribes to the core log stream and mirrors it into the store.
-func (e *Engine) watchLogs(client *Client) {
-	e.stopLogWatch()
-	e.seedLogs()
-	level := e.store.Snapshot().Settings.LogLevel
-	ctx, cancel := context.WithCancel(context.Background())
-	e.mu.Lock()
-	e.logCancel = cancel
-	e.mu.Unlock()
-	go func() {
-		err := client.Logs(ctx, level, func(level, message string) {
-			e.logs.AddCore(level, message)
-		})
-		if err != nil && ctx.Err() == nil {
-			e.Log("warn", "内核日志流中断：%v", err)
-		}
-	}()
+// streamsActive reports whether zashboard's three live metric streams are all
+// connected; a missing one re-enables that metric's REST fallback.
+func (e *Engine) streamsActive() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.trafficStream && e.connectionStream && e.memoryStream
 }
 
-// stopLogWatch ends the log subscription.
-func (e *Engine) stopLogWatch() {
+// stopStreams ends all four core subscriptions. The WaitGroup channel keeps a
+// restart from racing with callbacks of the old core process.
+func (e *Engine) stopStreams() {
 	e.mu.Lock()
-	cancel := e.logCancel
-	e.logCancel = nil
+	cancel, done := e.streamCancel, e.streamsDone
+	e.streamCancel = nil
+	e.streamsDone = nil
+	e.trafficStream = false
+	e.connectionStream = false
+	e.memoryStream = false
 	e.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-}
-
-// stopMemoryWatch ends the subscription.
-func (e *Engine) stopMemoryWatch() {
-	e.mu.Lock()
-	if e.memoryCancel != nil {
-		e.memoryCancel()
-		e.memoryCancel = nil
+	if done != nil {
+		<-done
 	}
-	e.memoryStream = false
-	e.mu.Unlock()
 }
 
-// RefreshStats pulls the counters from the core API in the background. It runs in the background
-// and leaves the last known values in place when the core is unreachable.
+// RefreshStats is the REST fallback for cores that do not accept the four
+// WebSocket subscriptions. It never duplicates a /traffic blip in the chart;
+// when those streams are live they are the source of zashboard's history.
 func (e *Engine) RefreshStats() {
 	client := e.Client()
 	if !e.Enabled || client == nil || !e.ProcessAlive() {
@@ -1055,8 +1333,6 @@ func (e *Engine) RefreshStats() {
 		e.traffic.Update(time.Now(), nil)
 		return
 	}
-	// Only one stats request may be in flight; the render loop asks again on
-	// the next tick anyway.
 	if !e.statsMu.TryLock() {
 		return
 	}
@@ -1071,33 +1347,52 @@ func (e *Engine) RefreshStats() {
 	if err != nil {
 		return
 	}
+	streaming := e.streamsActive()
 	now := time.Now()
-	e.mu.Lock()
+	e.mu.RLock()
 	previous := e.status
-	rate := func(current, last int64) int64 {
-		if previous.at.IsZero() {
-			return 0
-		}
-		elapsed := now.Sub(previous.at).Seconds()
-		if elapsed <= 0 {
-			return 0
-		}
-		if delta := current - last; delta > 0 {
-			return int64(float64(delta) / elapsed)
-		}
-		return 0
-	}
+	streamTotals := e.trafficStream
+	streamConnections := e.connectionStream
+	streamMemory := e.memoryStream
+	e.mu.RUnlock()
 	e.traffic.Update(now, stats.Connections)
-	e.status = CoreStatus{
-		UploadRate:    rate(stats.UploadTotal, previous.lastUpload),
-		DownloadRate:  rate(stats.DownloadTotal, previous.lastDownload),
-		UploadTotal:   stats.UploadTotal,
-		DownloadTotal: stats.DownloadTotal,
-		Connections:   len(stats.Connections),
-		Mode:          Mode(config.Mode),
-		at:            now,
-		lastUpload:    stats.UploadTotal,
-		lastDownload:  stats.DownloadTotal,
+	e.mu.Lock()
+	e.status.Mode = Mode(config.Mode)
+	e.status.at = now
+	e.status.lastUpload = stats.UploadTotal
+	e.status.lastDownload = stats.DownloadTotal
+	if !streamTotals || !streamConnections {
+		e.status.UploadTotal = stats.UploadTotal
+		e.status.DownloadTotal = stats.DownloadTotal
+		e.status.Connections = len(stats.Connections)
+	}
+	if !streaming {
+		rate := func(current, last int64) int64 {
+			if previous.at.IsZero() {
+				return 0
+			}
+			elapsed := now.Sub(previous.at).Seconds()
+			if elapsed <= 0 {
+				return 0
+			}
+			if delta := current - last; delta > 0 {
+				return int64(float64(delta) / elapsed)
+			}
+			return 0
+		}
+		up := rate(stats.UploadTotal, previous.lastUpload)
+		down := rate(stats.DownloadTotal, previous.lastDownload)
+		e.appendRateSample(HistorySample{At: now, Up: up, Down: down})
+		e.status.UploadRate = up
+		e.status.DownloadRate = down
+	}
+	if !streamMemory {
+		e.status.MemoryHistory = append(e.status.MemoryHistory, HistorySample{At: now, Up: int64(e.status.Memory)})
+		e.status.MemoryHistory = trimHistory(e.status.MemoryHistory)
+	}
+	if !streamConnections {
+		e.status.ConnectionsHistory = append(e.status.ConnectionsHistory, HistorySample{At: now, Up: int64(len(stats.Connections))})
+		e.status.ConnectionsHistory = trimHistory(e.status.ConnectionsHistory)
 	}
 	e.mu.Unlock()
 	e.refreshMemoryFallback()
@@ -1185,9 +1480,61 @@ func (e *Engine) SetTrafficEnabled(on bool) error {
 	return nil
 }
 
-// ClearTrafficHistory drops the recorded history.
+// CloseConnection terminates one live proxied connection.
+func (e *Engine) CloseConnection(id string) error {
+	client := e.Client()
+	if client == nil || !e.Enabled || !e.ProcessAlive() {
+		return errors.New("内核未运行，无法关闭连接")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.CloseConnection(ctx, id); err != nil {
+		return err
+	}
+	e.Log("info", "已关闭连接：%s", id)
+	return nil
+}
+
+// CloseAllConnections terminates every live proxied connection.
+func (e *Engine) CloseAllConnections() error {
+	client := e.Client()
+	if client == nil || !e.Enabled || !e.ProcessAlive() {
+		return errors.New("内核未运行，无法关闭连接")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.CloseAllConnections(ctx); err != nil {
+		return err
+	}
+	e.Log("info", "已关闭全部网络连接")
+	return nil
+}
+
+// FlushDNSCache clears the core's DNS and fake-ip caches.
+func (e *Engine) FlushDNSCache() error {
+	client := e.Client()
+	if client == nil || !e.Enabled || !e.ProcessAlive() {
+		return errors.New("内核未运行，无法清理缓存")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := client.FlushDNSCache(ctx); err != nil {
+		return err
+	}
+	if err := client.FlushFakeIP(ctx); err != nil {
+		return err
+	}
+	e.Log("info", "已清理 DNS 与 Fake-IP 缓存")
+	return nil
+}
+
+// ClearTrafficHistory drops the recorded history and the rolling rate curve,
+// so the next chart starts from the first sample after the clear action.
 func (e *Engine) ClearTrafficHistory() {
 	e.traffic.ClearHistory()
+	e.mu.Lock()
+	e.history = nil
+	e.mu.Unlock()
 	e.Log("info", "已清空网络历史记录")
 }
 
@@ -1196,19 +1543,22 @@ func (e *Engine) Snapshot() Status {
 	alive := e.ProcessAlive()
 	e.mu.RLock()
 	status := Status{
-		Running:       alive,
-		Error:         e.lastError,
-		Version:       e.version,
-		Binary:        e.binary,
-		UploadRate:    e.status.UploadRate,
-		DownloadRate:  e.status.DownloadRate,
-		UploadTotal:   e.status.UploadTotal,
-		DownloadTotal: e.status.DownloadTotal,
-		Connections:   e.status.Connections,
-		Memory:        e.status.Memory,
-		Mode:          e.status.Mode,
-		SystemProxy:   e.proxy.enabled(),
+		Running:            alive,
+		Error:              e.lastError,
+		Version:            e.version,
+		Binary:             e.binary,
+		UploadRate:         e.status.UploadRate,
+		DownloadRate:       e.status.DownloadRate,
+		UploadTotal:        e.status.UploadTotal,
+		DownloadTotal:      e.status.DownloadTotal,
+		Connections:        e.status.Connections,
+		Memory:             e.status.Memory,
+		Mode:               e.status.Mode,
+		SystemProxy:        e.proxy.enabled(),
+		MemoryHistory:      rateHistory(e.status.MemoryHistory, time.Now()),
+		ConnectionsHistory: rateHistory(e.status.ConnectionsHistory, time.Now()),
 	}
+	status.History = rateHistory(e.history, time.Now())
 	e.mu.RUnlock()
 	if alive {
 		status.Error = ""
@@ -1224,8 +1574,7 @@ func (e *Engine) Snapshot() Status {
 
 // Shutdown stops the core and reverts system side effects.
 func (e *Engine) Shutdown() error {
-	e.stopMemoryWatch()
-	e.stopLogWatch()
+	e.stopStreams()
 	proxyErr := e.applySystemProxy(false, 0)
 	stopErr := e.stopCore()
 	if stopErr != nil {

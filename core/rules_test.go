@@ -71,6 +71,68 @@ func TestBuildConfigMergesPublicRules(t *testing.T) {
 	}
 }
 
+// TestRuleEntriesMatchConfig keeps the rules page honest: the merged list is
+// exactly the rule table the generated config carries, in the same order.
+func TestRuleEntriesMatchConfig(t *testing.T) {
+	settings := DefaultSettings()
+	settings.ExtraRules = []string{"DOMAIN-SUFFIX,extra.example,DIRECT", " "}
+	state := State{
+		Settings: settings,
+		RuleSources: []RuleSubscription{
+			{Enabled: true, Name: "geosite", Format: "mrs", URL: "https://example.com/geosite-google.mrs"},
+			{Enabled: true, Rules: []string{"DOMAIN-SUFFIX,public.example,GCLASH"}},
+			{Enabled: false, Rules: []string{"DOMAIN-SUFFIX,disabled.example,DIRECT"}},
+		},
+		Subscriptions: []Subscription{
+			{Enabled: true, Name: "机场", Rules: []string{"DOMAIN-SUFFIX,sub.example,DIRECT"}},
+		},
+	}
+	config, err := BuildConfig(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal([]byte(config), &document); err != nil {
+		t.Fatal(err)
+	}
+	entries := RuleEntries(state)
+	if len(entries) != len(document.Rules) {
+		t.Fatalf("entries = %d, config rules = %d", len(entries), len(document.Rules))
+	}
+	for index, entry := range entries {
+		if entry.Rule != document.Rules[index] {
+			t.Fatalf("entry %d = %q, config = %q", index, entry.Rule, document.Rules[index])
+		}
+	}
+	// Only hand-written rules carry an index, because only they can be deleted
+	// from the list; the others belong to a document that rewrites them.
+	extra := 0
+	for _, entry := range entries {
+		switch entry.Origin {
+		case RuleOriginExtra:
+			extra++
+			if entry.Index != 0 {
+				t.Fatalf("extra rule index = %d", entry.Index)
+			}
+		case RuleOriginSubscription:
+			if entry.Source != "机场" {
+				t.Fatalf("subscription label = %q", entry.Source)
+			}
+			if entry.Index != -1 {
+				t.Fatalf("subscription rule should have no index: %d", entry.Index)
+			}
+		}
+	}
+	if extra != 1 {
+		t.Fatalf("extra rules = %d", extra)
+	}
+	if last := entries[len(entries)-1]; last.Rule != "MATCH,"+GroupName || last.Origin != RuleOriginMatch {
+		t.Fatalf("terminal entry = %#v", last)
+	}
+}
+
 func TestBuildConfigRuleOrder(t *testing.T) {
 	settings := DefaultSettings()
 	settings.ExtraRules = []string{"DOMAIN-SUFFIX,extra.example,DIRECT"}

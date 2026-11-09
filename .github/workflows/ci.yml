@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Go tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - name: Install native libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxext-dev libxrender-dev libxi-dev \
+            libwayland-dev libwayland-cursor0 libxkbcommon-dev \
+            libgl1-mesa-dev pkg-config xvfb
+      - name: Verify modules
+        run: |
+          go mod verify
+          go mod tidy -diff
+      - name: Test
+        env:
+          GCLASH_NO_CORE: '1'
+        run: go test ./... -count=1

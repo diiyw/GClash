@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">GClash</title>
+  <desc id="desc">An open G route and a separate packet represent a connected, flowing network.</desc>
+  <rect x="1" y="1" width="62" height="62" rx="18" fill="#203659" stroke="#3C5A88" stroke-width="2"/>
+  <path d="M38 15.5C35.9 14.6 33.8 14 31.5 14C21.8 14 14 22.1 14 32S21.8 50 31.5 50C38.7 50 44.7 45.9 48 40V31H33" stroke="#A9CBFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M33 31L39 25M33 31L39 37" stroke="#A9CBFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="48" cy="17" r="4" fill="#6C9FFF"/>
+</svg>

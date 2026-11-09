@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -583,8 +584,15 @@ func TestRefreshSubscriptionKeepsGroups(t *testing.T) {
 		}
 		t.Fatalf("the subscription group is missing from the core: %v", names)
 	}
-	if len(group.All) != 2 {
+	// Every group offers every node plus DIRECT, so a selector never hides a
+	// node the subscription shipped.
+	if len(group.All) != 3 {
 		t.Fatalf("core sees %d members: %v", len(group.All), group.All)
+	}
+	for _, want := range []string{"Forward-香港", "Socks5-OpenAI", "DIRECT"} {
+		if !slices.Contains(group.All, want) {
+			t.Fatalf("group is missing %q: %v", want, group.All)
+		}
 	}
 	// Every dialer-proxy the core accepted has to resolve, which is exactly
 	// what mihomo validates at startup.

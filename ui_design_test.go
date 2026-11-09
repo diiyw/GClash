@@ -1,0 +1,66 @@
+package main
+
+import (
+	"os"
+	"testing"
+
+	htmlui "github.com/onix-engine/onix/ui/html"
+	windowsvg "github.com/onix-engine/onix/window/codec/svg"
+)
+
+// Nested grids must reserve their full height in the native renderer; a
+// browser-only preview can miss a card collapsing around its controls.
+func TestOverviewProxyControlsStayInsideCard(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, _ := openUI(t)
+	card, ok := boundsOf(world, page, "proxy-takeover")
+	if !ok {
+		t.Fatal("proxy card has no bounds")
+	}
+	for _, id := range []string{"toggle-sysproxy", "sysproxy-hint", "toggle-tun", "tun-hint", "tun-stack"} {
+		box, ok := boundsOf(world, page, id)
+		if !ok || box.Width <= 0 || box.Height <= 0 {
+			t.Fatalf("%s is not visible: %+v", id, box)
+		}
+		if box.X < card.X || box.Y < card.Y || box.X+box.Width > card.X+card.Width || box.Y+box.Height > card.Y+card.Height {
+			t.Fatalf("%s overflows proxy card: control %+v, card %+v", id, box, card)
+		}
+	}
+	system, _ := boundsOf(world, page, "toggle-sysproxy")
+	tun, _ := boundsOf(world, page, "toggle-tun")
+	if system.Y != tun.Y || system.X+system.Width >= tun.X {
+		t.Fatalf("proxy controls overlap or do not align: system %+v, TUN %+v", system, tun)
+	}
+}
+
+func TestLogoLoadsInNativeSidebarAndWindow(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, _ := openUI(t)
+	box, ok := boundsOf(world, page, "brand-logo")
+	if !ok || box.Width <= 0 || box.Width != box.Height {
+		t.Fatalf("logo is not a visible square: %+v", box)
+	}
+	surface, _ := world.Get[htmlui.Surface](page)
+	if surface.Images == nil || surface.Images.Provider == nil {
+		t.Fatal("sidebar has no image provider")
+	}
+	if texture, ok := surface.Images.Provider.ResolveHTMLImage("logo.svg", box.Width, box.Height); !ok || texture == nil {
+		t.Fatal("logo does not resolve through the native SVG image decoder")
+	}
+	data, err := os.ReadFile("resources/app/logo.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	icon, err := (windowsvg.Decoder[windowsvg.Size128]{}).DecodeIcon(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if icon.Bounds().Dx() != 128 || icon.Bounds().Dy() != 128 {
+		t.Fatalf("window icon has incorrect dimensions: %v", icon.Bounds())
+	}
+	if _, _, _, alpha := icon.At(64, 64).RGBA(); alpha == 0 {
+		t.Fatal("window icon is transparent at its center")
+	}
+}

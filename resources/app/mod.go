@@ -6,8 +6,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,8 +19,9 @@ import (
 
 	"gclash/core"
 
-	"github.com/diiyw/onix/module"
-	htmlui "github.com/diiyw/onix/ui/html"
+	"github.com/onix-engine/onix/input"
+	"github.com/onix-engine/onix/module"
+	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
 // row collects the DOM handles of one cloned list row.
@@ -51,8 +54,43 @@ type Mod struct {
 	draftNodes      string
 	// quickGroup is the proxy-group whose nodes the overview currently shows.
 	quickGroup string
+	// quickGroupMode remembers the routing mode whose selector quickGroup
+	// belongs to. A mode switch resets it; an ordinary redraw must not.
+	quickGroupMode core.Mode
 	// ruleContentDraft holds the add-rule dialog's content input.
 	ruleContentDraft string
+	// ruleQuery is the rules page search box value, lower-cased on use.
+	ruleQuery         string
+	nodeQuery         string
+	logQuery          string
+	logLevelFilter    string
+	trafficQuery      string
+	nodeSort          string
+	hideUnavailable   bool
+	dnsName           string
+	dnsType           string
+	importDraft       string
+	dnsResults        chan dnsResult
+	ruleSourceURL     string
+	ruleSourceResults chan ruleSourceResult
+	// quickRuleGroup remembers the rule-mode group while global/direct mode
+	// temporarily replaces the overview selector.
+	quickRuleGroup string
+	// ruleTypeFilter is the rule kind selected in the type dropdown, "" for all.
+	ruleTypeFilter string
+	// ruleRows are the rendered row roots of the current rules page, in order,
+	// so pointer hit-testing can map a click to one visible rule.
+	ruleRows []ruleRowHandle
+	// selectedRule is the index into ruleRows of the highlighted rule, -1 none.
+	selectedRule int
+	// ruleMenuRow is the rule index the open context menu acts on, -1 none.
+	ruleMenuRow int
+	// ruleMenuOpen is true while the rule context menu is visible.
+	ruleMenuOpen bool
+	// nodeRows maps visible node cards to their ids for right-click hit-testing.
+	nodeRows []nodeRowHandle
+	// nodeMenuID is the node the open context menu acts on, "" for none.
+	nodeMenuID string
 
 	settings    core.Settings
 	setPort     string
@@ -74,9 +112,12 @@ type Mod struct {
 	// currentView is the visible page, used to skip work for hidden views.
 	currentView string
 	// logSource filters the log view: "all", "core" or "gui".
-	logSource string
-	logSeen   int
-	logRender time.Time
+	logSource           string
+	logSeen             int
+	logRender           time.Time
+	logPaused           bool
+	trafficPaused       bool
+	trafficStatusFilter string
 
 	// trafficSeen makes the traffic page repaint only when something changed.
 	trafficSeen string
@@ -96,8 +137,9 @@ type Mod struct {
 	// group label, so a collapse survives a redraw.
 	collapsed map[string]bool
 
-	mu       sync.Mutex
-	lastTick time.Time
+	mu             sync.Mutex
+	lastTick       time.Time
+	lastAutoUpdate time.Time
 
 	// fetchResults carries background subscription refreshes back to Update,
 	// so network work never blocks the render loop.
@@ -108,6 +150,38 @@ type Mod struct {
 
 type installResult struct {
 	err error
+}
+
+type dnsResult struct {
+	answers []core.DNSAnswer
+	err     error
+}
+
+// dnsRecordType names the common resource-record numbers mihomo reports. The
+// numeric value stays visible for types outside this table.
+func dnsRecordType(kind uint16) string {
+	switch kind {
+	case 1:
+		return "A"
+	case 2:
+		return "NS"
+	case 5:
+		return "CNAME"
+	case 12:
+		return "PTR"
+	case 28:
+		return "AAAA"
+	case 65:
+		return "HTTPS"
+	default:
+		return fmt.Sprintf("TYPE%d", kind)
+	}
+}
+
+type ruleSourceResult struct {
+	action string
+	count  int
+	err    error
 }
 
 // fetchResult reports one finished subscription refresh.
@@ -122,6 +196,14 @@ const AutoInstallEnv = "GCLASH_NO_AUTO_INSTALL"
 
 // Install builds the UI and starts the engine with the persisted settings.
 func (m *Mod) Install(c *module.Context) error {
+	// Scrollbars occupy layout space (classic mode) instead of overlaying the
+	// content, so long lists never hide their trailing text under the bar.
+	if surface, ok := c.Get[htmlui.Surface](c.Root()); ok {
+		surface.ReserveScrollbarSpace = true
+		if err := c.Set(c.Root(), surface); err != nil {
+			return err
+		}
+	}
 	document, err := module.HTML(c, c.Root())
 	if err != nil {
 		return err
@@ -135,11 +217,36 @@ func (m *Mod) Install(c *module.Context) error {
 	m.engine = core.NewEngine(store)
 	m.settings = store.Snapshot().Settings
 	m.applySettingsDraft(m.settings)
+	// View-only preferences ride in the settings document: fold state, sorts
+	// and filters survive a restart but never touch the core.
+	for key, value := range m.settings.UIState {
+		switch {
+		case strings.HasPrefix(key, "collapse."):
+			if value == "1" {
+				m.collapsed[strings.TrimPrefix(key, "collapse.")] = true
+			}
+		case key == "nodeSort":
+			m.nodeSort = value
+		case key == "hideUnavailable":
+			m.hideUnavailable = value == "1"
+		case key == "logSource":
+			switch value {
+			case "core", "gui":
+				m.logSource = value
+			default:
+				m.logSource = "all"
+			}
+		case key == "logLevelFilter":
+			m.logLevelFilter = value
+		}
+	}
 
 	m.fetchResults = make(chan fetchResult, 8)
 	m.installResults = make(chan installResult, 1)
 	m.delayResults = make(chan map[string]int, 1)
-	m.logSource = "all"
+	m.dnsResults = make(chan dnsResult, 1)
+	m.ruleSourceResults = make(chan ruleSourceResult, 4)
+	m.dnsType = "A"
 	m.templates = make(map[string]module.HTMLNode, 5)
 	m.lists = make(map[string]module.HTMLNode, 4)
 	m.collapsed = make(map[string]bool)
@@ -149,6 +256,8 @@ func (m *Mod) Install(c *module.Context) error {
 		{"sub-list", "sub-template"},
 		{"node-groups", "group-template"},
 		{"traffic-list", "traffic-row-template"},
+		{"rule-list", "rule-row-template"},
+		{"rule-source-list", "rule-source-template"},
 	} {
 		list, ok := document.FindByID(entry.id)
 		if !ok {
@@ -161,7 +270,7 @@ func (m *Mod) Install(c *module.Context) error {
 		m.lists[entry.id] = list
 		m.templates[entry.template] = template
 	}
-	for _, id := range []string{"quick-group-option-template", "dialog-option-template"} {
+	for _, id := range []string{"quick-group-option-template", "dialog-option-template", "rule-type-option-template", "chart-column-template", "rate-line-template"} {
 		option, ok := document.FindByID(id)
 		if !ok {
 			return fmt.Errorf("gclash: missing option template %q", id)
@@ -204,8 +313,10 @@ func (m *Mod) Install(c *module.Context) error {
 // Update refreshes live statistics about once per second and drains finished
 // background subscription refreshes. Everything the counters need comes from
 // the core's REST API, so a stat refresh is one background request.
-func (m *Mod) Update(_ *module.Context, _ module.Tick) error {
+func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 	drained := false
+	m.pollRulePointer(c)
+	m.pollNodePointer(c)
 	for len(m.fetchResults) > 0 {
 		result := <-m.fetchResults
 		drained = true
@@ -225,6 +336,30 @@ func (m *Mod) Update(_ *module.Context, _ module.Tick) error {
 	for len(m.delayResults) > 0 {
 		m.finishDelayTest(<-m.delayResults)
 		drained = true
+	}
+	for len(m.ruleSourceResults) > 0 {
+		result := <-m.ruleSourceResults
+		if result.err != nil {
+			m.setRuleSourceStatus(result.action + "失败：" + result.err.Error())
+		} else {
+			m.setRuleSourceStatus(fmt.Sprintf("%s完成，共 %d 条规则", result.action, result.count))
+		}
+		m.renderRuleSources()
+	}
+	for len(m.dnsResults) > 0 {
+		result := <-m.dnsResults
+		text := ""
+		if result.err != nil {
+			text = "查询失败：" + result.err.Error()
+		} else if len(result.answers) == 0 {
+			text = "没有查询到记录"
+		}
+		for _, answer := range result.answers {
+			text += fmt.Sprintf("%s  %s  TTL %d  %s\n", answer.Name, dnsRecordType(answer.Type), answer.TTL, answer.Data)
+		}
+		if node, ok := m.document.FindByID("dns-result"); ok {
+			node.SetText(text)
+		}
 	}
 	if m.testing {
 		m.tickTesting()
@@ -246,6 +381,16 @@ func (m *Mod) Update(_ *module.Context, _ module.Tick) error {
 	m.mu.Unlock()
 	go m.engine.RefreshStats()
 	m.refreshStatus()
+	if time.Since(m.lastAutoUpdate) >= time.Minute {
+		m.lastAutoUpdate = time.Now()
+		go func() {
+			updated, failed := m.engine.RefreshDueSubscriptions(time.Now())
+			ruleUpdated, ruleFailed := m.engine.RefreshDueRuleSources(time.Now())
+			if updated+failed+ruleUpdated+ruleFailed > 0 {
+				m.fetchResults <- fetchResult{name: "自动更新", nodes: updated + ruleUpdated, err: nil}
+			}
+		}()
+	}
 	return nil
 }
 
@@ -314,6 +459,15 @@ func (m *Mod) onClick(id string) error {
 		m.refreshAll()
 	case "rule-add":
 		m.openRuleDialog()
+	case "rule-source-add":
+		m.addRuleSource()
+	case "rule-search-clear":
+		m.ruleQuery = ""
+		m.ruleTypeFilter = ""
+		if node, ok := m.document.FindByID("rule-search"); ok {
+			node.SetAttribute("value", "")
+		}
+		m.renderRuleViews()
 	case "rule-dialog-close", "rule-dialog-cancel":
 		m.closeRuleDialog()
 	case "rule-dialog-save":
@@ -322,15 +476,38 @@ func (m *Mod) onClick(id string) error {
 		m.saveSettings()
 	case "core-refresh":
 		m.redetectCore()
+	case "log-pause":
+		m.logPaused = !m.logPaused
+		m.renderLogs()
+	case "traffic-pause":
+		m.trafficPaused = !m.trafficPaused
+		m.renderTraffic()
+	case "traffic-dialog-close":
+		if dialog, ok := m.document.FindByID("traffic-dialog"); ok {
+			dialog.SetHidden(true)
+		}
+	case "node-hide-unavailable":
+		m.hideUnavailable = !m.hideUnavailable
+		m.renderNodeList()
+		m.persistUI()
+	case "dns-query":
+		m.setStatus("正在查询 DNS…")
+		go func() {
+			answers, err := m.engine.QueryDNS(m.dnsName, m.dnsType)
+			m.dnsResults <- dnsResult{answers: answers, err: err}
+		}()
 	case "log-src-all":
 		m.logSource = "all"
 		m.renderLogs()
+		m.persistUI()
 	case "log-src-core":
 		m.logSource = "core"
 		m.renderLogs()
+		m.persistUI()
 	case "log-src-gui":
 		m.logSource = "gui"
 		m.renderLogs()
+		m.persistUI()
 	case "traffic-sort-upload", "traffic-sort-download":
 		field := strings.TrimPrefix(id, "traffic-sort-")
 		if m.trafficSort == field {
@@ -348,6 +525,44 @@ func (m *Mod) onClick(id string) error {
 	case "traffic-clear":
 		m.engine.ClearTrafficHistory()
 		m.renderTraffic()
+	case "traffic-close-all":
+		if err := m.engine.CloseAllConnections(); err != nil {
+			m.setStatus(err.Error())
+		}
+		m.renderTraffic()
+	case "core-restart":
+		if err := m.engine.RestartCore(); err != nil {
+			m.setStatus("重启内核失败：" + err.Error())
+		} else {
+			m.setStatus("内核已重启")
+		}
+	case "core-update-geo":
+		m.setStatus("正在更新 Geo 数据…")
+		go func() {
+			if err := m.engine.UpdateGeoData(); err != nil {
+				m.engine.Log("error", "Geo 数据更新失败：%v", err)
+			}
+		}()
+	case "core-reload":
+		if err := m.engine.Apply(); err != nil {
+			m.setStatus("重载配置失败：" + err.Error())
+		} else {
+			m.setStatus("配置已重载")
+		}
+	case "config-export":
+		if err := m.store.WriteBackup(); err != nil {
+			m.setStatus("导出失败：" + err.Error())
+		} else {
+			m.setStatus("备份已写入 " + m.store.BackupPath())
+		}
+	case "config-import-btn":
+		m.importConfig()
+	case "core-flush-dns":
+		if err := m.engine.FlushDNSCache(); err != nil {
+			m.setStatus(err.Error())
+		} else {
+			m.setStatus("DNS 与 Fake-IP 缓存已清理")
+		}
 	case "set-record-traffic":
 		if err := m.engine.SetTrafficEnabled(!m.engine.TrafficEnabled()); err != nil {
 			m.setStatus(err.Error())
@@ -396,20 +611,43 @@ func (m *Mod) onRowClick(id string) bool {
 		if len(parts) == 2 {
 			m.pickNodeByID(parts[0], parts[1])
 		}
-	case strings.HasPrefix(id, "delnode-"):
-		m.deleteNodeByID(strings.TrimPrefix(id, "delnode-"))
+	case id == "node-menu-delete":
+		m.deleteNodeFromMenu()
+	case id == "node-menu-test":
+		m.testNodeFromMenu()
 	case strings.HasPrefix(id, "group-toggle-"):
 		m.toggleGroup(strings.TrimPrefix(id, "group-toggle-"))
+	case strings.HasPrefix(id, "group-test-"):
+		m.testGroup(strings.TrimPrefix(id, "group-test-"))
 	case id == "node-collapse-all":
 		m.collapseAll()
+		m.persistUI()
 	case id == "node-expand-all":
 		m.expandAll()
+		m.persistUI()
 	case strings.HasPrefix(id, "sub-refresh-"):
 		m.refreshSubscription(indexSuffix(id, "sub-refresh-"))
 	case strings.HasPrefix(id, "sub-del-"):
 		m.deleteSubscription(indexSuffix(id, "sub-del-"))
+	case strings.HasPrefix(id, "sub-toggle-"):
+		m.toggleSubscription(indexSuffix(id, "sub-toggle-"))
+	case strings.HasPrefix(id, "traffic-info-"):
+		m.showConnectionDetails(strings.TrimPrefix(id, "traffic-info-"))
+	case strings.HasPrefix(id, "traffic-close-"):
+		if err := m.engine.CloseConnection(strings.TrimPrefix(id, "traffic-close-")); err != nil {
+			m.setStatus(err.Error())
+		}
+		m.renderTraffic()
+	case strings.HasPrefix(id, "rule-source-toggle-"):
+		m.toggleRuleSource(indexSuffix(id, "rule-source-toggle-"))
+	case strings.HasPrefix(id, "rule-source-delete-"):
+		m.deleteRuleSource(indexSuffix(id, "rule-source-delete-"))
+	case strings.HasPrefix(id, "rule-source-refresh-"):
+		m.refreshRuleSource(indexSuffix(id, "rule-source-refresh-"))
 	case strings.HasPrefix(id, "extrarule-del-"):
 		m.deleteExtraRule(indexSuffix(id, "extrarule-del-"))
+	case id == "rule-menu-delete":
+		m.deleteRuleFromMenu()
 	default:
 		return false
 	}
@@ -438,6 +676,35 @@ func (m *Mod) onChange(id, value string) {
 		}
 	case "node-input":
 		m.draftNodes = value
+	case "node-search":
+		m.nodeQuery = value
+		m.renderNodeList()
+	case "node-sort":
+		m.nodeSort = value
+		m.renderNodeList()
+		m.persistUI()
+	case "dns-name":
+		m.dnsName = value
+	case "dns-type":
+		m.dnsType = value
+	case "tun-stack":
+		m.setTunStack(value)
+	case "config-import":
+		m.importDraft = value
+	case "traffic-search":
+		m.trafficQuery = value
+		m.trafficSeen = ""
+		m.renderTraffic()
+	case "log-search":
+		m.logQuery = value
+		m.renderLogs()
+	case "log-level-filter":
+		m.logLevelFilter = value
+		m.renderLogs()
+		m.persistUI()
+	case "traffic-status-filter":
+		m.trafficStatusFilter = value
+		m.renderTraffic()
 	case "sub-url":
 		m.draftSubURL = value
 	case "rule-type":
@@ -446,6 +713,14 @@ func (m *Mod) onChange(id, value string) {
 		m.draftRulePolicy = value
 	case "rule-content":
 		m.ruleContentDraft = value
+	case "rule-source-url":
+		m.ruleSourceURL = value
+	case "rule-search":
+		m.ruleQuery = value
+		m.renderRuleViews()
+	case "rule-type-filter":
+		m.ruleTypeFilter = value
+		m.renderRuleViews()
 	case "set-port":
 		m.setPort = value
 	case "set-controller":
@@ -483,6 +758,11 @@ var navItems = []navItem{
 }
 
 func (m *Mod) showView(view string) {
+	if view != m.currentView {
+		m.closeRuleMenu()
+		m.closeNodeMenu()
+		m.selectRule(-1)
+	}
 	m.currentView = view
 	views := map[string]string{
 		"overview": "view-overview", "nodes": "view-nodes",
@@ -518,6 +798,8 @@ func (m *Mod) showView(view string) {
 		m.renderLogs()
 	}
 	if view == "rules" {
+		m.renderRuleSources()
+		m.renderRuleProviderStatus()
 		m.renderRuleViews()
 	}
 	if view == "traffic" {
@@ -535,6 +817,16 @@ func (m *Mod) setMode(mode core.Mode) {
 		return
 	}
 	m.settings.Mode = mode
+	// Rule, global and direct have different active selectors. Show the new
+	// mode's selector immediately instead of leaving the previous node marked.
+	if m.quickGroupMode == core.ModeRule {
+		m.quickRuleGroup = m.quickGroup
+	}
+	m.quickGroup = ""
+	if mode == core.ModeRule {
+		m.quickGroup = m.quickRuleGroup
+	}
+	m.quickGroupMode = mode
 	m.setStatus("代理模式已切换为" + modeLabel(mode))
 }
 
@@ -559,6 +851,73 @@ func (m *Mod) toggleSystemProxy() {
 	m.setStatus("系统代理已" + onOff(next))
 }
 
+// importConfig restores a pasted backup document and re-applies everything:
+// settings, nodes, subscriptions, rule sources and the UI state.
+func (m *Mod) importConfig() {
+	payload := strings.TrimSpace(m.importDraft)
+	if payload == "" {
+		m.setStatus("请先粘贴备份 JSON")
+		return
+	}
+	if err := m.store.WriteBackup(); err != nil {
+		m.setStatus("导入前备份失败：" + err.Error())
+		return
+	}
+	if err := m.store.ImportJSON([]byte(payload)); err != nil {
+		m.setStatus(err.Error())
+		return
+	}
+	m.settings = m.store.Snapshot().Settings
+	m.applySettingsDraft(m.settings)
+	m.collapsed = make(map[string]bool)
+	for key, value := range m.settings.UIState {
+		if strings.HasPrefix(key, "collapse.") && value == "1" {
+			m.collapsed[strings.TrimPrefix(key, "collapse.")] = true
+		}
+	}
+	if err := m.engine.Apply(); err != nil {
+		m.setStatus("备份已导入，但内核未能应用：" + err.Error())
+	} else {
+		m.setStatus("备份已导入并应用")
+	}
+	m.importDraft = ""
+	m.resetInput("config-import-slot", "config-import", "粘贴备份 JSON 后点击导入恢复")
+	m.renderAll()
+}
+
+// persistUI stores the view-only preferences of the current session.
+func (m *Mod) persistUI() {
+	ui := make(map[string]string, len(m.collapsed)+4)
+	for label := range m.collapsed {
+		ui["collapse."+label] = "1"
+	}
+	ui["nodeSort"] = m.nodeSort
+	if m.hideUnavailable {
+		ui["hideUnavailable"] = "1"
+	}
+	ui["logSource"] = m.logSource
+	ui["logLevelFilter"] = m.logLevelFilter
+	if err := m.store.Update(func(state *core.State) error {
+		state.Settings.UIState = ui
+		return nil
+	}); err != nil {
+		return
+	}
+	m.settings.UIState = ui
+}
+
+func (m *Mod) setTunStack(stack string) {
+	if m.settings.TunStackOrDefault() == stack {
+		return
+	}
+	m.settings.TunStack = stack
+	if err := m.engine.ApplySettings(m.settings); err != nil {
+		m.setStatus("TUN 栈保存失败：" + err.Error())
+		return
+	}
+	m.setStatus("TUN 栈已切换为 " + stack)
+}
+
 func (m *Mod) toggleTun() {
 	next := !m.settings.Tun
 	if err := m.engine.SetTun(next); err != nil {
@@ -579,26 +938,11 @@ func onOff(value bool) string {
 // testDelay runs the whole-node latency sweep in the background so the window
 // keeps animating while it works; the result comes back through delayResults.
 func (m *Mod) testDelay() {
-	if m.testing {
-		return
-	}
 	if !m.engine.Enabled {
 		m.setStatus("内核未运行，无法测试延迟")
 		return
 	}
-	m.testing = true
-	m.testSeen = -1
-	m.setStatus("正在测试全部节点延迟…")
-	m.renderTesting()
-	// Rebuild the list so the delay cells are registered and can show the
-	// spinner; without this the pane keeps the stale numbers until the sweep
-	// finishes.
-	m.renderNodeList()
-	m.renderQuickList()
-	go func() {
-		results := m.engine.TestAll()
-		m.delayResults <- results
-	}()
+	m.startDelayTest(m.engine.TestAll, "正在测试全部节点延迟…")
 }
 
 // finishDelayTest stores the latencies and reports the outcome.
@@ -691,6 +1035,13 @@ func (m *Mod) renderTesting() {
 func (m *Mod) pickNodeByID(group, id string) {
 	state := m.store.Snapshot()
 	name := ""
+	if strings.HasPrefix(id, "builtin:") {
+		// Built-ins such as DIRECT are not store nodes; the id carries the
+		// proxy name itself.
+		if candidate := strings.TrimPrefix(id, "builtin:"); core.BuiltinProxy(candidate) {
+			name = candidate
+		}
+	}
 	for _, node := range state.Nodes {
 		if node.ID == id {
 			name = node.Name
@@ -729,6 +1080,115 @@ func (m *Mod) deleteNodeByID(id string) {
 		return
 	}
 	m.setStatus("已删除 " + node.Name)
+}
+
+// nodeRowHandle retains a card's bounds and stable id for context-menu actions.
+type nodeRowHandle struct {
+	root module.HTMLNode
+	id   string
+}
+
+func (m *Mod) nodeRowAt(x, y float32) string {
+	for index := len(m.nodeRows) - 1; index >= 0; index-- {
+		rect, ok := m.nodeRows[index].root.Bounds()
+		if ok && x >= rect.X && x < rect.X+rect.Width && y >= rect.Y && y < rect.Y+rect.Height {
+			return m.nodeRows[index].id
+		}
+	}
+	return ""
+}
+
+func (m *Mod) openNodeMenu(id string, x, y float32) {
+	m.nodeMenuID = id
+	menu, ok := m.document.FindByID("node-menu")
+	if !ok {
+		return
+	}
+	menu.SetAttribute("style", fmt.Sprintf("position:absolute;left:%gpx;top:%gpx",
+		clampFloat(float64(x), 0, 1100-152), clampFloat(float64(y), 0, 720-80)))
+	menu.SetHidden(false)
+}
+
+func (m *Mod) closeNodeMenu() {
+	m.nodeMenuID = ""
+	if menu, ok := m.document.FindByID("node-menu"); ok {
+		menu.SetHidden(true)
+	}
+}
+
+func (m *Mod) testNodeFromMenu() {
+	id := m.nodeMenuID
+	m.closeNodeMenu()
+	for _, node := range m.store.Snapshot().Nodes {
+		if node.ID == id {
+			m.startDelayTest(func() map[string]int { return m.engine.TestProxy(node.Name) }, "正在测试 "+node.Name)
+			return
+		}
+	}
+}
+
+func (m *Mod) testGroup(slug string) {
+	for _, group := range m.groupNodes(m.store.Snapshot()) {
+		if groupSlug(group.Label) == slug {
+			m.startDelayTest(func() map[string]int { return m.engine.TestGroup(group.Selector) }, "正在测试分组 "+group.Label)
+			return
+		}
+	}
+}
+
+func (m *Mod) startDelayTest(test func() map[string]int, message string) {
+	if m.testing {
+		return
+	}
+	m.testing = true
+	m.testSeen = -1
+	m.setStatus(message)
+	m.renderTesting()
+	m.renderNodeList()
+	m.renderQuickList()
+	go func() { m.delayResults <- test() }()
+}
+
+func (m *Mod) deleteNodeFromMenu() {
+	id := m.nodeMenuID
+	m.closeNodeMenu()
+	m.deleteNodeByID(id)
+}
+
+// pollNodePointer opens the node menu on right-click and dismisses it on an
+// outside click or Escape. Menu clicks are left for their normal DOM event.
+func (m *Mod) pollNodePointer(c *module.Context) {
+	if m.currentView != "nodes" {
+		m.closeNodeMenu()
+		return
+	}
+	in, ok := c.Content().Resource[*input.State]()
+	if !ok || in == nil {
+		return
+	}
+	pointer := in.Pointer()
+	if in.MousePressed(input.MouseRight) {
+		if id := m.nodeRowAt(pointer.X, pointer.Y); id != "" {
+			m.openNodeMenu(id, pointer.X, pointer.Y)
+		} else {
+			m.closeNodeMenu()
+		}
+		return
+	}
+	if in.MousePressed(input.MouseLeft) && m.nodeMenuID != "" {
+		menu, menuOK := m.document.FindByID("node-menu")
+		if menuOK {
+			if rect, valid := menu.Bounds(); valid &&
+				pointer.X >= rect.X && pointer.X < rect.X+rect.Width &&
+				pointer.Y >= rect.Y && pointer.Y < rect.Y+rect.Height {
+				return
+			}
+		}
+		m.closeNodeMenu()
+	}
+	if in.KeyPressed(input.KeyEscape) {
+		m.closeNodeMenu()
+	}
 }
 
 // clearNodeDraft empties the import textarea.
@@ -869,6 +1329,23 @@ func (m *Mod) startRefresh(sub core.Subscription) {
 	}()
 }
 
+func (m *Mod) toggleSubscription(index int) {
+	state := m.store.Snapshot()
+	if index < 0 || index >= len(state.Subscriptions) {
+		return
+	}
+	sub := state.Subscriptions[index]
+	if err := m.store.SetSubscriptionEnabled(sub.ID, !sub.Enabled); err != nil {
+		m.setStatus(err.Error())
+		return
+	}
+	if err := m.engine.Apply(); err != nil {
+		m.setStatus("订阅状态已保存，但应用失败：" + err.Error())
+		return
+	}
+	m.setStatus("订阅 " + subDisplayName(sub) + " 已" + onOff(!sub.Enabled))
+}
+
 func (m *Mod) deleteSubscription(index int) {
 	state := m.store.Snapshot()
 	if index < 0 || index >= len(state.Subscriptions) {
@@ -954,6 +1431,7 @@ func (m *Mod) renderAll() {
 	m.renderNodeList()
 	m.renderQuickList()
 	m.renderSubscriptionList()
+	m.renderRuleSources()
 	m.renderCounters()
 }
 
@@ -1173,7 +1651,7 @@ func (m *Mod) updateLogCounters(shown int) {
 // refreshLogs redraws the pane when the log view is open and something new
 // arrived, so the window does not rebuild the text node on every tick.
 func (m *Mod) refreshLogs() {
-	if m.currentView != "logs" {
+	if m.currentView != "logs" || m.logPaused {
 		return
 	}
 	count := len(m.engine.Logs().Lines(m.logSource))
@@ -1187,11 +1665,30 @@ func (m *Mod) refreshLogs() {
 // renderLogs redraws the log pane. The whole pane is one text node, which keeps
 // a thousand lines cheap to update every second.
 func (m *Mod) renderLogs() {
+	if pause, found := m.document.FindByID("log-pause"); found {
+		if m.logPaused {
+			pause.SetText("继续刷新")
+		} else {
+			pause.SetText("暂停刷新")
+		}
+	}
 	list, ok := m.document.FindByID("log-list")
 	if !ok {
 		return
 	}
 	entries := m.engine.Logs().Lines(m.logSource)
+	query := strings.ToLower(strings.TrimSpace(m.logQuery))
+	filtered := entries[:0]
+	for _, entry := range entries {
+		if m.logLevelFilter != "" && !strings.EqualFold(entry.Level, m.logLevelFilter) {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(entry.Line()), query) {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	entries = filtered
 	// The counters are refreshed even when the pane is empty, otherwise a clear
 	// would leave the old totals on screen.
 	m.updateLogCounters(len(entries))
@@ -1251,7 +1748,7 @@ func (m *Mod) renderTrafficSwitch() {
 // refreshTraffic repaints the traffic page roughly once a second while it is
 // open, and only when the recorded content actually changed.
 func (m *Mod) refreshTraffic() {
-	if m.currentView != "traffic" {
+	if m.currentView != "traffic" || m.trafficPaused {
 		return
 	}
 	if time.Since(m.trafficTick) < 900*time.Millisecond {
@@ -1274,17 +1771,49 @@ func (m *Mod) refreshTraffic() {
 	m.renderTraffic()
 }
 
+func (m *Mod) showConnectionDetails(id string) {
+	stats := m.engine.Traffic()
+	connections := append(append([]core.ConnectionRecord(nil), stats.Active...), stats.History...)
+	for _, conn := range connections {
+		if conn.ID != id {
+			continue
+		}
+		status := "活动"
+		if conn.Closed {
+			status = "已结束"
+		}
+		text := fmt.Sprintf("ID：%s\n状态：%s\n协议：%s\n来源：%s\n目标：%s\n目标 IP：%s\n代理链路：%s\n规则：%s %s\n开始：%s\n上传总量：%s\n下载总量：%s\n上传速率：%s/s\n下载速率：%s/s",
+			conn.ID, status, conn.Network, conn.Source, conn.Address, conn.Destination,
+			strings.Join(conn.Chains, " → "), conn.Rule, conn.RulePayload, conn.Start.Format("2006-01-02 15:04:05"),
+			formatBytes(conn.Upload), formatBytes(conn.Download), formatRate(conn.UploadRate), formatRate(conn.DownloadRate))
+		if details, ok := m.document.FindByID("traffic-details"); ok {
+			details.SetText(text)
+		}
+		if dialog, ok := m.document.FindByID("traffic-dialog"); ok {
+			dialog.SetHidden(false)
+		}
+		return
+	}
+}
+
 // renderTraffic redraws live and closed connections in one newest-first table.
 // Active rows stay on top; closing a connection moves its row into history.
 func (m *Mod) renderTraffic() {
+	if pause, found := m.document.FindByID("traffic-pause"); found {
+		if m.trafficPaused {
+			pause.SetText("继续刷新")
+		} else {
+			pause.SetText("暂停刷新")
+		}
+	}
 	stats := m.engine.Traffic()
 	set := func(id, value string) {
 		if node, ok := m.document.FindByID(id); ok {
 			node.SetText(value)
 		}
 	}
-	set("traffic-up-rate", formatBytes(stats.UploadRate)+"/s")
-	set("traffic-down-rate", formatBytes(stats.DownloadRate)+"/s")
+	set("traffic-up-rate", formatRate(stats.UploadRate)+"/s")
+	set("traffic-down-rate", formatRate(stats.DownloadRate)+"/s")
 	set("traffic-up-total", formatBytes(stats.UploadTotal))
 	set("traffic-down-total", formatBytes(stats.DownloadTotal))
 	set("traffic-count", fmt.Sprintf("实时 %d 条 · 历史 %d 条（各最多 500 条）", len(stats.Active), len(stats.History)))
@@ -1338,12 +1867,43 @@ func (m *Mod) renderTraffic() {
 		setCell("traffic-host", conn.Address)
 		setCell("traffic-chain", strings.Join(conn.Chains, " → "))
 		setCell("traffic-rule", conn.Rule)
-		setCell("traffic-upload", formatBytes(conn.UploadRate)+"/s")
-		setCell("traffic-download", formatBytes(conn.DownloadRate)+"/s")
+		setCell("traffic-upload", formatRate(conn.UploadRate)+"/s")
+		setCell("traffic-download", formatRate(conn.DownloadRate)+"/s")
 		setCell("traffic-start", conn.Start.Format("15:04:05"))
+		if info, found := item.FindByID("traffic-info"); found {
+			info.SetAttribute("id", "traffic-info-"+conn.ID)
+		}
+		if closeButton, found := item.FindByID("traffic-close"); found {
+			if conn.Closed {
+				closeButton.SetHidden(true)
+			} else {
+				closeButton.SetAttribute("id", "traffic-close-"+conn.ID)
+			}
+		}
 		list.Append(item)
 	}
 	connections := append(append([]core.ConnectionRecord(nil), stats.Active...), stats.History...)
+	if m.trafficStatusFilter != "" {
+		filtered := connections[:0]
+		for _, conn := range connections {
+			if (m.trafficStatusFilter == "active" && !conn.Closed) || (m.trafficStatusFilter == "closed" && conn.Closed) {
+				filtered = append(filtered, conn)
+			}
+		}
+		connections = filtered
+	}
+	query := strings.ToLower(strings.TrimSpace(m.trafficQuery))
+	if query != "" {
+		filtered := connections[:0]
+		for _, conn := range connections {
+			haystack := strings.ToLower(conn.Address + " " + strings.Join(conn.Chains, " ") + " " + conn.Rule)
+			if strings.Contains(haystack, query) {
+				filtered = append(filtered, conn)
+			}
+		}
+		connections = filtered
+	}
+	set("traffic-filter-count", fmt.Sprintf("显示 %d 条", len(connections)))
 	if m.trafficSort != "" {
 		sort.SliceStable(connections, func(i, j int) bool {
 			left, right := connections[i].UploadRate, connections[j].UploadRate
@@ -1418,8 +1978,15 @@ type nodeGroup struct {
 // Anything the groups do not mention, plus every manual import, lands in a
 // trailing 「未分组」 bucket so nothing is ever hidden.
 func (m *Mod) groupNodes(state core.State) []nodeGroup {
+	enabledSubs := make(map[string]bool, len(state.Subscriptions))
+	for _, sub := range state.Subscriptions {
+		enabledSubs[sub.ID] = sub.Enabled
+	}
 	byName := make(map[string]core.Node, len(state.Nodes))
 	for _, node := range state.Nodes {
+		if node.SubID != "" && !enabledSubs[node.SubID] {
+			continue
+		}
 		byName[node.Name] = node
 	}
 	groups := make([]nodeGroup, 0, len(state.Subscriptions)+1)
@@ -1433,7 +2000,17 @@ func (m *Mod) groupNodes(state core.State) []nodeGroup {
 			for _, member := range group.Proxies {
 				node, ok := byName[member]
 				if !ok {
-					// Built-ins such as DIRECT or a reference to another group.
+					// A reference to another group stays hidden, but mihomo
+					// built-ins such as DIRECT are selectable members, so they
+					// get a synthetic card of their own.
+					if core.BuiltinProxy(member) {
+						nodes = append(nodes, core.Node{
+							ID:   "builtin:" + member,
+							Name: member,
+							Type: member,
+						})
+						mentioned[member] = true
+					}
 					continue
 				}
 				nodes = append(nodes, node)
@@ -1449,6 +2026,9 @@ func (m *Mod) groupNodes(state core.State) []nodeGroup {
 	// stable meaning wherever they are shown.
 	rest := make([]core.Node, 0, len(state.Nodes))
 	for _, node := range state.Nodes {
+		if node.SubID != "" && !enabledSubs[node.SubID] {
+			continue
+		}
 		if !mentioned[node.Name] {
 			rest = append(rest, node)
 		}
@@ -1486,6 +2066,7 @@ func (m *Mod) renderNodeList() {
 	list.Clear()
 	container.Clear()
 	m.delayCells = m.delayCells[:0]
+	m.nodeRows = m.nodeRows[:0]
 	if len(state.Nodes) == 0 {
 		// An empty list keeps the flat grid so the placeholder is centred in the
 		// page rather than inside a group.
@@ -1494,7 +2075,52 @@ func (m *Mod) renderNodeList() {
 		return
 	}
 	list.SetHidden(true)
-	for _, group := range m.groupNodes(state) {
+	if button, ok := m.document.FindByID("node-hide-unavailable"); ok {
+		if m.hideUnavailable {
+			button.SetText("显示不可用")
+		} else {
+			button.SetText("隐藏不可用")
+		}
+	}
+	groups := m.groupNodes(state)
+	query := strings.ToLower(strings.TrimSpace(m.nodeQuery))
+	for _, group := range groups {
+		if m.hideUnavailable {
+			available := group.Nodes[:0]
+			for _, node := range group.Nodes {
+				if node.Delay >= 0 {
+					available = append(available, node)
+				}
+			}
+			group.Nodes = available
+		}
+		if m.nodeSort != "" {
+			sort.SliceStable(group.Nodes, func(i, j int) bool {
+				if m.nodeSort == "name" {
+					return group.Nodes[i].Name < group.Nodes[j].Name
+				}
+				left, right := group.Nodes[i].Delay, group.Nodes[j].Delay
+				if left <= 0 {
+					left = 1 << 30
+				}
+				if right <= 0 {
+					right = 1 << 30
+				}
+				return left < right
+			})
+		}
+		if query != "" {
+			matches := group.Nodes[:0]
+			for _, node := range group.Nodes {
+				if strings.Contains(strings.ToLower(node.Name+" "+node.Type), query) || strings.Contains(strings.ToLower(group.Label), query) {
+					matches = append(matches, node)
+				}
+			}
+			group.Nodes = matches
+			if len(group.Nodes) == 0 {
+				continue
+			}
+		}
 		container.Append(m.groupSection(group, active))
 	}
 	if m.testing {
@@ -1517,6 +2143,8 @@ func (m *Mod) groupSection(group nodeGroup, active map[string]string) module.HTM
 	name, _ := section.FindByID("group-name")
 	count, _ := section.FindByID("group-count")
 	grid, _ := section.FindByID("group-grid")
+	test, _ := section.FindByID("group-test")
+	test.SetAttribute("id", "group-test-"+groupSlug(group.Label))
 	head.SetAttribute("id", "group-toggle-"+groupSlug(group.Label))
 	head.SetAttribute("title", "展开或折叠 "+group.Label)
 	caretIcon := "icons/caret-down.svg"
@@ -1530,6 +2158,9 @@ func (m *Mod) groupSection(group nodeGroup, active map[string]string) module.HTM
 		item := m.nodeRow(node, group.Selector, active[group.Selector])
 		grid.Append(item.root)
 		m.delayCells = append(m.delayCells, item.delay)
+		if !strings.HasPrefix(node.ID, "builtin:") {
+			m.nodeRows = append(m.nodeRows, nodeRowHandle{root: item.root, id: node.ID})
+		}
 	}
 	if m.collapsed[group.Label] {
 		grid.SetHidden(true)
@@ -1573,6 +2204,7 @@ func (m *Mod) toggleGroup(slug string) {
 			delete(m.collapsed, group.Label)
 		}
 		m.renderNodeList()
+		m.persistUI()
 		return
 	}
 }
@@ -1603,6 +2235,11 @@ func (m *Mod) activeGroups(settings core.Settings) map[string]string {
 			active[group] = selected
 		}
 	}
+	// GLOBAL is implicit in a minimal config, so the core may not report it.
+	// Its saved choice is independent from the rule-mode GCLASH selection.
+	if active[core.GlobalModeGroup] == "" {
+		active[core.GlobalModeGroup] = settings.GroupSelections[core.GlobalModeGroup]
+	}
 	return active
 }
 
@@ -1622,14 +2259,44 @@ func (m *Mod) activeGroupNode(group string) string {
 	return m.activeGroups(state.Settings)[selector]
 }
 
+// activeProxy returns the outbound effective for the current mode. Rule mode
+// uses the selected group's live choice and falls back to GCLASH for a stale
+// label; global and direct use their own fixed selectors.
+func (m *Mod) activeProxy() string {
+	switch m.settings.Mode {
+	case core.ModeGlobal:
+		return m.activeGroups(m.settings)[core.GlobalModeGroup]
+	case core.ModeDirect:
+		return "DIRECT"
+	case core.ModeRule:
+		if group := m.activeGroupNode(m.quickGroup); group != "" {
+			return group
+		}
+		return m.activeGroups(m.settings)[core.GroupName]
+	default:
+		return m.activeGroupNode(m.quickGroup)
+	}
+}
+
 func (m *Mod) renderQuickList() {
 	list, ok := m.lists["quick-list"]
 	if !ok {
 		return
 	}
 	state := m.store.Snapshot()
+	m.settings = state.Settings
 	active := m.activeGroups(state.Settings)
 	groups := m.groupNodes(state)
+	if m.quickGroupMode != state.Settings.Mode {
+		if m.quickGroupMode == core.ModeRule {
+			m.quickRuleGroup = m.quickGroup
+		}
+		m.quickGroup = ""
+		if state.Settings.Mode == core.ModeRule {
+			m.quickGroup = m.quickRuleGroup
+		}
+		m.quickGroupMode = state.Settings.Mode
+	}
 	selected := -1
 	for index := range groups {
 		if groups[index].Label == m.quickGroup {
@@ -1653,16 +2320,30 @@ func (m *Mod) renderQuickList() {
 		selector.SetSelectedIndex(selected)
 	}
 	list.Clear()
-	if len(state.Nodes) == 0 {
-		list.Append(m.messageRow("添加节点后在这里快速切换"))
-		return
+	selector, nodes := m.quickSelector(state.Settings, groups)
+	if len(nodes) == 0 {
+		if state.Settings.Mode == core.ModeDirect {
+			nodes = []core.Node{{ID: "builtin:DIRECT", Name: "DIRECT", Type: "DIRECT"}}
+		} else {
+			list.Append(m.messageRow("添加节点后在这里快速切换"))
+			return
+		}
 	}
-	if selected < 0 {
-		return
-	}
-	for _, node := range groups[selected].Nodes {
-		item := m.quickRow(node, groups[selected].Selector, active[groups[selected].Selector])
+	for _, node := range nodes {
+		item := m.quickRow(node, selector, active[selector])
 		list.Append(item.root)
+	}
+	if current := m.activeProxy(); current != "" {
+		if node, found := m.document.FindByID("active-proxy"); found {
+			node.SetText(current)
+		}
+	}
+	if state.Settings.Mode == core.ModeDirect {
+		if group, found := m.document.FindByID("quick-group"); found {
+			group.SetAttribute("disabled", "true")
+		}
+	} else if group, found := m.document.FindByID("quick-group"); found {
+		group.RemoveAttribute("disabled")
 	}
 }
 
@@ -1695,8 +2376,8 @@ func releaseIDs(nodes ...module.HTMLNode) {
 func (m *Mod) subMessageRow(text string) module.HTMLNode {
 	item := m.templates["sub-template"].Clone()
 	item.RemoveAttribute("id")
-	item.SetAttribute("class", "sub-card")
-	for _, id := range []string{"row-state", "row-count", "row-url", "row-refresh", "row-delete"} {
+	item.SetAttribute("class", "sub-card placeholder-card")
+	for _, id := range []string{"row-state", "row-count", "row-url", "row-refresh", "row-delete", "row-toggle"} {
 		if node, found := item.FindByID(id); found {
 			node.SetHidden(true)
 		}
@@ -1715,7 +2396,8 @@ func (m *Mod) subMessageRow(text string) module.HTMLNode {
 // messageRow renders a single-line placeholder using the node row template.
 func (m *Mod) messageRow(text string) module.HTMLNode {
 	item := m.templates["row-template"].Clone()
-	for _, id := range []string{"row-dot", "row-type", "row-delay", "row-select", "row-delete"} {
+	item.SetAttribute("class", "node-card placeholder-card")
+	for _, id := range []string{"row-dot", "row-type", "row-delay", "row-select"} {
 		if node, found := item.FindByID(id); found {
 			node.SetHidden(true)
 		}
@@ -1725,8 +2407,7 @@ func (m *Mod) messageRow(text string) module.HTMLNode {
 	dot, _ := item.FindByID("row-dot")
 	kind, _ := item.FindByID("row-type")
 	delay, _ := item.FindByID("row-delay")
-	del, _ := item.FindByID("row-delete")
-	releaseIDs(item, dot, kind, delay, name, del)
+	releaseIDs(item, dot, kind, delay, name)
 	return item
 }
 
@@ -1737,7 +2418,6 @@ func (m *Mod) nodeRow(node core.Node, group, active string) row {
 	item.kind, _ = item.root.FindByID("row-type")
 	item.delay, _ = item.root.FindByID("row-delay")
 	item.dot, _ = item.root.FindByID("row-dot")
-	item.del, _ = item.root.FindByID("row-delete")
 	item.name.SetText(node.Name)
 	item.kind.SetText(strings.ToUpper(node.Type))
 	item.delay.SetText(delayText(node.Delay))
@@ -1748,14 +2428,41 @@ func (m *Mod) nodeRow(node core.Node, group, active string) row {
 		item.dot.SetAttribute("class", "dot on")
 	}
 	item.root.RemoveAttribute("id")
-	// item.root is the wrapper that also holds the delete button; the card
-	// styling belongs to the button itself.
 	item.root.SetAttribute("class", class)
 	item.pick.SetAttribute("id", "pick-"+group+"|"+node.ID)
 	item.pick.SetAttribute("title", "点击将 "+group+" 切换到 "+node.Name)
-	item.del.SetAttribute("id", "delnode-"+node.ID)
 	releaseIDs(item.name, item.kind, item.delay, item.dot)
 	return item
+}
+
+// quickSelector returns the selector the overview must display in this mode.
+// Rule follows the user's group choice, global follows mihomo's GLOBAL
+// selector, and direct has exactly one effective outbound.
+func (m *Mod) quickSelector(settings core.Settings, groups []nodeGroup) (string, []core.Node) {
+	switch settings.Mode {
+	case core.ModeGlobal:
+		nodes := make([]core.Node, 0, len(settings.GroupSelections))
+		for _, group := range groups {
+			for _, node := range group.Nodes {
+				if !slices.ContainsFunc(nodes, func(other core.Node) bool { return other.Name == node.Name }) {
+					nodes = append(nodes, node)
+				}
+			}
+		}
+		return core.GlobalModeGroup, nodes
+	case core.ModeDirect:
+		return "DIRECT", []core.Node{{ID: "builtin:DIRECT", Name: "DIRECT", Type: "DIRECT"}}
+	default:
+		for _, group := range groups {
+			if group.Label == m.quickGroup {
+				return group.Selector, group.Nodes
+			}
+		}
+		if len(groups) > 0 {
+			return groups[0].Selector, groups[0].Nodes
+		}
+		return core.GroupName, nil
+	}
 }
 
 // quickRow renders the same card as the node list, so the overview preview and
@@ -1794,6 +2501,25 @@ func (m *Mod) subscriptionRow(index int, sub core.Subscription) row {
 	item.url, _ = item.root.FindByID("row-url")
 	item.name.SetText(subDisplayName(sub))
 	item.url.SetText(subscriptionPlan(sub))
+	if bar, found := item.root.FindByID("row-plan"); found {
+		bar.RemoveAttribute("id")
+		percent, class := 0, ""
+		if sub.TrafficTotal > 0 {
+			percent = int((sub.Upload + sub.Download) * 100 / sub.TrafficTotal)
+			if percent > 100 {
+				percent = 100
+			}
+			if percent > 90 {
+				class = " dead"
+			} else if percent > 75 {
+				class = " warn"
+			}
+		}
+		bar.SetAttribute("style", "width:"+strconv.Itoa(percent)+"%")
+		if class != "" {
+			bar.SetAttribute("class", class)
+		}
+	}
 	// The groups are worth showing: nodes may dial through them, and a
 	// subscription that ships them is only usable while they survive.
 	summary := strconv.Itoa(sub.NodeCount) + " 节点"
@@ -1818,11 +2544,25 @@ func (m *Mod) subscriptionRow(index int, sub core.Subscription) row {
 	if m.activeSubscriptionID() == sub.ID {
 		class = "sub-card active"
 	}
+	if !sub.Enabled {
+		class = "sub-card disabled"
+		item.state.SetText("已停用")
+	}
 	item.root.SetAttribute("class", class)
 	item.root.RemoveAttribute("id")
 	releaseIDs(item.name, item.count, item.state, item.url)
 	item.pick.SetAttribute("id", "sub-refresh-"+strconv.Itoa(index))
 	item.del.SetAttribute("id", "sub-del-"+strconv.Itoa(index))
+	if toggle, found := item.root.FindByID("row-toggle"); found {
+		toggle.SetAttribute("id", "sub-toggle-"+strconv.Itoa(index))
+		if sub.Enabled {
+			toggle.SetText("停用")
+			toggle.SetAttribute("title", "停用订阅及其节点")
+		} else {
+			toggle.SetText("启用")
+			toggle.SetAttribute("title", "启用订阅及其节点")
+		}
+	}
 	return item
 }
 
@@ -1904,7 +2644,120 @@ func delayClass(delay int) string {
 	}
 }
 
-// refreshStatus updates live counters from the running core.
+// ratePeak is the shared scale for the sidebar curves and the overview chart.
+// zashboard's 60 kB/s floor keeps idle traffic at the baseline.
+func ratePeak(samples []core.HistorySample) int64 {
+	peak := core.RateFloor
+	for _, sample := range samples {
+		if sample.Up > peak {
+			peak = sample.Up
+		}
+		if sample.Down > peak {
+			peak = sample.Down
+		}
+	}
+	return peak
+}
+
+// renderRateChart paints the rolling rate history as a column chart. Columns
+// come from the engine's history ring; the newest sample is the rightmost.
+func (m *Mod) renderRateChart(status core.Status) {
+	chart, ok := m.document.FindByID("rate-chart")
+	if !ok {
+		return
+	}
+	column, hasTemplate := m.templates["chart-column-template"]
+	if !hasTemplate {
+		return
+	}
+	peak := ratePeak(status.History)
+	if empty, found := m.document.FindByID("rate-chart-empty"); found {
+		hasTraffic := slices.ContainsFunc(status.History, func(sample core.HistorySample) bool {
+			return sample.Up > 0 || sample.Down > 0
+		})
+		empty.SetHidden(hasTraffic)
+	}
+	chart.Clear()
+	samples := status.History
+	if len(samples) == 0 {
+		samples = []core.HistorySample{{}}
+	}
+	for _, sample := range samples {
+		bar := column.Clone()
+		bar.RemoveAttribute("id")
+		bar.SetAttribute("style", fmt.Sprintf("--up:%.1f%%;--down:%.1f%%",
+			float64(sample.Up)/float64(peak)*100, float64(sample.Down)/float64(peak)*100))
+		chart.Append(bar)
+	}
+	if node, ok := m.document.FindByID("rate-chart-max"); ok {
+		node.SetText("峰值 " + formatRate(peak) + "/s")
+	}
+}
+
+// renderRateLines paints two time-based curves in the sidebar. Every sample is
+// placed at its real position inside zashboard's 60-second window, so a sparse
+// or delayed stats response still produces a faithful timeline.
+func (m *Mod) renderRateLines(status core.Status) {
+	template, hasTemplate := m.templates["rate-line-template"]
+	if !hasTemplate {
+		return
+	}
+	segments, ok := m.document.FindByID("rate-segments")
+	if !ok {
+		return
+	}
+	segments.Clear()
+	samples := status.History
+	if len(samples) == 0 {
+		samples = []core.HistorySample{{At: time.Now(), Up: status.UploadRate, Down: status.DownloadRate}}
+	}
+	now := time.Now()
+	start := now.Add(-core.HistorySpan)
+	peak := ratePeak(samples)
+	const width, height = 160.0, 54.0
+	const baseline = 52.0
+	const usable = 48.0
+	point := func(sample core.HistorySample, value int64) (float64, float64) {
+		at := sample.At
+		if at.IsZero() {
+			at = now
+		}
+		x := math.Max(0, math.Min(width, at.Sub(start).Seconds()/core.HistorySpan.Seconds()*width))
+		y := baseline - math.Max(0, math.Min(1, float64(value)/float64(peak)))*usable
+		return x, math.Max(2, math.Min(height, y))
+	}
+	lines := 0
+	for index := 1; index < len(samples); index++ {
+		previous, current := samples[index-1], samples[index]
+		for _, series := range []struct {
+			name     string
+			previous int64
+			current  int64
+		}{
+			{"up", previous.Up, current.Up},
+			{"down", previous.Down, current.Down},
+		} {
+			x1, y1 := point(previous, series.previous)
+			x2, y2 := point(current, series.current)
+			dx, dy := x2-x1, y2-y1
+			length := math.Hypot(dx, dy)
+			if length < .1 {
+				continue
+			}
+			line := template.Clone()
+			line.RemoveAttribute("id")
+			line.SetAttribute("class", "rate-segment "+series.name)
+			line.SetAttribute("style", fmt.Sprintf("left:%.2fpx;top:%.2fpx;width:%.2fpx;transform:rotate(%.2fdeg)",
+				x1, y1, length, math.Atan2(dy, dx)*180/math.Pi))
+			segments.Append(line)
+			lines++
+		}
+	}
+	if node, ok := m.document.FindByID("rate-empty"); ok {
+		node.SetHidden(lines > 0)
+	}
+}
+
 func (m *Mod) refreshStatus() {
 	status := m.engine.Snapshot()
 	set := func(id, value string) {
@@ -1912,9 +2765,10 @@ func (m *Mod) refreshStatus() {
 			node.SetText(value)
 		}
 	}
-	set("up-rate", formatBytes(status.UploadRate)+"/s")
-	set("down-rate", formatBytes(status.DownloadRate)+"/s")
-	set("conn-count", strconv.Itoa(status.Connections))
+	set("up-rate", "↑ "+formatRate(status.UploadRate)+"/s")
+	set("down-rate", "↓ "+formatRate(status.DownloadRate)+"/s")
+	m.renderRateChart(status)
+	m.renderRateLines(status)
 	// The memory figure is the resident size of the mihomo process, not of the
 	// GUI, so an unknown value is shown as a dash instead of a misleading 0.
 	if status.Memory > 0 {
@@ -1941,6 +2795,9 @@ func (m *Mod) refreshStatus() {
 	if status.Error == "" {
 		set("tun-hint", "需要管理员权限")
 	}
+	if stack, ok := m.document.FindByID("tun-stack"); ok {
+		stack.SetAttribute("value", m.settings.TunStackOrDefault())
+	}
 	if status.Error != "" {
 		set("sysproxy-hint", status.Error)
 	} else {
@@ -1961,8 +2818,153 @@ func (m *Mod) refreshStatus() {
 	default:
 		set("core-hint", "未找到 mihomo 可执行文件，请在下方指定路径")
 	}
-	if active := m.activeGroupNode(m.quickGroup); active != "" {
+	// The label follows the same selector as the overview cards: GLOBAL in
+	// global mode, DIRECT in direct mode, and the chosen rule group otherwise.
+	if active := m.activeProxy(); active != "" {
 		set("active-proxy", active)
+	}
+}
+
+func (m *Mod) setRuleSourceStatus(text string) {
+	if node, ok := m.document.FindByID("rule-source-status"); ok {
+		node.SetText(text)
+	}
+	m.setStatus(text)
+}
+
+func (m *Mod) addRuleSource() {
+	address := strings.TrimSpace(m.ruleSourceURL)
+	if address == "" {
+		m.setRuleSourceStatus("请填写规则集 URL")
+		return
+	}
+	m.setRuleSourceStatus("正在下载规则集…")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		rules, err := m.engine.AddRuleSource(ctx, core.RuleSubscription{URL: address, Interval: 24})
+		m.ruleSourceResults <- ruleSourceResult{action: "添加规则集", count: len(rules), err: err}
+	}()
+	m.ruleSourceURL = ""
+	m.resetInput("rule-source-url-slot", "rule-source-url", "远程规则 URL（YAML、文本或 .mrs）")
+}
+
+func (m *Mod) ruleSource(index int) (core.RuleSubscription, bool) {
+	sources := m.store.Snapshot().RuleSources
+	if index < 0 || index >= len(sources) {
+		return core.RuleSubscription{}, false
+	}
+	return sources[index], true
+}
+
+func (m *Mod) toggleRuleSource(index int) {
+	source, ok := m.ruleSource(index)
+	if !ok {
+		return
+	}
+	if err := m.store.SetRuleSourceEnabled(source.ID, !source.Enabled); err != nil {
+		m.setRuleSourceStatus(err.Error())
+		return
+	}
+	if err := m.engine.Apply(); err != nil {
+		m.setRuleSourceStatus("状态已保存，应用失败：" + err.Error())
+		return
+	}
+	m.setRuleSourceStatus("规则集已" + onOff(!source.Enabled))
+}
+
+func (m *Mod) deleteRuleSource(index int) {
+	source, ok := m.ruleSource(index)
+	if !ok {
+		return
+	}
+	if err := m.store.DeleteRuleSource(source.ID); err != nil {
+		m.setRuleSourceStatus(err.Error())
+		return
+	}
+	if err := m.engine.Apply(); err != nil {
+		m.setRuleSourceStatus("已删除，应用失败：" + err.Error())
+		return
+	}
+	m.setRuleSourceStatus("已删除规则集 " + source.Name)
+}
+
+func (m *Mod) refreshRuleSource(index int) {
+	source, ok := m.ruleSource(index)
+	if !ok {
+		return
+	}
+	m.setRuleSourceStatus("正在更新 " + source.Name + "…")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		rules, err := m.engine.RefreshRuleSource(ctx, source.ID)
+		m.ruleSourceResults <- ruleSourceResult{action: "规则集更新", count: len(rules), err: err}
+	}()
+}
+
+func (m *Mod) renderRuleSources() {
+	list, ok := m.lists["rule-source-list"]
+	if !ok {
+		return
+	}
+	list.Clear()
+	for index, source := range m.store.Snapshot().RuleSources {
+		item := m.templates["rule-source-template"].Clone()
+		item.RemoveAttribute("id")
+		name, _ := item.FindByID("source-name")
+		name.SetText(source.Name)
+		name.SetAttribute("title", source.URL)
+		count, _ := item.FindByID("source-count")
+		label := fmt.Sprintf("%d 条", len(source.Rules))
+		if source.Format == "mrs" {
+			label = "MRS"
+		}
+		if source.LastError != "" {
+			label = "更新失败"
+			item.SetAttribute("title", source.LastError)
+		}
+		count.SetText(label)
+		stamp, _ := item.FindByID("source-time")
+		if source.UpdatedAt.IsZero() {
+			stamp.SetText("未更新")
+		} else {
+			stamp.SetText(timeAgo(source.UpdatedAt))
+		}
+		toggle, _ := item.FindByID("source-toggle")
+		toggle.SetAttribute("id", "rule-source-toggle-"+strconv.Itoa(index))
+		if source.Enabled {
+			toggle.SetAttribute("class", "switch on")
+		}
+		refresh, _ := item.FindByID("source-refresh")
+		refresh.SetAttribute("id", "rule-source-refresh-"+strconv.Itoa(index))
+		remove, _ := item.FindByID("source-delete")
+		remove.SetAttribute("id", "rule-source-delete-"+strconv.Itoa(index))
+		releaseIDs(name, count, stamp)
+		list.Append(item)
+	}
+}
+
+func (m *Mod) renderRuleProviderStatus() {
+	providers := m.engine.CoreRuleProviders()
+	node, ok := m.document.FindByID("rule-provider-status")
+	if !ok {
+		return
+	}
+	switch {
+	case providers == nil:
+		node.SetText("")
+	case len(providers) == 0:
+		node.SetText("内核没有管理中的规则提供者")
+	default:
+		names := make([]string, 0, len(providers))
+		total := 0
+		for name, provider := range providers {
+			names = append(names, name)
+			total += provider.RuleCount
+		}
+		sort.Strings(names)
+		node.SetText(fmt.Sprintf("内核规则提供者 %d 个 · 共 %d 条规则：%s", len(providers), total, strings.Join(names, "、")))
 	}
 }
 
@@ -2025,7 +3027,13 @@ func (m *Mod) openRuleDialog() {
 			option := m.templates["dialog-option-template"].Clone()
 			option.RemoveAttribute("id")
 			option.SetAttribute("value", strconv.Itoa(index))
-			option.SetText(entry.Name + " " + entry.Hint)
+			// A policy without a hint shows its bare name, with no trailing
+			// space and no group type glued to it.
+			label := entry.Name
+			if entry.Hint != "" {
+				label += " " + entry.Hint
+			}
+			option.SetText(label)
 			policies.Append(option)
 		}
 		if m.draftRulePolicy == "" {
@@ -2072,11 +3080,10 @@ func (m *Mod) policyOptions() []rulePolicy {
 				continue
 			}
 			seen[group.Name] = true
-			hint := group.Type
-			if hint == "" {
-				hint = "代理组"
-			}
-			options = append(options, rulePolicy{Name: group.Name, Hint: hint})
+			// The group type (select/url-test/...) is noise in this dropdown:
+			// it lists what a rule may point at, so the bare group name reads
+			// best and the type never hides part of it.
+			options = append(options, rulePolicy{Name: group.Name})
 		}
 	}
 	return options
@@ -2143,7 +3150,23 @@ func (m *Mod) deleteExtraRule(index int) {
 		return
 	}
 	m.setStatus("已删除规则")
+	// The deleted row shifts the rest up, so the old highlight index would
+	// point at a different rule after the redraw.
+	m.selectedRule = -1
 	m.renderRuleViews()
+}
+
+// deleteRuleFromMenu removes the rule the open context menu points at. Only
+// hand-written rules can be deleted, which the menu itself already enforces.
+func (m *Mod) deleteRuleFromMenu() {
+	row := m.ruleMenuRow
+	m.closeRuleMenu()
+	if row < 0 || row >= len(m.ruleRows) {
+		return
+	}
+	if index := m.ruleRows[row].extraIndex; index >= 0 {
+		m.deleteExtraRule(index)
+	}
 }
 
 func (m *Mod) setDialogStatus(text string) {
@@ -2152,95 +3175,382 @@ func (m *Mod) setDialogStatus(text string) {
 	}
 }
 
-// renderRuleViews paints the subscription-rules, extra-rules and core-rules
-// sections of the rules page.
+// ruleRow is one rendered line of the merged rule list.
+type ruleRow struct {
+	root   module.HTMLNode
+	order  module.HTMLNode
+	kind   module.HTMLNode
+	policy module.HTMLNode
+	origin module.HTMLNode
+	del    module.HTMLNode
+}
+
+// ruleRowHandle pairs one rendered row root with the data needed to act on a
+// pointer hit: the delete control's extra-rule index, -1 for locked rules.
+type ruleRowHandle struct {
+	root       module.HTMLNode
+	extraIndex int
+}
+
+// ruleRowAt returns the visible rule row under the HTML-surface point, or -1.
+func (m *Mod) ruleRowAt(x, y float32) int {
+	for index := len(m.ruleRows) - 1; index >= 0; index-- {
+		rect, ok := m.ruleRows[index].root.Bounds()
+		if !ok {
+			continue
+		}
+		if x >= rect.X && x < rect.X+rect.Width && y >= rect.Y && y < rect.Y+rect.Height {
+			return index
+		}
+	}
+	return -1
+}
+
+// selectRule highlights one rendered rule row and clears the previous one.
+func (m *Mod) selectRule(index int) {
+	if index == m.selectedRule {
+		return
+	}
+	if m.selectedRule >= 0 && m.selectedRule < len(m.ruleRows) {
+		m.ruleRows[m.selectedRule].root.RemoveAttribute("class")
+	}
+	m.selectedRule = index
+	if index >= 0 && index < len(m.ruleRows) {
+		m.ruleRows[index].root.SetAttribute("class", "rule-selected")
+	}
+}
+
+// openRuleMenu shows the context menu for one row, delete enabled only for
+// hand-written rules, and keeps the row highlighted while it is open.
+func (m *Mod) openRuleMenu(index int, x, y float32) {
+	m.selectRule(index)
+	m.ruleMenuRow = index
+	m.ruleMenuOpen = true
+	menu, ok := m.document.FindByID("rule-menu")
+	if !ok {
+		return
+	}
+	extra := -1
+	if index >= 0 && index < len(m.ruleRows) {
+		extra = m.ruleRows[index].extraIndex
+	}
+	if del, ok := m.document.FindByID("rule-menu-delete"); ok {
+		del.SetHidden(extra < 0)
+	}
+	if hint, ok := m.document.FindByID("rule-menu-hint"); ok {
+		hint.SetHidden(extra >= 0)
+	}
+	// Keep the popup inside the fixed 1100×720 surface.
+	menu.SetAttribute("style", fmt.Sprintf("position:absolute;left:%gpx;top:%gpx",
+		clampFloat(float64(x), 0, 1100-152), clampFloat(float64(y), 0, 720-64)))
+	menu.SetHidden(false)
+}
+
+// closeRuleMenu hides the context menu and its row highlight.
+func (m *Mod) closeRuleMenu() {
+	if !m.ruleMenuOpen {
+		return
+	}
+	m.ruleMenuOpen = false
+	m.ruleMenuRow = -1
+	if menu, ok := m.document.FindByID("rule-menu"); ok {
+		menu.SetHidden(true)
+	}
+	m.selectRule(-1)
+}
+
+// clampFloat limits value to the inclusive range.
+func clampFloat(value, low, high float64) float64 {
+	if high < low {
+		high = low
+	}
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
+}
+
+// pollRulePointer maps left and right mouse presses to rule rows: a left
+// click highlights the row, a right click highlights it and opens the
+// context menu. DOM events reach only control elements, so the table rows
+// are hit-tested through the input snapshot instead.
+func (m *Mod) pollRulePointer(c *module.Context) {
+	if m.currentView != "rules" {
+		if m.ruleMenuOpen {
+			m.closeRuleMenu()
+		}
+		return
+	}
+	in, ok := c.Content().Resource[*input.State]()
+	if !ok || in == nil {
+		return
+	}
+	pointer := in.Pointer()
+	if in.MousePressed(input.MouseRight) {
+		if row := m.ruleRowAt(pointer.X, pointer.Y); row >= 0 {
+			m.openRuleMenu(row, pointer.X, pointer.Y)
+		} else {
+			m.closeRuleMenu()
+		}
+		return
+	}
+	if in.MousePressed(input.MouseLeft) {
+		menu, menuOK := m.document.FindByID("rule-menu")
+		if m.ruleMenuOpen && menuOK {
+			if rect, valid := menu.Bounds(); valid &&
+				pointer.X >= rect.X && pointer.X < rect.X+rect.Width &&
+				pointer.Y >= rect.Y && pointer.Y < rect.Y+rect.Height {
+				// The click lands on a menu control; its own DOM click event
+				// carries the action, so this press must not close the menu.
+				return
+			}
+			m.closeRuleMenu()
+		}
+		if row := m.ruleRowAt(pointer.X, pointer.Y); row >= 0 {
+			m.selectRule(row)
+		} else {
+			m.selectRule(-1)
+		}
+	}
+	if in.KeyPressed(input.KeyEscape) && m.ruleMenuOpen {
+		m.closeRuleMenu()
+	}
+}
+
+// renderRuleViews paints the merged rule list of the rules page: every rule of
+// the generated config in evaluation order, filtered by the search box.
 func (m *Mod) renderRuleViews() {
-	state := m.store.Snapshot()
 	set := func(id, value string) {
 		if node, ok := m.document.FindByID(id); ok {
 			node.SetText(value)
 		}
 	}
-	// Subscription rules, grouped under the subscription that shipped them.
-	var subLines strings.Builder
-	count := 0
-	for _, sub := range state.Subscriptions {
-		rules := trimmedRuleLines(sub.Rules)
-		if len(rules) == 0 {
-			continue
+	list, ok := m.lists["rule-list"]
+	if !ok {
+		return
+	}
+	m.renderRuleTypeFilter()
+	entries := m.visibleRuleEntries()
+	list.Clear()
+	m.ruleRows = m.ruleRows[:0]
+	if m.selectedRule >= len(entries) {
+		// The highlighted rule fell out of the table; drop the stale highlight
+		// instead of pointing at a shifted row.
+		m.selectedRule = -1
+		m.ruleMenuRow = -1
+	}
+	for index, entry := range entries {
+		row, extra := m.ruleRow(index, entry)
+		list.Append(row)
+		m.ruleRows = append(m.ruleRows, ruleRowHandle{root: row, extraIndex: extra})
+		if index == m.selectedRule {
+			row.SetAttribute("class", "rule-selected")
 		}
-		fmt.Fprintf(&subLines, "【%s】%d 条\n", subDisplayName(sub), len(rules))
-		for _, rule := range rules {
-			subLines.WriteString(rule)
-			subLines.WriteString("\n")
+	}
+	if empty, ok := m.document.FindByID("rule-empty"); ok {
+		text := "还没有规则"
+		if strings.TrimSpace(m.ruleQuery) != "" {
+			text = "没有匹配的规则"
 		}
-		count += len(rules)
+		empty.SetText(text)
+		empty.SetHidden(len(entries) > 0)
 	}
-	if count == 0 {
-		set("sub-rules-view", "订阅文档的 rules 字段会自动应用；当前没有订阅自带规则")
-	} else {
-		set("sub-rules-view", subLines.String())
+	total := len(core.RuleEntries(m.store.Snapshot()))
+	if total == len(entries) {
+		set("rule-list-count", strconv.Itoa(len(entries))+" 条")
+		return
 	}
-	set("sub-rules-count", strconv.Itoa(count)+" 条")
-
-	// Extra rules, one line each with its own delete button.
-	var extraLines strings.Builder
-	for index, rule := range trimmedRuleLines(state.Settings.ExtraRules) {
-		fmt.Fprintf(&extraLines, "%d  %s  [删除:%d]\n", index+1, rule, index)
-	}
-	if len(state.Settings.ExtraRules) == 0 {
-		set("extra-rules-list", "还没有新增规则")
-	} else {
-		set("extra-rules-list", extraLines.String())
-	}
-	if len(state.Settings.ExtraRules) == 0 {
-		set("extra-rules-count", "0 条")
-	} else {
-		set("extra-rules-count", strconv.Itoa(len(state.Settings.ExtraRules))+" 条")
-	}
-
-	// Rules currently loaded by the running core.
-	coreRules := m.engine.CoreRules()
-	var coreLines strings.Builder
-	for _, rule := range coreRules {
-		fmt.Fprintf(&coreLines, "%s,%s,%s\n", rule.Type, rule.Payload, rule.Proxy)
-	}
-	if len(coreRules) == 0 {
-		set("core-rules-view", "内核未运行或未加载规则")
-	} else {
-		set("core-rules-view", coreLines.String())
-	}
-	set("core-rules-count", strconv.Itoa(len(coreRules))+" 条")
+	set("rule-list-count", fmt.Sprintf("%d / %d 条", len(entries), total))
 }
 
-func trimmedRuleLines(rules []string) []string {
-	out := make([]string, 0, len(rules))
-	for _, rule := range rules {
-		rule = strings.TrimSpace(rule)
-		if rule == "" {
-			continue
-		}
-		out = append(out, rule)
+// renderRuleTypeFilter fills the type dropdown with every rule kind currently
+// on the table and keeps the chosen one selected across redraws.
+func (m *Mod) renderRuleTypeFilter() {
+	selectNode, ok := m.document.FindByID("rule-type-filter")
+	if !ok {
+		return
 	}
-	return out
+	kinds := ruleKinds(core.RuleEntries(m.store.Snapshot()))
+	current := m.ruleTypeFilter
+	selectNode.Clear()
+	for _, kind := range append([]string{""}, kinds...) {
+		option := m.templates["rule-type-option-template"].Clone()
+		option.RemoveAttribute("id")
+		option.SetAttribute("value", kind)
+		if kind == "" {
+			option.SetText("全部类型")
+		} else {
+			option.SetText(kind)
+		}
+		selectNode.Append(option)
+	}
+	// A kind the table no longer carries falls back to "全部类型" instead of
+	// silently hiding every row.
+	if current != "" && !slices.Contains(kinds, current) {
+		current = ""
+		m.ruleTypeFilter = ""
+	}
+	index := 0
+	for position, kind := range kinds {
+		if kind == current {
+			index = position + 1
+			break
+		}
+	}
+	selectNode.SetSelectedIndex(index)
 }
 
+// ruleKinds lists the distinct rule kinds of the table, sorted.
+func ruleKinds(entries []core.RuleEntry) []string {
+	seen := map[string]bool{}
+	kinds := make([]string, 0, 8)
+	for _, entry := range entries {
+		kind := entry.Kind()
+		if kind == "" || seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	return kinds
+}
+
+// visibleRuleEntries applies the search box and the type dropdown to the whole
+// rule table. The query is matched case-insensitively against the rendered
+// line, so typing a type, a payload, an outbound or an origin all work.
+func (m *Mod) visibleRuleEntries() []core.RuleEntry {
+	entries := core.RuleEntries(m.store.Snapshot())
+	query := strings.ToLower(strings.TrimSpace(m.ruleQuery))
+	if query == "" && m.ruleTypeFilter == "" {
+		return entries
+	}
+	terms := strings.Fields(query)
+	filtered := make([]core.RuleEntry, 0, len(entries))
+	for _, entry := range entries {
+		if m.ruleTypeFilter != "" && entry.Kind() != m.ruleTypeFilter {
+			continue
+		}
+		if query == "" {
+			filtered = append(filtered, entry)
+			continue
+		}
+		haystack := strings.ToLower(entry.Rule + " " + entry.Source + " " + entry.Origin)
+		matched := true
+		for _, term := range terms {
+			if !strings.Contains(haystack, term) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
+// ruleRow renders one rule line and reports the hand-written rule's index, -1
+// for locked rows. Only hand-written rules can be deleted, so the delete
+// control stays hidden for the rest: the next refresh would bring those back
+// anyway.
+func (m *Mod) ruleRow(index int, entry core.RuleEntry) (module.HTMLNode, int) {
+	item := ruleRow{root: m.templates["rule-row-template"].Clone()}
+	item.order, _ = item.root.FindByID("rule-order")
+	item.kind, _ = item.root.FindByID("rule-kind")
+	item.policy, _ = item.root.FindByID("rule-policy-cell")
+	item.origin, _ = item.root.FindByID("rule-origin")
+	item.del, _ = item.root.FindByID("rule-delete")
+	payload, _ := item.root.FindByID("rule-payload")
+
+	kind, target, outbound := splitRule(entry.Rule)
+	item.order.SetText(strconv.Itoa(index + 1))
+	item.kind.SetText(kind)
+	payload.SetText(target)
+	item.policy.SetText(outbound)
+	if entry.Origin == core.RuleOriginMatch {
+		payload.SetAttribute("class", "rule-rule rule-match")
+	}
+	label := entry.Origin
+	switch entry.Origin {
+	case core.RuleOriginSource:
+		label = "规则源 · " + entry.Source
+	case core.RuleOriginSubscription:
+		label = "订阅 · " + entry.Source
+	case core.RuleOriginExtra:
+		label = "新增"
+	case core.RuleOriginBuiltin:
+		label = entry.Source
+	case core.RuleOriginMatch:
+		label = "终止"
+	}
+	item.origin.SetText(label)
+	tooltip := entry.Rule
+	item.root.RemoveAttribute("id")
+	payload.SetAttribute("title", tooltip)
+	item.kind.SetAttribute("title", kind)
+	item.origin.SetAttribute("title", label)
+	releaseIDs(item.order, item.kind, item.policy, item.origin, payload)
+	extraIndex := -1
+	if entry.Origin == core.RuleOriginExtra && entry.Index >= 0 {
+		extraIndex = entry.Index
+		item.del.SetAttribute("id", "extrarule-del-"+strconv.Itoa(entry.Index))
+		item.del.SetAttribute("title", "删除这条规则")
+	} else {
+		// Rows repeat in the document, so the id stays unique even though the
+		// control is hidden.
+		item.del.SetAttribute("id", "rule-locked-"+strconv.Itoa(index))
+		item.del.SetHidden(true)
+	}
+	return item.root, extraIndex
+}
+
+// splitRule splits "TYPE,payload,outbound[,options]" into its three visible
+// fields. A rule with fewer parts keeps the remaining cells empty.
+func splitRule(rule string) (kind, payload, outbound string) {
+	parts := strings.Split(rule, ",")
+	if len(parts) > 0 {
+		kind = strings.TrimSpace(parts[0])
+	}
+	if len(parts) > 1 {
+		payload = strings.TrimSpace(parts[1])
+	}
+	if len(parts) > 2 {
+		outbound = strings.TrimSpace(parts[2])
+	}
+	return kind, payload, outbound
+}
+
+// formatBytes uses zashboard's decimal prettyBytesHelper notation for totals.
 func formatBytes(value int64) string {
 	if value <= 0 {
 		return "0 B"
 	}
-	if value < 1024 {
-		return strconv.FormatInt(value, 10) + " B"
-	}
-	units := []string{"KB", "MB", "GB", "TB"}
+	units := []string{"B", "kB", "MB", "GB", "TB", "PB"}
 	scaled := float64(value)
-	index := -1
-	for scaled >= 1024 && index < len(units)-1 {
-		scaled /= 1024
+	index := 0
+	for scaled >= 1000 && index < len(units)-1 {
+		scaled /= 1000
 		index++
 	}
-	if index < 0 {
-		index = 0
+	digits := 1
+	if index == 0 {
+		digits = 0
 	}
-	return strconv.FormatFloat(scaled, 'f', 1, 64) + " " + units[index]
+	return strconv.FormatFloat(scaled, 'f', digits, 64) + " " + units[index]
+}
+
+// formatRate uses zashboard's prettySpeedHelper notation: rates under 1 kB/s
+// are rendered as fractional kB, while larger ones use decimal byte units.
+func formatRate(value int64) string {
+	if value <= 0 {
+		return "0.0 kB"
+	}
+	if value < 1000 {
+		return strconv.FormatFloat(float64(value)/1000, 'f', 1, 64) + " kB"
+	}
+	return formatBytes(value)
 }

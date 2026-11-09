@@ -142,23 +142,23 @@ func urlHost(raw string) string {
 type Subscription struct {
 	// Rules holds the rules the subscription document itself shipped; they are
 	// applied after the local-network fallback of the generated config.
-	Rules       []string  `json:"rules,omitempty"`
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	URL         string    `json:"url"`
-	Enabled     bool      `json:"enabled"`
-	Interval    int       `json:"interval"`
-	UpdatedAt   time.Time `json:"updatedAt"`
-	LastError   string    `json:"lastError,omitempty"`
-	NodeCount   int       `json:"nodeCount"`
+	Rules     []string  `json:"rules,omitempty"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	URL       string    `json:"url"`
+	Enabled   bool      `json:"enabled"`
+	Interval  int       `json:"interval"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	LastError string    `json:"lastError,omitempty"`
+	NodeCount int       `json:"nodeCount"`
 	// Upload, Download, TrafficTotal and ExpireAt come from the server's
 	// Subscription-Userinfo header: the quota the plan offers and when it ends.
-	Upload        int64     `json:"upload,omitempty"`
-	Download      int64     `json:"download,omitempty"`
-	TrafficTotal  int64     `json:"trafficTotal,omitempty"`
-	ExpireAt      time.Time `json:"expireAt,omitempty"`
-	UseProxy    bool      `json:"useProxy"`
-	FilterRegex string    `json:"filterRegex,omitempty"`
+	Upload       int64     `json:"upload,omitempty"`
+	Download     int64     `json:"download,omitempty"`
+	TrafficTotal int64     `json:"trafficTotal,omitempty"`
+	ExpireAt     time.Time `json:"expireAt,omitempty"`
+	UseProxy     bool      `json:"useProxy"`
+	FilterRegex  string    `json:"filterRegex,omitempty"`
 	// FileName is the name of the document the last download produced, taken
 	// from Content-Disposition or the URL. The label follows it while the user
 	// has not picked a name of their own.
@@ -210,10 +210,12 @@ type Settings struct {
 	AllowLan     bool   `json:"allowLan"`
 	IPv6         bool   `json:"ipv6"`
 	UnifiedDelay bool   `json:"unifiedDelay"`
-	LogLevel     string `json:"logLevel"`
-	TestURL      string `json:"testUrl"`
-	TestTimeout  int    `json:"testTimeout"`
-	Selected     string `json:"selected"`
+	// TunStack is the TUN stack the core should use: gvisor, system or mixed.
+	TunStack    string `json:"tunStack,omitempty"`
+	LogLevel    string `json:"logLevel"`
+	TestURL     string `json:"testUrl"`
+	TestTimeout int    `json:"testTimeout"`
+	Selected    string `json:"selected"`
 	// GroupSelections remembers each proxy-group's own choice. Selected is kept
 	// as the GCLASH/default-selector choice for compatibility with old configs.
 	GroupSelections map[string]string `json:"groupSelections,omitempty"`
@@ -227,6 +229,9 @@ type Settings struct {
 	// RecordTraffic keeps the network page recording connections. It is on by
 	// default; a false value is persisted, so the zero value cannot mean "unset".
 	RecordTraffic bool `json:"recordTraffic"`
+	// UIState remembers view-only preferences (folded groups, sorts, filters)
+	// so the window reopens the way the user left it.
+	UIState map[string]string `json:"uiState,omitempty"`
 }
 
 // State is the whole persisted document.
@@ -333,6 +338,11 @@ func (s *Store) normalize() {
 	}
 	if s.state.Settings.LogLevel == "" {
 		s.state.Settings.LogLevel = defaults.LogLevel
+	}
+	switch s.state.Settings.TunStack {
+	case "gvisor", "system", "mixed":
+	default:
+		s.state.Settings.TunStack = "mixed"
 	}
 	switch s.state.Settings.Mode {
 	case ModeRule, ModeGlobal, ModeDirect:
@@ -590,6 +600,64 @@ func (s *Store) SetSubscriptionFileName(id, file string) error {
 				sub.Name = file
 			}
 			return nil
+		}
+		return fmt.Errorf("gclash: subscription %s does not exist", id)
+	})
+}
+
+// TunStackOrDefault returns the configured TUN stack, falling back to mixed.
+func (s Settings) TunStackOrDefault() string {
+	switch s.TunStack {
+	case "gvisor", "system", "mixed":
+		return s.TunStack
+	}
+	return "mixed"
+}
+
+// ExportJSON renders the whole state document, secrets included, for backup.
+func (s *Store) ExportJSON() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return json.MarshalIndent(s.state, "", "  ")
+}
+
+// ImportJSON replaces the persisted state with a backup document. The stored
+// selection and rules come back exactly as they were exported.
+func (s *Store) ImportJSON(data []byte) error {
+	var incoming State
+	if err := json.Unmarshal(data, &incoming); err != nil {
+		return fmt.Errorf("gclash: 备份文件无法解析：%w", err)
+	}
+	if err := s.Update(func(state *State) error {
+		*state = incoming
+		return nil
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// BackupPath is where the auto backup lives inside the config directory.
+func (s *Store) BackupPath() string { return filepath.Join(s.Dir(), "gclash.backup.json") }
+
+// WriteBackup snapshots the state to gclash.backup.json next to the live file,
+// keeping exactly one generation so a bad import can be undone by hand.
+func (s *Store) WriteBackup() error {
+	data, err := s.ExportJSON()
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(s.BackupPath(), data, 0o600)
+}
+
+// SetSubscriptionEnabled includes or excludes a subscription and its nodes.
+func (s *Store) SetSubscriptionEnabled(id string, enabled bool) error {
+	return s.Update(func(state *State) error {
+		for index := range state.Subscriptions {
+			if state.Subscriptions[index].ID == id {
+				state.Subscriptions[index].Enabled = enabled
+				return nil
+			}
 		}
 		return fmt.Errorf("gclash: subscription %s does not exist", id)
 	})

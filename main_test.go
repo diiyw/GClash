@@ -20,11 +20,12 @@ import (
 
 	"gclash/core"
 
-	"github.com/diiyw/onix/ecs"
-	"github.com/diiyw/onix/graphics"
-	"github.com/diiyw/onix/module"
-	"github.com/diiyw/onix/project"
-	htmlui "github.com/diiyw/onix/ui/html"
+	"github.com/onix-engine/onix/ecs"
+	"github.com/onix-engine/onix/graphics"
+	"github.com/onix-engine/onix/input"
+	"github.com/onix-engine/onix/module"
+	"github.com/onix-engine/onix/project"
+	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
 // Load the real project and generated registry without opening a window or
@@ -42,6 +43,7 @@ func TestProjectUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	world := ecs.NewWorld()
+	world.InsertResource(input.NewState())
 	runtime, err := module.New[OnixContentProfile](world, plan, registry, OnixModuleOptions(source))
 	if err != nil {
 		t.Fatal(err)
@@ -150,14 +152,13 @@ func TestProjectUI(t *testing.T) {
 	if hidden("view-rules") || !hidden("view-subs") {
 		t.Fatal("rule view did not open")
 	}
-	if got := text("extra-rules-list"); !strings.Contains(got, "还没有新增规则") {
-		t.Fatalf("empty extra rules placeholder missing: %q", got)
+	// The whole rule table is one list, so the built-in fallback rules are the
+	// rows a fresh install shows, ending with the terminal MATCH.
+	if got := text("rule-list"); !strings.Contains(got, "DOMAIN-SUFFIX") || !strings.Contains(got, "MATCH") {
+		t.Fatalf("merged rule list is missing the built-in rules: %q", got)
 	}
-	if got := text("sub-rules-view"); !strings.Contains(got, "没有订阅自带规则") {
-		t.Fatalf("empty subscription rules section missing: %q", got)
-	}
-	if got := text("core-rules-view"); !strings.Contains(got, "内核未运行") {
-		t.Fatalf("core rules section should explain the core is down: %q", got)
+	if got := text("rule-list-count"); !strings.Contains(got, "条") {
+		t.Fatalf("rule count missing: %q", got)
 	}
 
 	click("nav-settings")
@@ -232,14 +233,14 @@ func TestProjectUI(t *testing.T) {
 		t.Fatalf("test url did not persist: %q", state.Settings.TestURL)
 	}
 
-	// Deleting the imported node updates the list. The delete control is keyed
-	// by node id, because grouped cards no longer map to a slice index.
+	// Deleting the imported node updates the list through its context menu.
 	click("nav-nodes")
 	ids := nodeIDsOf(t)
 	if len(ids) != 1 {
 		t.Fatalf("expected one node, got %d", len(ids))
 	}
-	click("delnode-" + ids[0])
+	rightClickNode(t, world, page, runtime, "GCLASH|"+ids[0])
+	click("node-menu-delete")
 	if got := text("node-list"); !strings.Contains(got, "还没有节点") {
 		t.Fatalf("node was not deleted: %q", got)
 	}
@@ -295,8 +296,37 @@ func TestRuleDialogUI(t *testing.T) {
 	if len(state.Settings.ExtraRules) != 1 || state.Settings.ExtraRules[0] != "DOMAIN-SUFFIX,manual.example,DIRECT" {
 		t.Fatalf("dialog rule was not saved: %#v", state.Settings.ExtraRules)
 	}
-	if got := serialize(t, world, page, "extra-rules-count"); !strings.Contains(got, "1 条") {
-		t.Fatalf("extra rules count not rendered: %q", got)
+	if got := serialize(t, world, page, "rule-list"); !strings.Contains(got, "manual.example") {
+		t.Fatalf("the new rule is missing from the merged list: %q", got)
+	}
+	// The search box filters the merged list, and clearing it brings every
+	// rule back.
+	change("rule-search", "manual")
+	if got := serialize(t, world, page, "rule-list"); strings.Contains(got, "IP-CIDR") {
+		t.Fatalf("search did not filter the list: %q", got)
+	}
+	if got := serialize(t, world, page, "rule-list"); !strings.Contains(got, "manual.example") {
+		t.Fatalf("search hid the matching rule: %q", got)
+	}
+	// The type dropdown filters by rule kind; it combines with the search box,
+	// so the search is cleared before checking it on its own.
+	change("rule-search", "")
+	change("rule-type-filter", "DOMAIN-SUFFIX")
+	if got := serialize(t, world, page, "rule-list"); strings.Contains(got, "IP-CIDR") {
+		t.Fatalf("type filter did not filter the list: %q", got)
+	}
+	if got := serialize(t, world, page, "rule-list"); !strings.Contains(got, "manual.example") {
+		t.Fatalf("type filter hid the matching rule: %q", got)
+	}
+	change("rule-type-filter", "IP-CIDR")
+	if got := serialize(t, world, page, "rule-list"); !strings.Contains(got, "127.0.0.0/8") {
+		t.Fatalf("switching kinds did not show the CIDR rules: %q", got)
+	}
+	// The clear button resets both filters at once.
+	change("rule-search", "nomatch-zzz")
+	click("rule-search-clear")
+	if got := serialize(t, world, page, "rule-list"); !strings.Contains(got, "IP-CIDR") || !strings.Contains(got, "manual.example") {
+		t.Fatalf("clearing did not reset both filters: %q", got)
 	}
 	// An invalid policy is rejected without touching the stored rules.
 	click("rule-add")
@@ -351,6 +381,51 @@ func TestSidebarReportsCoreVersion(t *testing.T) {
 	}
 }
 
+// The sidebar holds only the combined real-time rate curve card.
+func TestSidebarRateCurveCard(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, _ := openUI(t)
+	stats, ok := boundsOf(world, page, "net-stats")
+	if !ok {
+		t.Fatal("sidebar stats are missing")
+	}
+	card, ok := boundsOf(world, page, "rate-card")
+	if !ok || card.Width <= 0 || card.Height < 100 {
+		t.Fatalf("rate card is not visible: %+v", card)
+	}
+	plot, ok := boundsOf(world, page, "rate-lines")
+	if !ok || plot.Width <= 0 || plot.Height < 40 {
+		t.Fatalf("rate chart is not visible: %+v", plot)
+	}
+	up, ok := boundsOf(world, page, "up-rate")
+	if !ok || up.Height <= 0 {
+		t.Fatalf("upload rate has no visible value box: %+v", up)
+	}
+	down, ok := boundsOf(world, page, "down-rate")
+	if !ok || down.Height <= 0 {
+		t.Fatalf("download rate has no visible value box: %+v", down)
+	}
+	if up.Y != down.Y || up.X >= down.X {
+		t.Fatalf("rate values are not on one row: up %+v down %+v", up, down)
+	}
+	for _, value := range []htmlui.Rect{up, down} {
+		if value.Y < stats.Y || value.Y+value.Height > stats.Y+stats.Height {
+			t.Fatalf("rate value is outside the stats grid: value %+v grid %+v", value, stats)
+		}
+	}
+	markup := serialize(t, world, page, "net-stats")
+	for _, text := range []string{"活动连接", "上传总量", "下载总量", "上传速率", "下载速率", "实时速率"} {
+		if strings.Contains(markup, text) {
+			t.Fatalf("removed text is still present: %s", markup)
+		}
+	}
+	status, ok := boundsOf(world, page, "status-text")
+	if !ok || status.Y < stats.Y+stats.Height {
+		t.Fatalf("status footer overlaps the stats grid: status %+v grid %+v", status, stats)
+	}
+}
+
 // Without a core binary the window still opens and the label says so.
 func TestSidebarWithoutCoreBinary(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
@@ -379,6 +454,7 @@ func openUI(t *testing.T) (*ecs.World, ecs.Entity, *module.Runtime) {
 		t.Fatal(err)
 	}
 	world := ecs.NewWorld()
+	world.InsertResource(input.NewState())
 	runtime, err := module.New[OnixContentProfile](world, plan, registry, OnixModuleOptions(source))
 	if err != nil {
 		t.Fatal(err)
@@ -897,6 +973,94 @@ func TestLogViewShowsBothSources(t *testing.T) {
 	}
 }
 
+// TestLogToolbarKeepsControlsReadable pins the two-row log toolbar. With every
+// filter and action beside the title, the flex row shrank the search box to a
+// 24px sliver and squeezed the action labels.
+func TestLogToolbarKeepsControlsReadable(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("nav-logs")
+	// Toggling pause changes the button label, so check both label lengths.
+	for _, pass := range []string{"initial", "paused"} {
+		if pass == "paused" {
+			click("log-pause")
+		}
+		view, ok := boundsOf(world, page, "view-logs")
+		if !ok {
+			t.Fatal("log view has no bounds")
+		}
+		controls := []struct {
+			id       string
+			minWidth float32
+		}{
+			{"log-src-all", 48}, {"log-src-core", 48}, {"log-src-gui", 40},
+			{"log-search", 150}, {"log-level-filter", 120},
+			{"log-pause", 70}, {"log-refresh", 50}, {"log-clear", 50},
+		}
+		boxes := make(map[string]htmlui.Rect, len(controls))
+		for _, control := range controls {
+			box, ok := boundsOf(world, page, control.id)
+			if !ok {
+				t.Fatalf("control %q has no bounds", control.id)
+			}
+			if box.Width < control.minWidth || box.Height < 28 {
+				t.Fatalf("%s: control %q was squeezed to %+v", pass, control.id, box)
+			}
+			if box.X < view.X || box.Y < view.Y || box.X+box.Width > view.X+view.Width || box.Y+box.Height > view.Y+view.Height {
+				t.Fatalf("%s: control %q escaped the view: %+v vs %+v", pass, control.id, box, view)
+			}
+			boxes[control.id] = box
+		}
+		for index, first := range controls {
+			for _, second := range controls[index+1:] {
+				a, b := boxes[first.id], boxes[second.id]
+				if a.X < b.X+b.Width && b.X < a.X+a.Width && a.Y < b.Y+b.Height && b.Y < a.Y+a.Height {
+					t.Fatalf("%s: controls %q and %q overlap: %+v vs %+v", pass, first.id, second.id, a, b)
+				}
+			}
+		}
+
+		actions, actionsOK := boundsOf(world, page, "log-actions")
+		toolbar, toolbarOK := boundsOf(world, page, "log-toolbar")
+		pane, paneOK := boundsOf(world, page, "log-list")
+		if !actionsOK || !toolbarOK || !paneOK {
+			t.Fatal("log actions, filter row or pane has no bounds")
+		}
+		for _, id := range []string{"log-pause", "log-refresh", "log-clear"} {
+			if box := boxes[id]; box.Y < actions.Y || box.Y+box.Height > actions.Y+actions.Height {
+				t.Fatalf("%s: action %q is outside its header row: %+v vs %+v", pass, id, box, actions)
+			}
+		}
+		for _, id := range []string{"log-src-all", "log-src-core", "log-src-gui", "log-search", "log-level-filter"} {
+			if box := boxes[id]; box.Y < toolbar.Y || box.Y+box.Height > toolbar.Y+toolbar.Height {
+				t.Fatalf("%s: filter %q is outside the filter row: %+v vs %+v", pass, id, box, toolbar)
+			}
+		}
+		if toolbar.Y < actions.Y+actions.Height {
+			t.Fatalf("%s: filter row overlaps the header actions: %+v vs %+v", pass, toolbar, actions)
+		}
+		if pane.Y < toolbar.Y+toolbar.Height {
+			t.Fatalf("%s: log pane overlaps the filter row: %+v vs %+v", pass, pane, toolbar)
+		}
+	}
+}
+
 // TestLogViewShowsCoreStream starts a real core and checks its stream reaches
 // the log page, including the startup lines that predate the subscription.
 func TestLogViewShowsCoreStream(t *testing.T) {
@@ -1116,7 +1280,7 @@ func TestNavItemsCarryIcons(t *testing.T) {
 		"icons/nav-logs.svg", "icons/nav-logs-active.svg",
 		"icons/nav-settings.svg", "icons/nav-settings-active.svg",
 	} {
-		if texture, ok := surface.Images.Provider.ResolveHTMLImage(source); !ok || texture == nil {
+		if texture, ok := surface.Images.Provider.ResolveHTMLImage(source, 17, 17); !ok || texture == nil {
 			t.Fatalf("%s does not resolve to a texture", source)
 		}
 	}
@@ -1316,6 +1480,75 @@ func TestOverviewGroupSelector(t *testing.T) {
 	_ = selector
 }
 
+// TestOverviewModeSwitchesSelector checks the current-node card follows the
+// routing mode: GLOBAL for global, DIRECT for direct, and the original GCLASH
+// selector again for rule. The three selections remain independent.
+func TestOverviewModeSwitchesSelector(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	seedGroupedNodes(t)
+	world, page, rt := openUI(t)
+	settleUI(t, rt, world, 3)
+	text := func(id string) string {
+		t.Helper()
+		node, ok := htmlui.NodeByID(world, page, id)
+		if !ok {
+			t.Fatalf("missing node %q", id)
+		}
+		markup, err := node.Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := markup[strings.IndexByte(markup, '>')+1:]
+		if end := strings.LastIndexByte(body, '<'); end >= 0 {
+			body = body[:end]
+		}
+		return body
+	}
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
+	}
+	click("quick-国内网站|n1")
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "quick-group", Kind: htmlui.EventChange, Value: "2"}); err != nil {
+		t.Fatal(err)
+	}
+	click("quick-GCLASH|n4")
+	click("mode-global")
+	click("quick-GLOBAL|n3")
+	click("mode-direct")
+	if got := text("active-proxy"); got != "DIRECT" {
+		t.Fatalf("direct mode shows %q, want DIRECT", got)
+	}
+	if !strings.Contains(serialize(t, world, page, "quick-group"), "disabled") {
+		t.Fatal("direct mode still lets the user choose another selector")
+	}
+	click("mode-global")
+	if got := text("active-proxy"); got != "美国" {
+		t.Fatalf("global selection was not restored: %q", got)
+	}
+	if !strings.Contains(serialize(t, world, page, "quick-list"), "quick-GLOBAL|n3") {
+		t.Fatal("global mode does not show the GLOBAL selector")
+	}
+	click("mode-rule")
+	if got := text("active-proxy"); got != "手动" {
+		t.Fatalf("rule selection was not restored: %q", got)
+	}
+	settings := readState(t).Settings
+	if settings.GroupSelections["国内网站"] != "香港" || settings.GroupSelections[core.GlobalModeGroup] != "美国" {
+		t.Fatalf("mode switching mixed selector choices: %#v", settings.GroupSelections)
+	}
+}
+
 // TestSubscriptionCardsRenderGrid checks 订阅管理 uses cards with icon actions.
 func TestSubscriptionCardsRenderGrid(t *testing.T) {
 	home := t.TempDir()
@@ -1467,8 +1700,7 @@ func TestNodeCardClickSwitchesNode(t *testing.T) {
 	if !ok {
 		t.Fatal("the card is not the switch target")
 	}
-	// The card body spans the card width; only the small delete control below
-	// it is carved out, so the switch target is most of the card.
+	// With no delete button carved out, the card body spans most of the card.
 	if card.Width < 150 || card.Height < 40 {
 		t.Fatalf("the switch target is not the whole card: %+v", card)
 	}
@@ -1483,15 +1715,11 @@ func TestNodeCardClickSwitchesNode(t *testing.T) {
 		t.Fatalf("clicking the card selected %q", selected)
 	}
 	// Without a core the persisted selection provides the highlight.
-	// The delete button stays a separate, small target inside the card.
-	del, ok := boundsOf(world, page, "delnode-香港")
-	if !ok {
-		t.Fatal("the delete button is gone")
+	if strings.Contains(serialize(t, world, page, "node-groups"), "del-btn") {
+		t.Fatal("the node cards still have a delete button")
 	}
-	if del.Width >= card.Width/2 {
-		t.Fatalf("the delete target covers the card: %+v vs %+v", del, card)
-	}
-	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "delnode-美国", Kind: htmlui.EventClick}); err != nil {
+	rightClickNode(t, world, page, rt, "GCLASH|美国")
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "node-menu-delete", Kind: htmlui.EventClick}); err != nil {
 		t.Fatal(err)
 	}
 	if err := rt.Dispatch(); err != nil {
@@ -1589,10 +1817,8 @@ func TestLogLinesBreakInsteadOfConcatenating(t *testing.T) {
 	}
 }
 
-// TestNodeDeleteButtonSitsSlightlyBelowCentre pins the delete control a small,
-// deliberate distance under the card's centre line: centred looked too high
-// next to the two text lines, and flush to the bottom edge looked detached.
-func TestNodeDeleteButtonSitsSlightlyBelowCentre(t *testing.T) {
+// TestNodeContextMenuDismisses checks the usual context-menu dismissal paths.
+func TestNodeContextMenuDismisses(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
 	store, err := core.Open("")
@@ -1613,23 +1839,50 @@ func TestNodeDeleteButtonSitsSlightlyBelowCentre(t *testing.T) {
 	if err := rt.Dispatch(); err != nil {
 		t.Fatal(err)
 	}
+	settleUI(t, rt, world, 2)
+	rightClickNode(t, world, page, rt, "GCLASH|a")
+	if strings.Contains(serialize(t, world, page, "node-menu"), "hidden") {
+		t.Fatal("right-click did not open the node menu")
+	}
+	in, ok := world.GetResource[*input.State]()
+	if !ok {
+		t.Fatal("missing input state")
+	}
+	in.PressKey(input.KeyEscape)
+	if err := rt.Update(1.0 / 60); err != nil {
+		t.Fatal(err)
+	}
 	if err := htmlui.Sync(world); err != nil {
 		t.Fatal(err)
 	}
-	settleUI(t, rt, world, 2)
-	card, ok := boundsOf(world, page, "pick-GCLASH|a")
+	in.EndFrame()
+	if !strings.Contains(serialize(t, world, page, "node-menu"), "hidden") {
+		t.Fatal("Escape did not close the node menu")
+	}
+	if len(readState(t).Nodes) != 1 {
+		t.Fatal("dismissing the menu deleted the node")
+	}
+}
+
+// rightClickNode opens a card's context menu using its actual rendered bounds.
+func rightClickNode(t *testing.T, world *ecs.World, page ecs.Entity, rt *module.Runtime, target string) {
+	t.Helper()
+	card, ok := boundsOf(world, page, "pick-"+target)
 	if !ok {
-		t.Fatal("missing card")
+		t.Fatal("missing node card")
 	}
-	del, ok := boundsOf(world, page, "delnode-a")
+	in, ok := world.GetResource[*input.State]()
 	if !ok {
-		t.Fatal("missing delete button")
+		t.Fatal("missing input state")
 	}
-	cardMid := card.Y + card.Height/2
-	delMid := del.Y + del.Height/2
-	if offset := delMid - cardMid; offset < 10 || offset > 20 {
-		t.Fatalf("delete button sits %.1fpx below the centre line, want 15", offset)
+	in.PressMouse(input.MouseRight, float64(card.X+card.Width/2), float64(card.Y+card.Height/2))
+	if err := rt.Update(1.0 / 60); err != nil {
+		t.Fatal(err)
 	}
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	in.EndFrame()
 }
 
 // TestDelayTestReportsMissingCoreWithoutBlocking checks the sweep refuses
@@ -1987,7 +2240,8 @@ func TestGroupedNodeActionsUseNodeID(t *testing.T) {
 		t.Fatalf("clicking a grouped card selected %q", selected)
 	}
 	// 美国 lives in 海外AI, which is still open after the collapse above.
-	click("delnode-n3")
+	rightClickNode(t, world, page, rt, "海外AI|n3")
+	click("node-menu-delete")
 	state := readState(t)
 	if len(state.Nodes) != 3 {
 		t.Fatalf("delete left %d nodes", len(state.Nodes))

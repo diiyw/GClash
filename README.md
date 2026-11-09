@@ -1,7 +1,7 @@
 # GClash
 
 A desktop GUI for the [mihomo](https://github.com/MetaCubeX/mihomo) core, written
-in Go on the [Onix](https://github.com/diiyw/onix) HTML/CSS UI engine.
+in Go on the [Onix](https://github.com/onix-engine/onix) HTML/CSS UI engine.
 
 GClash does **not** link the core as a library. It writes a `config.yaml`, starts
 `mihomo` as a separate child process, and drives it entirely over the RESTful
@@ -24,7 +24,8 @@ GUI.
   DNS hijacking; a device the kernel refuses is reported and the switch is
   rolled back instead of silently doing nothing.
 - **Proxy modes** — global / rule / direct pills that `PATCH /configs`
-  immediately and persist the choice.
+  immediately and persist the choice. The overview switches to the matching
+  selector: GCLASH for rules, GLOBAL for global, and DIRECT for direct.
 - **Live status** — upload/download rate, total traffic, active connections,
   the core's resident memory, plus the currently selected node.
 - **Core version** — the sidebar shows the version of the process that is
@@ -281,6 +282,21 @@ test, `GCLASH_RELEASE_API` swaps GitHub for a local server so the install tests
 never touch the network, and `GCLASH_HOME` redirects the settings directory. The
 integration test skips itself when no binary is available.
 
+## Releases
+
+Pushing a `v*` tag, for example `git tag v0.1.0 && git push origin v0.1.0`,
+runs [`.github/workflows/release.yml`](.github/workflows/release.yml). It builds
+installers for Linux, Windows and both macOS architectures, writes
+`SHA256SUMS`, and publishes a GitHub Release for that tag. The release attaches
+`GClash_<version>_amd64.deb`, `GClash_<version>_x64.msi`,
+`GClash_<version>_amd64.dmg` (Intel) and `GClash_<version>_arm64.dmg` (Apple
+Silicon). A macOS app is ad-hoc signed, not notarized.
+
+The Onix release builder packages the HTML/UI resources next to the executable;
+`scripts/package-linux.sh` turns its Linux portable archive into a DEB with a
+desktop entry, icon and `/usr/bin/gclash` launcher. GClash downloads the mihomo
+core separately on first launch, so installers contain only the GUI.
+
 ## Notes
 
 - TUN needs root or `CAP_NET_ADMIN` for the *core*; run GClash (or the core) with
@@ -288,9 +304,9 @@ integration test skips itself when no binary is available.
 - Rule mode ships with local-network `DIRECT` rules and a final
   `MATCH,GCLASH`, so a first launch works with no geodata download. Add richer
   rules through the 规则 page or a subscription's `rules:` field.
-- The generated group is `GCLASH`; global mode additionally applies the chosen
-  node to mihomo's own `GLOBAL` selector, so switching mode never silently
-  changes the outbound.
+- The generated group is `GCLASH`. Rule and global modes keep independent
+  selections for `GCLASH` and mihomo's `GLOBAL` selector; switching mode
+  restores that mode's selection, and direct mode always displays `DIRECT`.
 - Because the control channel is local, the HTTP client for the controller
   explicitly ignores the system proxy; otherwise enabling the proxy would route
   GClash's own API calls back into the core.

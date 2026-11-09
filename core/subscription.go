@@ -116,6 +116,13 @@ func builtinProxy(name string) bool {
 	return false
 }
 
+// BuiltinProxy reports whether the name is one of mihomo's built-in proxies,
+// such as DIRECT. The UI shows these as cards even though the store keeps no
+// node record for them.
+func BuiltinProxy(name string) bool {
+	return builtinProxy(name)
+}
+
 // groupsFromSubscription keeps a subscription's groups but drops members that
 // are not part of this node set, plus any group that ends up empty.
 func groupsFromSubscription(groups []Group, nodes []Node) []Group {

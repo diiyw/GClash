@@ -129,6 +129,28 @@ func sanitizeFileName(raw string) string {
 	return strings.TrimSpace(name)
 }
 
+// RefreshDueSubscriptions updates enabled subscriptions whose refresh interval
+// has elapsed. Each failure is kept on its own card and does not stop others.
+func (e *Engine) RefreshDueSubscriptions(now time.Time) (updated, failed int) {
+	for _, sub := range e.store.Snapshot().Subscriptions {
+		if !sub.Enabled || sub.Interval <= 0 {
+			continue
+		}
+		if !sub.UpdatedAt.IsZero() && now.Sub(sub.UpdatedAt) < time.Duration(sub.Interval)*time.Hour {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		_, err := e.RefreshSubscription(ctx, sub.ID)
+		cancel()
+		if err != nil {
+			failed++
+		} else {
+			updated++
+		}
+	}
+	return updated, failed
+}
+
 // RefreshSubscription downloads the subscription and stores its nodes.
 func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, error) {
 	state := e.store.Snapshot()

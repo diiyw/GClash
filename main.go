@@ -1,9 +1,10 @@
 package main
 
 import (
-	"github.com/diiyw/onix"
-	"github.com/diiyw/onix/module"
-	"github.com/diiyw/onix/project"
+	"github.com/onix-engine/onix"
+	"github.com/onix-engine/onix/module"
+	"github.com/onix-engine/onix/project"
+	windowsvg "github.com/onix-engine/onix/window/codec/svg"
 )
 
 // Main forwards generated HTML input to the single app module. Keyboard input
@@ -30,7 +31,7 @@ func main() {
 	if err := OnixInstallSystems(app); err != nil {
 		panic(err)
 	}
-	if err := OnixOpenWindow(app, plan.Spec, source); err != nil {
+	if err := app.OpenModuleWindow(plan.Spec, source, windowsvg.Decoder[windowsvg.Size128]{}); err != nil {
 		panic(err)
 	}
 	if _, err := app.LoadModules[OnixContentProfile](plan, registry, OnixModuleOptions(source)); err != nil {

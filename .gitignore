@@ -5,3 +5,6 @@
 config.yaml
 mihomo.log
 mihomo.pid
+# Onix release builder output
+/dist/
+/release/

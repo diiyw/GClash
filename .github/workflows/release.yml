@@ -1,0 +1,253 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build (for example v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: '1.27.3'
+  ONIX_VERSION: 'v0.0.0-20261107113518-22949f16c4b8'
+  NFPM_VERSION: 'v2.43.0'
+
+jobs:
+  prepare:
+    name: Validate tag
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Resolve tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Unsupported release tag: $tag" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+          } >>"$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux DEB
+            runner: ubuntu-24.04
+            platform: linux
+            format: portable
+            arch: ''
+          - name: Windows MSI
+            runner: windows-2025
+            platform: windows
+            format: msi
+            arch: ''
+          - name: macOS Intel DMG
+            runner: macos-15-intel
+            platform: macos
+            format: dmg
+            arch: amd64
+          - name: macOS Apple Silicon DMG
+            runner: macos-15
+            platform: macos
+            format: dmg
+            arch: arm64
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Verify Onix dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -F "github.com/onix-engine/onix ${ONIX_VERSION}" go.mod
+          go mod verify
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxext-dev libxrender-dev libxi-dev \
+            libwayland-dev libwayland-cursor0 libxkbcommon-dev \
+            libgl1-mesa-dev pkg-config xvfb
+
+      - name: Install Windows build dependencies
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          # The Windows runner already has WiX 3 (candle/light) on PATH; Onix
+          # uses it to produce the MSI. MinGW supplies the CGO toolchain.
+          choco install mingw --version=13.2.0 -y --no-progress
+
+      - name: Install Linux packaging tool
+        if: matrix.platform == 'linux'
+        env:
+          GOBIN: ${{ runner.temp }}/bin
+        run: |
+          mkdir -p "$GOBIN"
+          go install "github.com/goreleaser/nfpm/v2/cmd/nfpm@${NFPM_VERSION}"
+          echo "$GOBIN" >> "$GITHUB_PATH"
+
+      - name: Run tests
+        if: matrix.platform == 'linux'
+        env:
+          GCLASH_NO_CORE: '1'
+        run: go test ./... -count=1
+
+      - name: Build release package
+        shell: bash
+        run: |
+          set -euo pipefail
+          go build -o "${{ runner.temp }}/gclash-build" ./tools/ci
+          args=(-platform "${{ matrix.platform }}" -package "${{ matrix.format }}")
+          if [ -n "${{ matrix.arch }}" ]; then
+            args+=(-arch "${{ matrix.arch }}")
+          fi
+          "${{ runner.temp }}/gclash-build" "${args[@]}"
+
+      - name: Smoke test Linux portable release
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          archive="dist/linux/GClash-linux-amd64.tar.gz"
+          test -f "$archive"
+          rm -rf "${{ runner.temp }}/smoke"
+          mkdir -p "${{ runner.temp }}/smoke"
+          tar -xzf "$archive" -C "${{ runner.temp }}/smoke"
+          cd "${{ runner.temp }}/smoke/GClash"
+          GCLASH_HOME="${{ runner.temp }}/smoke/home" \
+          GCLASH_NO_CORE=1 GCLASH_NO_AUTO_INSTALL=0 \
+            timeout --preserve-status 15s xvfb-run -a ./GClash &
+          pid=$!
+          for _ in $(seq 1 30); do
+            if test -f "${{ runner.temp }}/smoke/home/config.yaml" \
+               && test -f "${{ runner.temp }}/smoke/home/gclash.json"; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              exit 0
+            fi
+            sleep 0.5
+          done
+          kill "$pid" 2>/dev/null || true
+          echo "GClash did not initialize its settings directory" >&2
+          exit 1
+
+      - name: Build Linux DEB installer
+        if: matrix.platform == 'linux'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          scripts/package-linux.sh "$VERSION" \
+            dist/linux/GClash-linux-amd64.tar.gz \
+            "dist/linux/GClash_${VERSION}_amd64.deb"
+          dpkg-deb -c "dist/linux/GClash_${VERSION}_amd64.deb" >/dev/null
+
+      - name: Rename Windows installer
+        if: matrix.platform == 'windows'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv dist/windows/GClash.msi "dist/windows/GClash_${VERSION}_x64.msi"
+
+      - name: Rename macOS installer
+        if: matrix.platform == 'macos'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv dist/macos/GClash.dmg \
+            "dist/macos/GClash_${VERSION}_${{ matrix.arch }}.dmg"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.platform }}-${{ matrix.arch || 'default' }}
+          path: |
+            dist/linux/*.deb
+            dist/windows/*.msi
+            dist/macos/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: release
+          merge-multiple: true
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum GClash_*.deb GClash_*.msi GClash_*.dmg >SHA256SUMS
+          test -s SHA256SUMS
+
+      - name: Publish ${{ needs.prepare.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          title="GClash v${VERSION}"
+          notes=$(mktemp)
+          {
+            echo "## 安装包"
+            echo
+            echo "- Linux (amd64): \`GClash_${VERSION}_amd64.deb\` (\`sudo apt install ./...\`)"
+            echo "- Windows (x64): \`GClash_${VERSION}_x64.msi\`"
+            echo "- macOS (Intel): \`GClash_${VERSION}_amd64.dmg\`"
+            echo "- macOS (Apple Silicon): \`GClash_${VERSION}_arm64.dmg\`"
+            echo
+            echo "校验文件：\`SHA256SUMS\`。首次启动时 GClash 会自动下载对应平台的 mihomo 内核。"
+          } >"$notes"
+          if gh release view "${{ needs.prepare.outputs.tag }}" >/dev/null 2>&1; then
+            gh release upload "${{ needs.prepare.outputs.tag }}" release/* --clobber
+          else
+            gh release create "${{ needs.prepare.outputs.tag }}" release/* \
+              --target "${{ github.sha }}" \
+              --title "$title" --notes-file "$notes"
+          fi

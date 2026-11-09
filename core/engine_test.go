@@ -1,12 +1,429 @@
 package core
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/net/websocket"
 )
+
+// TestStreamFailureKeepsRESTFallback pins the compatibility rule: a failed
+// /traffic subscription must not suppress the legacy /connections poller.
+func TestStreamFailureKeepsRESTFallback(t *testing.T) {
+	engine := &Engine{Enabled: true}
+	engine.mu.Lock()
+	engine.trafficStream = true
+	engine.connectionStream = true
+	engine.memoryStream = true
+	engine.mu.Unlock()
+	if !engine.streamsActive() {
+		t.Fatal("streams should start active")
+	}
+	engine.mu.Lock()
+	engine.trafficStream = false
+	engine.mu.Unlock()
+	if engine.streamsActive() {
+		t.Fatal("a failed traffic stream must re-enable the REST fallback")
+	}
+}
+
+// streamTestServer upgrades one WebSocket request, sends the given JSON frames
+// and keeps the request open until the client cancels it.
+func streamTestServer(t *testing.T, frames []string, check func(*http.Request)) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		check(r)
+		websocket.Server{
+			Handshake: func(_ *websocket.Config, _ *http.Request) error { return nil },
+			Handler: func(conn *websocket.Conn) {
+				for _, frame := range frames {
+					if err := websocket.Message.Send(conn, frame); err != nil {
+						return
+					}
+				}
+				var ignored string
+				_ = websocket.Message.Receive(conn, &ignored)
+			},
+		}.ServeHTTP(w, r)
+	}))
+}
+
+// TestClientCoreWebSockets pins the wire paths, auth query and JSON frames
+// zashboard subscribes to. The stream shapes come from mihomo v1.19.33.
+func TestClientCoreWebSockets(t *testing.T) {
+	t.Run("traffic", func(t *testing.T) {
+		var path, token, auth string
+		server := streamTestServer(t, []string{`{"up":100,"down":200,"upTotal":1000,"downTotal":2000}`}, func(r *http.Request) {
+			path, token, auth = r.URL.Path, r.URL.Query().Get("token"), r.Header.Get("Authorization")
+		})
+		defer server.CloseClientConnections()
+		client, err := NewClient(server.URL, "s3cret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var got TrafficValue
+		done := make(chan error, 1)
+		go func() {
+			done <- client.Traffic(ctx, func(value TrafficValue) {
+				got = value
+				cancel()
+			})
+		}()
+		var streamErr error
+		select {
+		case streamErr = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("traffic frame never arrived")
+		}
+		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
+			t.Fatalf("traffic stream: %v", streamErr)
+		}
+		if path != "/traffic" || token != "s3cret" || auth != "Bearer s3cret" {
+			t.Fatalf("handshake path=%q token=%q auth=%q", path, token, auth)
+		}
+		if got.Up != 100 || got.Down != 200 || got.UpTotal != 1000 || got.DownTotal != 2000 {
+			t.Fatalf("traffic = %+v", got)
+		}
+	})
+
+	t.Run("memory", func(t *testing.T) {
+		server := streamTestServer(t, []string{
+			`{"inuse":0,"oslimit":0}`,
+			`{"inuse":41320448,"oslimit":0}`,
+		}, func(*http.Request) {})
+		defer server.CloseClientConnections()
+		client, err := NewClient(server.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var seen []uint64
+		done := make(chan error, 1)
+		go func() {
+			done <- client.MemoryStream(ctx, func(value MemoryValue) {
+				seen = append(seen, value.Inuse)
+				cancel()
+			})
+		}()
+		var streamErr error
+		select {
+		case streamErr = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("memory frame never arrived")
+		}
+		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
+			t.Fatalf("memory stream: %v", streamErr)
+		}
+		if len(seen) != 1 || seen[0] != 41320448 {
+			t.Fatalf("memory values = %v", seen)
+		}
+	})
+
+	t.Run("logs", func(t *testing.T) {
+		var level string
+		server := streamTestServer(t, []string{`{"type":"warning","payload":"dial failed"}`}, func(r *http.Request) {
+			level = r.URL.Query().Get("level")
+		})
+		defer server.CloseClientConnections()
+		client, err := NewClient(server.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var got string
+		done := make(chan error, 1)
+		go func() {
+			done <- client.LogStream(ctx, "WARN", func(_, message string) {
+				got = message
+				cancel()
+			})
+		}()
+		var streamErr error
+		select {
+		case streamErr = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("log frame never arrived")
+		}
+		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
+			t.Fatalf("log stream: %v", streamErr)
+		}
+		if level != "warning" || got != "dial failed" {
+			t.Fatalf("log level=%q message=%q", level, got)
+		}
+	})
+
+	t.Run("connections", func(t *testing.T) {
+		var path string
+		server := streamTestServer(t, []string{`{"uploadTotal":10,"downloadTotal":20,"connections":[]}`}, func(r *http.Request) {
+			path = r.URL.Path
+		})
+		defer server.CloseClientConnections()
+		client, err := NewClient(server.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var got CoreStats
+		done := make(chan error, 1)
+		go func() {
+			done <- client.ConnectionStream(ctx, func(value CoreStats) {
+				got = value
+				cancel()
+			})
+		}()
+		var streamErr error
+		select {
+		case streamErr = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("connections frame never arrived")
+		}
+		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
+			t.Fatalf("connections stream: %v", streamErr)
+		}
+		if path != "/connections" || got.UploadTotal != 10 || got.DownloadTotal != 20 {
+			t.Fatalf("connections path=%q stats=%+v", path, got)
+		}
+	})
+}
+
+func TestRateHistoryMatchesZashboardWindow(t *testing.T) {
+	engine := &Engine{}
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for second := -5; second <= 125; second++ {
+		stamp := at.Add(time.Duration(second) * time.Second)
+		engine.appendRateSample(HistorySample{At: stamp, Up: int64(second * 100), Down: int64(second * 200)})
+	}
+	engine.mu.RLock()
+	history := append([]HistorySample(nil), engine.history...)
+	engine.mu.RUnlock()
+	if len(history) == 0 {
+		t.Fatal("history is empty")
+	}
+	for _, sample := range history {
+		if sample.At.Before(at.Add(63 * time.Second)) {
+			t.Fatalf("sample outside the rolling window: %+v", sample)
+		}
+	}
+	if first, last := history[0].At, history[len(history)-1].At; last.Sub(first) > HistorySpan+historyBufferSpan {
+		t.Fatalf("history spans %s, want at most %s", last.Sub(first), HistorySpan+historyBufferSpan)
+	}
+	// The points carry their real timestamps, like zashboard's HistoryPoint.
+	points := rateHistory(history, at.Add(125*time.Second))
+	if len(points) == 0 || !points[0].At.Equal(history[0].At) {
+		t.Fatalf("chart points lost their timestamps: %+v", points)
+	}
+}
+
+// TestClientDecodesCoreProtocols pins the wire shapes mihomo actually emits.
+// DNS answers use lower-case name/type/data, and rule providers carry their
+// format and type alongside the rule count.
+func TestClientDecodesCoreProtocols(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/dns/query":
+			if got := r.URL.Query().Get("name"); got != "example.com" {
+				t.Errorf("DNS name = %q", got)
+			}
+			_, _ = w.Write([]byte(`{"Answer":[{"name":"example.com.","type":1,"TTL":60,"data":"1.2.3.4"}]}`))
+		case "/providers/rules":
+			_, _ = w.Write([]byte(`{"providers":{"geo":{"name":"geo","type":"Rule","behavior":"domain","format":"mrs","vehicleType":"HTTP","ruleCount":42,"updatedAt":"now"}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := client.QueryDNS(context.Background(), "example.com", "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answers) != 1 {
+		t.Fatalf("DNS answers = %#v", answers)
+	}
+	if got := answers[0]; got.Name != "example.com." || got.Type != 1 || got.TTL != 60 || got.Data != "1.2.3.4" {
+		t.Fatalf("DNS answer was not decoded: %#v", got)
+	}
+	providers, err := client.RuleProviders(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := providers["geo"]; got.Format != "mrs" || got.Type != "Rule" || got.RuleCount != 42 {
+		t.Fatalf("rule provider was not decoded: %#v", got)
+	}
+}
+
+// TestSetModeSendsOnePatch checks a mode switch is exactly the PATCH zashboard
+// sends, with the GLOBAL selector restored first and no extra /configs calls.
+func TestSetModeSendsOnePatch(t *testing.T) {
+	var patches, selections atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPatch && r.URL.Path == "/configs":
+			patches.Add(1)
+			var patch map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+				t.Errorf("patch decode: %v", err)
+			}
+			if len(patch) != 1 || patch["mode"] != string(ModeGlobal) {
+				t.Errorf("unexpected patch %#v", patch)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/proxies/"):
+			selections.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/proxies":
+			_, _ = w.Write([]byte(`{"proxies":{"GLOBAL":{"name":"GLOBAL","type":"Selector","now":"香港","all":["香港","美国","DIRECT"]}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := DefaultSettings()
+	settings.Mode = ModeRule
+	settings.GroupSelections = map[string]string{GlobalModeGroup: "美国"}
+	if err := store.SetSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewClient(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store)
+	engine.mu.Lock()
+	engine.client = client
+	// patch/selectGroups guard on ProcessAlive; an unclosed exited channel
+	// emulates a live child without spawning a process.
+	engine.proc = &process{exited: make(chan struct{})}
+	engine.mu.Unlock()
+	t.Cleanup(func() {
+		engine.mu.Lock()
+		engine.proc = nil
+		engine.mu.Unlock()
+	})
+	if err := engine.SetMode(ModeGlobal); err != nil {
+		t.Fatal(err)
+	}
+	if got := patches.Load(); got != 1 {
+		t.Fatalf("sent %d patches, want 1", got)
+	}
+	if got := selections.Load(); got != 1 {
+		t.Fatalf("restored %d selectors, want GLOBAL only", got)
+	}
+	if got := store.Snapshot().Settings.Mode; got != ModeGlobal {
+		t.Fatalf("persisted mode = %q", got)
+	}
+}
+
+// TestReplaceConfigsForcesListenerRecreate pins the zashboard/mihomo protocol:
+// a normal reload is a path-only PUT, while a port change needs force=true.
+func TestReplaceConfigsForcesListenerRecreate(t *testing.T) {
+	var paths []string
+	var forces []bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/configs" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		paths = append(paths, body["path"])
+		forces = append(forces, r.URL.Query().Get("force") == "true")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.ReplaceConfigs(context.Background(), "/home/gclash/config.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.ReplaceConfigs(context.Background(), "/home/gclash/config.yaml", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || paths[0] != "/home/gclash/config.yaml" || paths[1] != paths[0] {
+		t.Fatalf("unexpected reload paths %#v", paths)
+	}
+	if forces[0] || !forces[1] {
+		t.Fatalf("unexpected force flags %#v", forces)
+	}
+}
+
+func TestTunStackSettings(t *testing.T) {
+	state := State{Settings: DefaultSettings()}
+	if got := state.Settings.TunStackOrDefault(); got != "mixed" {
+		t.Fatalf("default stack = %q", got)
+	}
+	state.Settings.TunStack = "gvisor"
+	config, err := BuildConfig(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(config, "stack: gvisor") {
+		t.Fatalf("config does not use the chosen stack:\n%s", config)
+	}
+	// An unknown value falls back to mixed instead of reaching the core.
+	state.Settings.TunStack = "bogus"
+	if got := state.Settings.TunStackOrDefault(); got != "mixed" {
+		t.Fatalf("bogus stack = %q", got)
+	}
+}
+
+func TestBuildConfigPreservesGroupsAndDisabledSubscriptions(t *testing.T) {
+	state := State{Settings: DefaultSettings(), Nodes: []Node{
+		{ID: "hk", Name: "香港 01", Type: "ss", Server: "1.2.3.4", Port: 443, SubID: "s1"},
+		{ID: "jp", Name: "日本 01", Type: "ss", Server: "5.6.7.8", Port: 443, SubID: "s2"},
+	}, Subscriptions: []Subscription{
+		{ID: "s1", Enabled: true, Groups: []Group{{Name: "香港", Type: "select", Proxies: []string{"香港 01"}}}},
+		{ID: "s2", Enabled: false, Groups: []Group{{Name: "日本", Type: "select", Proxies: []string{"日本 01"}}}},
+	}}
+	config, err := BuildConfig(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Proxies []map[string]any `yaml:"proxies"`
+		Groups  []struct {
+			Name    string   `yaml:"name"`
+			Proxies []string `yaml:"proxies"`
+		} `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal([]byte(config), &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Proxies) != 1 || document.Proxies[0]["name"] != "香港 01" {
+		t.Fatalf("disabled subscription leaked into config: %#v", document.Proxies)
+	}
+	if len(document.Groups) != 2 || document.Groups[0].Name != "香港" || len(document.Groups[0].Proxies) != 1 || document.Groups[0].Proxies[0] != "香港 01" {
+		t.Fatalf("provider group was changed: %#v", document.Groups)
+	}
+}
 
 func TestBuildConfigIncludesModesAndNodes(t *testing.T) {
 	state := State{
@@ -323,6 +740,9 @@ func TestRealProviderSubscription(t *testing.T) {
 			if !known[member] {
 				t.Fatalf("group %s references unknown %q", group.Name, member)
 			}
+		}
+		if group.Name == "香港" && len(group.Proxies) != 1 {
+			t.Fatalf("provider group members were rewritten: %v", group.Proxies)
 		}
 	}
 	for _, proxy := range document.Proxies {

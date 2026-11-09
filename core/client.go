@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/websocket"
 )
 
 // Client talks to the RESTful API of the mihomo process. GClash never links
@@ -56,6 +58,159 @@ func (c *Client) Address() string { return c.base }
 
 // Secret reports the bearer token sent with every request.
 func (c *Client) Secret() string { return c.secret }
+
+// openStream opens one of mihomo's WebSocket endpoints the way zashboard's
+// createClashWebSocket does: an authenticated ws:// URL and a token query.
+// Cancelling the context closes the socket and unblocks the JSON reader.
+func (c *Client) openStream(ctx context.Context, path string, query url.Values) (*websocket.Conn, func(), error) {
+	parsed, err := url.Parse(c.base)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch parsed.Scheme {
+	case "http":
+		parsed.Scheme = "ws"
+	case "https":
+		parsed.Scheme = "wss"
+	default:
+		return nil, nil, fmt.Errorf("外部控制器协议不支持 WebSocket：%q", parsed.Scheme)
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/") + path
+	if c.secret != "" {
+		if query == nil {
+			query = url.Values{}
+		}
+		query.Set("token", c.secret)
+	}
+	parsed.RawQuery = query.Encode()
+	config, err := websocket.NewConfig(parsed.String(), c.base)
+	if err != nil {
+		return nil, nil, err
+	}
+	if c.secret != "" {
+		config.Header.Set("Authorization", "Bearer "+c.secret)
+	}
+	config.Dialer = &net.Dialer{Timeout: 3 * time.Second}
+	conn, err := config.DialContext(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	// DialContext only bounds the handshake; closing the socket is what
+	// unblocks an in-flight JSON.Receive when the engine cancels the stream.
+	closed := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-closed:
+		}
+	}()
+	stop := func() {
+		close(closed)
+		_ = conn.Close()
+	}
+	return conn, stop, nil
+}
+
+// TrafficValue is one /traffic frame. mihomo publishes the exact per-second
+// blip that zashboard charts, along with the running byte totals.
+type TrafficValue struct {
+	Up        int64 `json:"up"`
+	Down      int64 `json:"down"`
+	UpTotal   int64 `json:"upTotal"`
+	DownTotal int64 `json:"downTotal"`
+}
+
+// Traffic subscribes to the one-second traffic stream. The callback runs in
+// the reader goroutine; callers cancel the context and wait for it to return.
+func (c *Client) Traffic(ctx context.Context, report func(TrafficValue)) error {
+	conn, stop, err := c.openStream(ctx, "/traffic", nil)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	for {
+		var value TrafficValue
+		if err := websocket.JSON.Receive(conn, &value); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		report(value)
+	}
+}
+
+// MemoryStream subscribes to mihomo's WebSocket memory stream. The first frame
+// is the synthetic zero used to start charts at the baseline.
+func (c *Client) MemoryStream(ctx context.Context, report func(MemoryValue)) error {
+	conn, stop, err := c.openStream(ctx, "/memory", nil)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	first := true
+	for {
+		var value MemoryValue
+		if err := websocket.JSON.Receive(conn, &value); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		if first && value.Inuse == 0 {
+			first = false
+			continue
+		}
+		first = false
+		report(value)
+	}
+}
+
+// LogStream subscribes to the structured core log stream.
+func (c *Client) LogStream(ctx context.Context, level string, report func(level, message string)) error {
+	query := url.Values{"level": []string{LogLevelFor(level)}}
+	conn, stop, err := c.openStream(ctx, "/logs", query)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	for {
+		var entry struct {
+			Type    string `json:"type"`
+			Payload string `json:"payload"`
+		}
+		if err := websocket.JSON.Receive(conn, &entry); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		if strings.TrimSpace(entry.Payload) == "" {
+			continue
+		}
+		report(strings.ToLower(entry.Type), entry.Payload)
+	}
+}
+
+// ConnectionStream subscribes to one-second /connections snapshots.
+func (c *Client) ConnectionStream(ctx context.Context, report func(CoreStats)) error {
+	conn, stop, err := c.openStream(ctx, "/connections", nil)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	for {
+		var value CoreStats
+		if err := websocket.JSON.Receive(conn, &value); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		report(value)
+	}
+}
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) (int, error) {
 	var reader io.Reader
@@ -151,9 +306,15 @@ func (c *Client) PatchConfigs(ctx context.Context, patch any) error {
 }
 
 // ReplaceConfigs makes the core reload a generated configuration file. The
-// path has to sit inside the core home directory handed to the process.
-func (c *Client) ReplaceConfigs(ctx context.Context, path string) error {
-	_, err := c.do(ctx, http.MethodPut, "/configs", map[string]string{"path": path}, nil)
+// path has to sit inside the core home directory handed to the process. Force
+// recreates the inbound listeners, which is required for a changed mixed-port
+// to take effect during a hot reload (mihomo's PUT /configs?force=true).
+func (c *Client) ReplaceConfigs(ctx context.Context, path string, force bool) error {
+	endpoint := "/configs"
+	if force {
+		endpoint += "?force=true"
+	}
+	_, err := c.do(ctx, http.MethodPut, endpoint, map[string]string{"path": path}, nil)
 	return err
 }
 
@@ -323,6 +484,77 @@ func (c *Client) Stats(ctx context.Context) (CoreStats, error) {
 	var answer CoreStats
 	_, err := c.do(ctx, http.MethodGet, "/connections", nil, &answer)
 	return answer, err
+}
+
+// RuleProvider is one entry of the core's /providers/rules table.
+type RuleProvider struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Behavior    string `json:"behavior"`
+	Format      string `json:"format"`
+	VehicleType string `json:"vehicleType"`
+	RuleCount   int    `json:"ruleCount"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+// RuleProviders lists the rule providers the running core manages.
+func (c *Client) RuleProviders(ctx context.Context) (map[string]RuleProvider, error) {
+	var answer struct {
+		Providers map[string]RuleProvider `json:"providers"`
+	}
+	if _, err := c.do(ctx, http.MethodGet, "/providers/rules", nil, &answer); err != nil {
+		return nil, err
+	}
+	return answer.Providers, nil
+}
+
+// DNSAnswer is one answer returned by the core DNS resolver. mihomo builds the
+// record manually in hub/route/dns.go: only TTL keeps its capital letter.
+type DNSAnswer struct {
+	Name string `json:"name"`
+	Type uint16 `json:"type"`
+	TTL  uint32 `json:"TTL"`
+	Data string `json:"data"`
+}
+
+// QueryDNS resolves a hostname through the running core.
+func (c *Client) QueryDNS(ctx context.Context, name, kind string) ([]DNSAnswer, error) {
+	query := url.Values{"name": []string{name}, "type": []string{kind}}
+	var answer struct {
+		Answer []DNSAnswer `json:"Answer"`
+	}
+	_, err := c.do(ctx, http.MethodGet, "/dns/query?"+query.Encode(), nil, &answer)
+	return answer.Answer, err
+}
+
+// UpdateGeoData refreshes mihomo's geographic databases.
+func (c *Client) UpdateGeoData(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodPost, "/configs/geo", nil, nil)
+	return err
+}
+
+// CloseConnection terminates one live connection.
+func (c *Client) CloseConnection(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/connections/"+url.PathEscape(id), nil, nil)
+	return err
+}
+
+// CloseAllConnections terminates all live connections.
+func (c *Client) CloseAllConnections(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodDelete, "/connections", nil, nil)
+	return err
+}
+
+// FlushDNSCache clears cached DNS answers.
+func (c *Client) FlushDNSCache(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodPost, "/cache/dns/flush", nil, nil)
+	return err
+}
+
+// FlushFakeIP clears the fake-ip mapping cache.
+func (c *Client) FlushFakeIP(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodPost, "/cache/fakeip/flush", nil, nil)
+	return err
 }
 
 // Ping probes the API and reports whether the core answers.
