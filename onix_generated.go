@@ -8,6 +8,7 @@ import (
 	graphicssvg "github.com/onix-engine/onix/graphics/codec/svg"
 	module "github.com/onix-engine/onix/module"
 	project "github.com/onix-engine/onix/project"
+	windowsvg "github.com/onix-engine/onix/window/codec/svg"
 	iofs "io/fs"
 )
 
@@ -44,17 +45,15 @@ func OnixInstallSystems(app *onix.App) error {
 	return nil
 }
 
+type OnixContentProfile = module.WithContent[module.WithContent[module.Render2D, module.LayoutContent], module.HTMLContent]
+
 type OnixRasterImageDecoder = graphics.ImageDecoderSet[graphics.NoImageDecoder, graphics.NoImageDecoder, graphics.NoImageDecoder, graphics.NoImageDecoder, graphics.NoImageDecoder]
 type OnixImageDecoder = graphics.ImageDecoderWith[OnixRasterImageDecoder, graphicssvg.Decoder]
-
-// OnixContentProfile selects the full authored-content lifecycle: the window is
-// an HTML document, so HTML sync and layout are part of the profile.
-type OnixContentProfile = module.FullContent
 
 func OnixModuleOptions(source iofs.FS) module.Options {
 	return module.Options{Source: source, Resources: project.ImageFeature[OnixImageDecoder]{}}
 }
 
 func OnixOpenWindow(app *onix.App, spec project.ProjectSpec, source iofs.FS) error {
-	return app.OpenModuleWindow(spec, source, nil)
+	return app.OpenModuleWindow(spec, source, windowsvg.Decoder[windowsvg.Size128]{})
 }

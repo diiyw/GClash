@@ -28,6 +28,7 @@ func main() {
 		panic(err)
 	}
 	app := onix.NewApp()
+	app.SetRenderMode(onix.RenderOnDemand)
 	if err := OnixInstallSystems(app); err != nil {
 		panic(err)
 	}

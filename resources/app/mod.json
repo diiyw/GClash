@@ -7,6 +7,20 @@
     "html": { "resource": "page" }
   },
   "resources": {
-    "page": { "kind": "html", "path": "app.html" }
+    "page": { "kind": "html", "path": "app.html" },
+    "nav-overview": { "kind": "image", "path": "icons/nav-overview.svg" },
+    "nav-overview-active": { "kind": "image", "path": "icons/nav-overview-active.svg" },
+    "nav-subs": { "kind": "image", "path": "icons/nav-subs.svg" },
+    "nav-subs-active": { "kind": "image", "path": "icons/nav-subs-active.svg" },
+    "nav-nodes": { "kind": "image", "path": "icons/nav-nodes.svg" },
+    "nav-nodes-active": { "kind": "image", "path": "icons/nav-nodes-active.svg" },
+    "nav-rules": { "kind": "image", "path": "icons/nav-rules.svg" },
+    "nav-rules-active": { "kind": "image", "path": "icons/nav-rules-active.svg" },
+    "nav-traffic": { "kind": "image", "path": "icons/nav-traffic.svg" },
+    "nav-traffic-active": { "kind": "image", "path": "icons/nav-traffic-active.svg" },
+    "nav-logs": { "kind": "image", "path": "icons/nav-logs.svg" },
+    "nav-logs-active": { "kind": "image", "path": "icons/nav-logs-active.svg" },
+    "nav-settings": { "kind": "image", "path": "icons/nav-settings.svg" },
+    "nav-settings-active": { "kind": "image", "path": "icons/nav-settings-active.svg" }
   }
 }

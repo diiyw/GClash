@@ -4,9 +4,35 @@ import (
 	"os"
 	"testing"
 
+	"github.com/onix-engine/onix/project"
 	htmlui "github.com/onix-engine/onix/ui/html"
 	windowsvg "github.com/onix-engine/onix/window/codec/svg"
 )
+
+// Runtime src changes are invisible to the release asset collector. Declare
+// both states so navigation works with packaged resources as well as os.DirFS.
+func TestNavigationIconsDeclaredForPackaging(t *testing.T) {
+	plan, err := project.CompileProject(os.DirFS("."), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := make(map[string]bool)
+	for _, mod := range plan.Mods {
+		for _, resource := range mod.Resources {
+			if resource.Kind == "image" {
+				declared[resource.Path] = true
+			}
+		}
+	}
+	for _, name := range []string{"overview", "subs", "nodes", "rules", "traffic", "logs", "settings"} {
+		for _, suffix := range []string{"", "-active"} {
+			path := "resources/app/icons/nav-" + name + suffix + ".svg"
+			if !declared[path] {
+				t.Errorf("%s is not declared for packaging", path)
+			}
+		}
+	}
+}
 
 // Nested grids must reserve their full height in the native renderer; a
 // browser-only preview can miss a card collapsing around its controls.
