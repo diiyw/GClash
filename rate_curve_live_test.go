@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +17,8 @@ import (
 // fakeRateCore serves the subset of mihomo's REST API that Apply and
 // RefreshStats use. Each /connections answer advances the byte counters, so
 // a real engine emits timestamped upload/download samples.
-func fakeRateCore(t *testing.T, requests *int) *httptest.Server {
+func fakeRateCore(t *testing.T) *httptest.Server {
+	var requests atomic.Int64
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -27,8 +30,8 @@ func fakeRateCore(t *testing.T, requests *int) *httptest.Server {
 		case "/proxies":
 			_, _ = w.Write([]byte(`{"proxies":{}}`))
 		case "/connections":
-			*requests++
-			_, _ = w.Write([]byte(`{"uploadTotal":1024,"downloadTotal":2048,"connections":[]}`))
+			n := requests.Add(1)
+			_, _ = fmt.Fprintf(w, `{"uploadTotal":%d,"downloadTotal":%d,"connections":[]}`, n*23000, n*47000)
 		case "/memory":
 			_, _ = w.Write([]byte(`{"inuse":0,"oslimit":0}` + "\n"))
 			if flusher, ok := w.(http.Flusher); ok {
@@ -47,8 +50,8 @@ func fakeRateCore(t *testing.T, requests *int) *httptest.Server {
 }
 
 func TestSidebarRateCurvesUpdateLive(t *testing.T) {
-	requests := 0
-	server := fakeRateCore(t, &requests)
+	server := fakeRateCore(t)
+	defer server.Close()
 	defer server.CloseClientConnections()
 	home := t.TempDir()
 	t.Setenv("GCLASH_HOME", home)
@@ -78,8 +81,10 @@ func TestSidebarRateCurvesUpdateLive(t *testing.T) {
 	}
 	t.Setenv(core.CoreBinaryEnv, path)
 	world, page, rt := openUI(t)
-	var markup string
-	deadline := time.Now().Add(6 * time.Second)
+	surface, _ := world.Get[htmlui.Surface](page)
+	var firstRevision uint64
+	sawCurve, updated := false, false
+	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		time.Sleep(150 * time.Millisecond)
 		if err := rt.Update(1.0 / 60); err != nil {
@@ -88,14 +93,25 @@ func TestSidebarRateCurvesUpdateLive(t *testing.T) {
 		if err := htmlui.Sync(world); err != nil {
 			t.Fatal(err)
 		}
-		markup = serialize(t, world, page, "rate-lines")
-		if strings.Contains(markup, "rate-segment up") && strings.Contains(markup, "rate-segment down") {
+		curve := serialize(t, world, page, "rate-curve")
+		if !strings.Contains(curve, `src="gclash:sidebar-rates"`) || strings.Contains(curve, "hidden=") {
+			continue
+		}
+		texture, ok := surface.Images.Provider.ResolveHTMLImage("gclash:sidebar-rates", 160, 54)
+		if !ok || texture == nil || !texture.Valid() {
+			t.Fatal("visible sidebar curve has no valid texture")
+		}
+		revision := texture.ContentRevision()
+		if sawCurve && revision != firstRevision {
+			updated = true
 			break
 		}
+		sawCurve, firstRevision = true, revision
 	}
-	if !strings.Contains(markup, "rate-segment up") || !strings.Contains(markup, "rate-segment down") {
-		t.Fatalf("live curves never rendered: %s", markup)
+	if !updated {
+		t.Fatal("sidebar curve never received a second frame")
 	}
+	markup := serialize(t, world, page, "rate-lines")
 	if !strings.Contains(markup, `id="rate-empty" hidden=""`) && !strings.Contains(markup, `hidden="" id="rate-empty"`) {
 		t.Fatalf("waiting hint still covers the curves: %s", markup)
 	}

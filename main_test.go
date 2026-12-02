@@ -132,9 +132,9 @@ func TestProjectUI(t *testing.T) {
 		t.Fatal("unexpected overview content")
 	}
 
-	click("nav-nodes")
+	click("quick-import")
 	if hidden("view-nodes") || !hidden("view-overview") {
-		t.Fatal("nav click did not switch views")
+		t.Fatal("overview import action did not open the node page")
 	}
 	if got := text("node-list"); !strings.Contains(got, "还没有节点") {
 		t.Fatalf("empty node list placeholder missing: %q", got)
@@ -288,6 +288,10 @@ func TestRuleDialogUI(t *testing.T) {
 	if got := serialize(t, world, page, "rule-dialog"); strings.Contains(got, "hidden=\"true\"") {
 		t.Fatalf("rule dialog did not open: %q", got)
 	}
+	overlay, ok := boundsOf(world, page, "rule-dialog")
+	if !ok || overlay.X != 0 || overlay.Y != 0 || overlay.Width != 1100 || overlay.Height != 720 {
+		t.Fatalf("dialog overlay must cover the window, including the sidebar: %+v", overlay)
+	}
 	// The selectors default to DOMAIN-SUFFIX and DIRECT.
 	change("rule-content", "manual.example")
 	change("rule-policy", "0")
@@ -296,8 +300,8 @@ func TestRuleDialogUI(t *testing.T) {
 	if len(state.Settings.ExtraRules) != 1 || state.Settings.ExtraRules[0] != "DOMAIN-SUFFIX,manual.example,DIRECT" {
 		t.Fatalf("dialog rule was not saved: %#v", state.Settings.ExtraRules)
 	}
-	if got := serialize(t, world, page, "rule-list"); !strings.Contains(got, "manual.example") {
-		t.Fatalf("the new rule is missing from the merged list: %q", got)
+	if got := serialize(t, world, page, "rule-list"); !strings.Contains(got, ">manual.example,DIRECT</td>") {
+		t.Fatalf("expected the rule content and policy in one cell: %q", got)
 	}
 	// The search box filters the merged list, and clearing it brings every
 	// rule back.
@@ -319,7 +323,7 @@ func TestRuleDialogUI(t *testing.T) {
 		t.Fatalf("type filter hid the matching rule: %q", got)
 	}
 	change("rule-type-filter", "IP-CIDR")
-	if got := serialize(t, world, page, "rule-list"); !strings.Contains(got, "127.0.0.0/8") {
+	if got := serialize(t, world, page, "rule-list"); !strings.Contains(got, ">127.0.0.0/8,DIRECT,no-resolve</td>") {
 		t.Fatalf("switching kinds did not show the CIDR rules: %q", got)
 	}
 	// The clear button resets both filters at once.
@@ -2439,11 +2443,11 @@ func TestNodeListScrollbarMatchesTheme(t *testing.T) {
 	if !style.HasThumbColor {
 		t.Fatal("the thumb has no theme color, so it renders with the default tint")
 	}
-	if got := style.ThumbColor; got != themeColor("#262d3d") {
-		t.Fatalf("thumb color = %v, want the dark card tint #262d3d", got)
+	if got := style.ThumbColor; got != themeColor("#8191a5") {
+		t.Fatalf("thumb color = %v, want the workspace tint #8191a5", got)
 	}
-	if got := style.ThumbHoverColor; got != themeColor("#36415a") {
-		t.Fatalf("thumb hover color = %v, want #36415a", got)
+	if got := style.ThumbHoverColor; got != themeColor("#64778f") {
+		t.Fatalf("thumb hover color = %v, want #64778f", got)
 	}
 	// A transparent track keeps the bar sitting directly on the page.
 	if got := style.TrackColor; got != themeColor("transparent") {

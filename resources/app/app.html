@@ -2,46 +2,44 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <title>GClash</title>
 <style>
 * { box-sizing: border-box; }
-/* Dark desktop surfaces; the native Onix renderer also uses the scrollbar tokens below. */
 *::-webkit-scrollbar { width: 8px; height: 8px; }
 *::-webkit-scrollbar-track { background: transparent; }
-*::-webkit-scrollbar-thumb { background: #262d3d; border-radius: 4px; }
-*::-webkit-scrollbar-thumb:hover { background: #36415a; }
-* { scrollbar-width: thin; scrollbar-color: #262d3d transparent; }
-html, body { margin: 0; width: 1100px; height: 720px; background: #10141c; color: #e2e8f2; font-family: "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: 13px; }
-button, input, textarea { font-family: "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: 13px; color: #d8dee9; }
+*::-webkit-scrollbar-thumb { background: #8191a5; border-radius: 4px; }
+*::-webkit-scrollbar-thumb:hover { background: #64778f; }
+* { scrollbar-width: thin; scrollbar-color: #8191a5 transparent; }
+html, body { margin: 0; width: 1100px; height: 720px; background: #f2f5f9; color: #17273e; font-family: "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: 13px; }
+button, input, textarea, select { font-family: inherit; font-size: 13px; color: #17273e; }
 button { border: 0; background: transparent; cursor: pointer; padding: 0; color: inherit; }
 [hidden] { display: none; }
-
 .app { position: relative; display: flex; width: 1100px; height: 720px; }
 
-/* sidebar */
-.sidebar { width: 216px; height: 720px; padding: 26px 16px 20px; background: #131923; border-right: 1px solid #252e3e; display: flex; flex-direction: column; }
-.brand { display: flex; align-items: center; gap: 11px; padding: 0 6px 28px; }
-.mark { display: block; flex: 0 0 40px; width: 40px; height: 40px; object-fit: contain; }
-.brand b { display: block; font-size: 18px; font-weight: 700; letter-spacing: .1px; }
-.brand span { display: block; margin-top: 5px; font-size: 10px; color: #97a6bd; letter-spacing: 0; }
+/* Sidebar */
+.sidebar { width: 216px; height: 720px; padding: 28px 16px 16px; background: #19263c; color: #f2f6ff; display: flex; flex-direction: column; }
+.brand { display: flex; align-items: center; gap: 12px; padding: 0 6px 26px; }
+.mark { display: block; flex: 0 0 42px; width: 42px; height: 42px; object-fit: contain; }
+.brand b { display: block; font-size: 23px; line-height: 28px; font-weight: 700; }
+.brand span { display: block; font-size: 10px; color: #b3c3da; margin-top: 3px; }
 nav { display: flex; flex-direction: column; gap: 4px; }
-.nav { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border-radius: 8px; text-align: left; color: #97a0b3; font-size: 13px; }
-.nav:hover { background: #191d26; color: #d8dee9; }
-.nav.active { background: #22324c; color: #a9c6ff; font-weight: 600; }
-/* The SVG rasterizer bakes its paint in, so the accent variant ships as its own
-   file and an active row swaps src. */
-.nav-icon { display: block; flex: 0 0 17px; width: 17px; height: 17px; object-fit: contain; }
+.nav { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 14px; border-radius: 7px; text-align: left; color: #c4d0e1; font-size: 14px; }
+.nav:hover { background: #23354e; color: #ffffff; }
+.nav.active { background: #314e76; color: #ffffff; font-weight: 600; }
+.nav-divider { height: 1px; background: #324158; margin: 9px 12px; }
+.nav-icon { display: block; flex: 0 0 18px; width: 18px; height: 18px; object-fit: contain; }
 .nav-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.side-foot { margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 12px; border-radius: 10px; background: #161922; font-size: 12px; color: #8992a4; }
-.side-foot .side-mem { margin-left: auto; color: #95a5bf; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.dot { width: 8px; height: 8px; border-radius: 4px; background: #55607a; }
-.dot.on { background: #37d399; }
-.dot.warn { background: #f2b53c; }
+.side-foot { margin-top: 12px; display: flex; align-items: center; gap: 8px; padding: 14px 8px 2px; border-top: 1px solid #34435b; font-size: 12px; color: #cad5e6; }
+.side-mem { margin-left: auto; color: #b2c3da; white-space: nowrap; }
+.dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 4px; background: #8d9cb1; }
+.dot.on { background: #169775; }
+.dot.warn { background: #dfa038; }
+.side-foot .dot.on { background: #63e1c4; }
 
-/* content */
-.content { flex: 1; min-width: 0; height: 720px; padding: 26px 26px 22px; display: flex; flex-direction: column; }
+/* Content */
+.content { flex: 1; min-width: 0; height: 720px; padding: 24px 28px; display: flex; flex-direction: column; }
 .view { display: flex; flex-direction: column; gap: 16px; }
 .view > * { flex-shrink: 0; }
 /* the log page fills the content column so its pane can scroll on its own */
@@ -51,11 +49,10 @@ nav { display: flex; flex-direction: column; gap: 4px; }
    (same failure mode as the settings/rules pages). */
 #view-overview { flex: 1; min-height: 0; overflow: auto; align-content: start; gap: 14px; }
 .quick-card { display: flex; flex-direction: column; }
-.quick-card .node-grid { max-height: 320px; overflow: auto; }
 /* the node grid does the same, so it can scroll instead of pushing the cards */
 #view-nodes { flex: 1; min-height: 0; }
 /* subscription cards: two per row, since each carries a URL line */
-.sub-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; flex: 1; min-height: 0; overflow: auto; align-content: start; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+.sub-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; flex: 1; min-height: 0; overflow: auto; align-content: start; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 #view-subs { flex: 1; min-height: 0; }
 /* The rules page stacks four sections, so it scrolls as a whole instead of
    letting flex shrink the cards into each other. */
@@ -65,216 +62,204 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .rule-controls .switch { width: 34px; height: 20px; }
 .rule-controls .switch .knob { width: 14px; height: 14px; }
 .rule-controls .switch.on .knob { left: 17px; }
-.rule-interval { padding: 3px 5px; border-radius: 5px; font-size: 10px; color: #8fb6ff; white-space: nowrap; }
-.rule-interval:hover { background: #1e2737; }
+.rule-interval { padding: 3px 5px; border-radius: 5px; font-size: 10px; color: #2459b1; white-space: nowrap; }
+.rule-interval:hover { background: #e9f1ff; }
 /* The dialog covers the whole window (.app is the positioning root), so the
    card lands on the true window centre, not the centre of the content pane. */
 .dialog-wrap { position: absolute; left: 0; top: 0; width: 1100px; height: 720px; background: rgba(8,10,14,.55); display: flex; align-items: center; justify-content: center; z-index: 50; }
-.dialog { width: 420px; background: #171b24; border: 1px solid #2c3550; border-radius: 12px; padding: 18px 20px; box-shadow: 0 18px 48px rgba(0,0,0,.5); }
-.rules-text { max-height: 220px; overflow: auto; font-family: monospace; font-size: 11px; line-height: 17px; color: #b7c0d2; background: #10131a; border: 1px solid #1e222c; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+.dialog { width: 420px; background: #ffffff; border: 1px solid #b7c7db; border-radius: 12px; padding: 18px 20px; box-shadow: 0 18px 48px rgba(20,38,60,.18); }
+.rules-text { max-height: 220px; overflow: auto; font-family: monospace; font-size: 11px; line-height: 17px; color: #394b62; background: #f6f8fb; border: 1px solid #e4eaf1; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 /* One merged rule table: the card owns the remaining height and the body
    scrolls, so a long rule set never pushes the page header away. */
 .rules-card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .rules-card > .row { flex-shrink: 0; }
 .rule-search { width: 100%; flex: 1; max-width: 380px; height: 32px; padding: 0 11px; }
 .rule-type-filter { height: 32px; max-width: 190px; }
-.rule-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid #1e222c; border-radius: 8px; background: #10131a; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+.rule-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid #e4eaf1; border-radius: 8px; background: #f6f8fb; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 .rule-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 /* The header is a plain block row outside the scrolling pane: onix may not
    honour position:sticky, so the scroll container holds only the tbody. */
-.rule-head th { background: #141821; font-size: 10px; font-weight: 600; letter-spacing: 1px; color: #95a5bf; text-align: left; padding: 7px 10px; border-bottom: 1px solid #1e222c; }
-.rule-table tbody td { padding: 6px 10px; font-size: 11.5px; color: #b7c0d2; border-bottom: 1px solid #171b24; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.rule-table tbody tr:hover td { background: #161b26; }
-.rule-table .rule-order { width: 42px; font-family: monospace; color: #5b6479; text-align: right; }
+.rule-head th { background: #eef3f8; font-size: 10px; font-weight: 600; letter-spacing: 1px; color: #53657d; text-align: left; padding: 7px 10px; border-bottom: 1px solid #e4eaf1; }
+.rule-table tbody td { padding: 9px 10px; font-size: 12px; color: #394b62; border-bottom: 1px solid #e4eaf1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rule-table tbody tr:hover td { background: #f4f7fc; }
+.rule-table .rule-order { width: 42px; font-family: monospace; color: #64758b; text-align: right; }
 .rule-table .rule-kind { width: 122px; }
-.rule-table .rule-policy { width: 138px; }
-.rule-table .rule-origin { width: 132px; color: #a1b0c8; }
+.rule-table .rule-origin { width: 132px; color: #53657d; }
 .rule-table .rule-actions { width: 46px; text-align: right; }
-.rule-table .rule-rule { font-family: monospace; color: #dfe5f2; }
-.rule-table .rule-member { color: #43cf9a; }
-.rule-table .rule-match { color: #f2b53c; }
-.rule-table .rule-del { color: #8b93a7; font-size: 13px; line-height: 1; padding: 2px 6px; border-radius: 5px; }
-.rule-table .rule-del:hover { background: #2a1d1e; color: #ff9c9c; }
+.rule-table td.rule-rule { font-family: monospace; color: #17273e; white-space: normal; overflow-wrap: anywhere; }
+.rule-table .rule-member { color: #08765b; }
+.rule-table td.rule-match { color: #986015; }
+.rule-table .rule-del { color: #5a6e87; font-size: 13px; line-height: 1; padding: 2px 6px; border-radius: 5px; }
+.rule-table .rule-del:hover { background: #fff0ed; color: #ac382e; }
 /* Clicking a rule row highlights it; the selected line keeps its background
    over the plain hover tint. */
-.rule-table tbody tr.rule-selected td { background: #1d2839 !important; color: #dfe5f2; }
-.rule-table tbody tr.rule-selected td.rule-order { color: #8fb6ff; }
-.context-menu { position: absolute; width: 150px; padding: 5px; background: #171b24; border: 1px solid #2c3550; border-radius: 9px; box-shadow: 0 12px 32px rgba(0,0,0,.55); z-index: 60; }
-.context-menu button { display: block; width: 100%; height: 30px; padding: 0 9px; border-radius: 6px; text-align: left; font-size: 12px; color: #d8dee9; }
-.context-menu button:hover { background: #212839; color: #ff9c9c; }
-.context-menu .context-menu-hint { display: block; padding: 7px 9px; font-size: 11px; color: #95a5bf; }
-.sub-card { display: flex; flex-direction: column; gap: 6px; height: 136px; padding: 14px 16px; border-radius: 10px; background: #1b2331; border: 1px solid #2a3548; }
+.rule-table tbody tr.rule-selected td { background: #e9f1ff !important; color: #17273e; }
+.rule-table tbody tr.rule-selected td.rule-order { color: #2459b1; }
+.context-menu { position: absolute; width: 150px; padding: 5px; background: #ffffff; border: 1px solid #b7c7db; border-radius: 9px; box-shadow: 0 12px 32px rgba(20,38,60,.16); z-index: 60; }
+.context-menu button { display: block; width: 100%; height: 30px; padding: 0 9px; border-radius: 6px; text-align: left; font-size: 12px; color: #17273e; }
+.context-menu button:hover { background: #fff2ed; color: #ac382e; }
+.context-menu .context-menu-hint { display: block; padding: 7px 9px; font-size: 11px; color: #53657d; }
+.sub-card { display: flex; flex-direction: column; gap: 6px; height: 136px; padding: 14px 16px; border-radius: 10px; background: #ffffff; border: 1px solid #d8e0ea; }
 .sub-card.disabled { opacity: .62; }
 .sub-card .switch { width: 34px; height: 20px; flex: 0 0 auto; }
 .sub-card .switch .knob { width: 14px; height: 14px; }
 .sub-card .switch.on .knob { left: 17px; }
-.sub-card.failed { border-color: #54313a; }
-.sub-card.active { border-color: #3d6fd4; background: #182238; }
-.sub-card.active .sub-name { color: #9fc4ff; }
-.sub-card-plan { font-size: 10px; color: #8b93a7; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.sub-progress { height: 4px; border-radius: 2px; background: #232936; overflow: hidden; }
-.sub-progress i { display: block; height: 4px; border-radius: 2px; background: #4f8cff; width: 0; }
-.sub-progress i.warn { background: #f2b53c; }
-.sub-progress i.dead { background: #e5675f; }
-.sub-card-plan .sub-card-plan-value { color: #a9c6ff; }
+.sub-card.failed { border-color: #d8a49c; }
+.sub-card.active { border-color: #7ca5df; background: #e9f1ff; }
+.sub-card.active .sub-name { color: #2459a0; }
+.sub-card-plan { font-size: 10px; color: #5a6e87; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sub-progress { height: 4px; border-radius: 2px; background: #dbe3ed; overflow: hidden; }
+.sub-progress i { display: block; height: 4px; border-radius: 2px; background: #2459b1; width: 0; }
+.sub-progress i.warn { background: #986015; }
+.sub-progress i.dead { background: #af3d37; }
+.sub-card-plan .sub-card-plan-value { color: #2459b1; }
 .sub-card-top { display: flex; align-items: center; gap: 8px; }
-.sub-name { flex: 1; min-width: 0; font-size: 12px; color: #dfe5f2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.sub-card-url { font-size: 10px; color: #95a5bf; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sub-name { flex: 1; min-width: 0; font-size: 12px; color: #17273e; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sub-card-url { font-size: 10px; color: #53657d; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sub-card-bottom { display: flex; align-items: center; gap: 8px; margin-top: auto; }
 /* inline node-relabel editor inside the subscription grid */
 .view-head { display: flex; align-items: center; justify-content: space-between; min-height: 56px; gap: 16px; }
 .view-head > .row { flex-shrink: 0; }
-h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: .2px; }
-h2 { margin: 0 0 14px; font-size: 13px; font-weight: 600; letter-spacing: .2px; color: #c1cde0; }
-.sub { margin: 7px 0 0; font-size: 12px; color: #99a8c0; }
-.card { background: #171e2a; border: 1px solid #293345; border-radius: 12px; padding: 18px 20px; }
+h1 { margin: 0; font-size: 28px; line-height: 36px; font-weight: 700; color: #17273e; }
+h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
+.sub { margin: 7px 0 0; font-size: 12px; color: #53657d; }
+.card { background: #ffffff; border: 1px solid #d8e0ea; border-radius: 12px; padding: 18px 20px; }
 .card.tight { padding: 14px 16px; }
 .row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .row > input[type=text] { flex: 1; min-width: 0; width: auto; }
 .spacer { flex: 1; }
 
 /* mode pills */
-.pills { display: flex; gap: 4px; padding: 4px; background: #131923; border: 1px solid #293345; border-radius: 10px; }
-.pill { height: 30px; padding: 0 16px; border-radius: 7px; font-size: 12px; color: #97a0b3; font-weight: 600; }
-.pill:hover { background: #191d26; }
-.pill.active { background: #2b4267; color: #c4d8ff; }
+.pills { display: flex; gap: 4px; padding: 4px; background: #e6ecf4; border: 1px solid #d8e0ea; border-radius: 10px; }
+.pill { height: 30px; padding: 0 16px; border-radius: 7px; font-size: 12px; color: #53657d; font-weight: 600; }
+.pill:hover { background: #d9e3f0; }
+.pill.active { background: #ffffff; color: #2459b1; box-shadow: 0 1px 3px rgba(24,48,80,.12); }
 
 /* switches */
-.switch { width: 44px; height: 24px; border-radius: 12px; background: #262b38; position: relative; }
-.switch .knob { position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 9px; background: #7b8496; }
-.switch.on { background: #4f8cff; }
-.switch.on .knob { left: 23px; background: #edf4ff; }
-.switch-label { font-size: 12px; color: #d8dee9; }
-.takeover-card h2 { margin-bottom: 10px; }
+.switch { width: 44px; height: 24px; border-radius: 12px; background: #c1ccdb; position: relative; }
+.switch .knob { position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 9px; background: #ffffff; }
+.switch.on { background: #2459b1; }
+.switch.on .knob { left: 23px; background: #ffffff; }
+.switch-label { font-size: 12px; color: #17273e; }
 .takeover-card .switch-label { margin-right: 2px; }
-.takeover-card .status-line { white-space: nowrap; }
+.takeover-card .status-line { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* stats */
 .stats { margin-top: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px 0; }
 #net-stats { grid-template-columns: 1fr; grid-template-rows: 112px; }
-.stats .stat { padding: 14px 16px; background: #171e2a; border: 1px solid #293345; border-radius: 10px; height: 86px; }
-.stats .stat span { display: block; font-size: 10px; letter-spacing: .4px; color: #95a5bf; white-space: nowrap; }
-.stats .stat b { display: block; margin-top: 3px; font-size: 21px; font-weight: 600; letter-spacing: -.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stats .stat small { font-size: 11px; color: #95a5bf; font-weight: 400; }
-.side-foot { margin-top: 10px; }
-/* Sidebar rate curves: each segment is a rotated 2px line, so the two series
-   remain real curves without depending on inline SVG rendering. */
-.rate-card { background: #171e2a; border: 1px solid #293345; border-radius: 8px; height: 112px; padding: 7px 9px 5px; display: flex; flex-direction: column; gap: 3px; overflow: hidden; }
-.rate-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 22px; font-size: 10px; white-space: nowrap; flex-shrink: 0; }
-.rate-card-head b { display: block; margin: 0; font-size: 10px; font-weight: 600; color: #a9c6ff; font-variant-numeric: tabular-nums; }
-.rate-card-head b.down-key { color: #37d399; }
-.rate-plot { position: relative; height: 56px; border-radius: 6px; background: #10131a; border: 1px solid #1e222c; overflow: hidden; flex-shrink: 0; }
-.rate-plot .rate-grid { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: #202634; }
-.rate-plot .rate-segments { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
-.rate-plot .rate-segment { position: absolute; height: 2px; border-radius: 1px; transform-origin: 0 0; }
-.rate-plot .rate-segment.up { background: #4f8cff; }
-.rate-plot .rate-segment.down { background: #37d399; }
-.rate-plot .rate-empty { position: absolute; left: 0; top: 18px; width: 100%; text-align: center; font-size: 10px; color: #555f74; }
-.rate-card-foot { display: flex; align-items: center; height: 13px; font-size: 9px; color: #5f687c; white-space: nowrap; flex-shrink: 0; }
-.rate-card-foot .chart-key { width: 7px; height: 7px; border-radius: 2px; margin-right: 3px; }
+.stats .stat { padding: 14px 16px; background: #ffffff; border: 1px solid #d8e0ea; border-radius: 10px; height: 86px; }
+.stats .stat span { display: block; font-size: 12px; color: #53657d; white-space: nowrap; }
+.stats .stat b { display: block; margin-top: 4px; font-size: 24px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stats .stat small { font-size: 11px; color: #53657d; font-weight: 400; }
+.rate-card { height: 112px; padding: 8px 10px 6px; display: flex; flex-direction: column; gap: 3px; overflow: hidden; color: #c0cee1; background: #202f47; border: 1px solid #374861; border-radius: 9px; }
+.rate-card-head { display: flex; align-items: center; justify-content: space-between; height: 20px; white-space: nowrap; }
+.rate-card-head b { font-size: 11px; font-weight: 600; color: #9cbeff; }
+.rate-card-head .down-key { color: #63e1c4; }
+.rate-plot { position: relative; height: 56px; overflow: hidden; flex-shrink: 0; border: 1px solid #33455e; background: #19283f; border-radius: 4px; }
+.rate-grid { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: #33455e; }
+.rate-curve { display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.chart-key.up { background: #9cbeff; }
+.chart-key.down { background: #63e1c4; }
+.rate-empty { position: absolute; left: 0; top: 18px; width: 100%; text-align: center; font-size: 10px; color: #a5b7cf; }
+.rate-card-foot { display: flex; align-items: center; gap: 4px; height: 14px; font-size: 10px; }
+.rate-card-foot > span { margin-right: 8px; }
+.chart-key { display: block; width: 7px; height: 7px; border-radius: 2px; flex-shrink: 0; }
 
 /* lists */
-.list { display: flex; flex-direction: column; gap: 6px; max-height: 336px; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+.list { display: flex; flex-direction: column; gap: 6px; max-height: 336px; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 /* node cards: 2-3 per row depending on the window width */
 .node-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-content: start; }
-/* The current-node grid fills its card; long groups scroll inside the card. */
+/* Let the overview own the scroll region for the full current group. */
 .node-grid.compact .node-card { height: 64px; }
-.node-grid.compact { flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
-.group-list { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+.group-list { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 /* groups scroll instead of shrinking: without flex-shrink: 0 the column packs
    expanded groups into the remaining space and the stacked cards overlap */
 .node-group { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
-.group-head { display: flex; align-items: center; gap: 8px; flex-shrink: 0; width: 100%; height: 34px; padding: 0 10px; border-radius: 8px; background: #14171f; border: 1px solid #1e222c; color: #dfe5f2; text-align: left; cursor: pointer; }
-.group-head:hover { background: #1a1f2a; border-color: #2c3550; }
+.group-head { display: flex; align-items: center; gap: 8px; flex-shrink: 0; width: 100%; height: 34px; padding: 0 10px; border-radius: 8px; background: #eaf0f6; border: 1px solid #e4eaf1; color: #17273e; text-align: left; cursor: pointer; }
+.group-head:hover { background: #f0f5fc; border-color: #b7c7db; }
 .group-caret { flex: 0 0 auto; width: 12px; height: 12px; display: block; }
-.group-name { font-size: 12px; font-weight: 600; color: #dfe5f2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.group-count { flex: 0 0 auto; font-size: 11px; color: #a1b0c8; padding: 2px 7px; border-radius: 5px; background: #1e2331; }
+.group-name { font-size: 12px; font-weight: 600; color: #17273e; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.group-count { flex: 0 0 auto; font-size: 11px; color: #53657d; padding: 2px 7px; border-radius: 5px; background: #dae5f1; }
 .group-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-content: start; }
 .node-group.collapsed .group-grid { display: none; }
-.node-card { display: flex; flex-direction: row; align-items: center; gap: 8px; height: 78px; padding: 10px 12px; border-radius: 10px; background: #1b2331; border: 1px solid #2a3548; }
-.node-card.active { border-color: #648fe3; background: #213452; }
-.node-name { flex: 1; min-width: 0; font-size: 12px; color: #dfe5f2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.node-card.active .node-name { color: #9fc4ff; }
-.item { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 12px; border-radius: 9px; background: #1b2331; border: 1px solid #2a3548; }
-.item:hover { background: #1b2029; }
-.item.active { border-color: #3a6bc4; background: #18202f; }
+.node-card { display: flex; flex-direction: row; align-items: center; gap: 8px; height: 78px; padding: 10px 12px; border-radius: 10px; background: #ffffff; border: 1px solid #d8e0ea; }
+.node-card.active { border-color: #80a6dd; background: #e9f1ff; }
+.node-name { flex: 1; min-width: 0; font-size: 12px; color: #17273e; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.node-card.active .node-name { color: #2459a0; }
+.item { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 12px; border-radius: 9px; background: #ffffff; border: 1px solid #d8e0ea; }
+.item:hover { background: #f6f8fb; }
+.item.active { border-color: #2459b1; background: #e9f1ff; }
 .name { flex: 1; font-size: 13px; overflow: hidden; white-space: nowrap; }
-.tag { font-size: 10px; color: #a6b5cc; background: #263247; border-radius: 5px; padding: 3px 7px; }
+.tag { font-size: 10px; color: #4a607d; background: #e8eef5; border-radius: 5px; padding: 3px 7px; }
 .node-card-side { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; align-self: stretch; flex: 0 0 auto; }
-.delay { width: 44px; background: transparent; text-align: right; font-size: 12px; color: #a1b0c8; }
-.delay.fast { color: #43cf9a; }
-.delay.slow { color: #e5a54b; }
-.delay.dead { color: #e5675f; }
-.delay.testing { color: #7f9dc9; }
+.delay { width: 44px; background: transparent; text-align: right; font-size: 12px; color: #53657d; }
+.delay.fast { color: #08765b; }
+.delay.slow { color: #925918; }
+.delay.dead { color: #af3d37; }
+.delay.testing { color: #496da7; }
 @keyframes gclash-pulse { 0% { opacity: 1; } 50% { opacity: 0.45; } 100% { opacity: 1; } }
 .testing { animation: gclash-pulse 900ms infinite; }
-.ghost.testing { color: #9fc4ff; }
-.link { padding: 5px 10px; border-radius: 6px; font-size: 12px; color: #8fb6ff; }
-.link:hover { background: #1e2737; }
-.link.danger { color: #e5877f; }
-.link.danger:hover { background: #2a1d1e; }
-.icon-btn { display: block; flex: 0 0 auto; appearance: none; padding: 4px 10px; border-radius: 6px; color: #aab3c5; font-size: 14px; line-height: 16px; text-align: center; }
-.icon-btn:hover { background: #1e2737; color: #cfd8ea; }
-.icon-btn.danger:hover { background: #2a1d1e; color: #e5877f; }
+.ghost.testing { color: #2459a0; }
+.link { padding: 5px 10px; border-radius: 6px; font-size: 12px; color: #2459b1; }
+.link:hover { background: #e9f1ff; }
+.link.danger { color: #ad3d35; }
+.link.danger:hover { background: #fff0ed; }
+.icon-btn { display: block; flex: 0 0 auto; appearance: none; padding: 4px 10px; border-radius: 6px; color: #435873; font-size: 14px; line-height: 16px; text-align: center; }
+.icon-btn:hover { background: #e9f1ff; color: #2459b1; }
+.icon-btn.danger:hover { background: #fff0ed; color: #ad3d35; }
 .node-card.clickable { cursor: pointer; }
-.node-card.clickable:not(.active):hover { border-color: #2c3550; background: #1a1f2a; }
+.node-card.clickable:not(.active):hover { border-color: #b7c7db; background: #f0f5fc; }
 /* onix delivers clicks only to control elements (button/input/select/textarea).
    The card body is one button; right-click deletion is handled by pointer
    hit-testing on the surrounding card. */
 .node-card-hit { display: flex; flex-direction: column; justify-content: center; gap: 6px; flex: 1 1 0px; min-width: 0; padding: 0; appearance: none; background: transparent; border: 0; text-align: left; cursor: pointer; }
 .node-card-line { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
-.empty { padding: 26px; text-align: center; font-size: 12px; color: #96a5bd; }
+.empty { padding: 26px; text-align: center; font-size: 12px; color: #53657d; }
 
 /* forms */
-input[type=text], textarea, input[type=password], select { width: 100%; background: #10131a; border: 1px solid #232936; border-radius: 8px; padding: 9px 11px; color: #d8dee9; outline: 0; }
-input[type=text]:focus, textarea:focus, input[type=password]:focus, select:focus { border-color: #3a6bc4; }
-select { width: auto; min-width: 180px; max-width: 300px; height: 34px; padding: 0 30px 0 11px; font-family: sans-serif; font-size: 12px; }
+input[type=text], textarea, input[type=password], select { width: 100%; background: #f6f8fb; border: 1px solid #bdcbdc; border-radius: 7px; padding: 9px 11px; color: #17273e; outline: 0; }
+select { width: auto; min-width: 180px; max-width: 300px; height: 34px; padding: 0 30px 0 11px; font-family: inherit; font-size: 12px; }
+.dialog .field select { width: 100%; max-width: 100%; }
 textarea { height: 74px; resize: none; line-height: 18px; }
-.primary { height: 34px; padding: 0 18px; border-radius: 8px; background: #4f8cff; color: #0b0d12; font-weight: 600; }
-.primary:hover { background: #6ea1ff; }
-.ghost { height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #35425a; color: #c3cee0; }
-.ghost:hover { background: #26334a; border-color: #52698f; }
+.primary { height: 34px; padding: 0 18px; border-radius: 8px; background: #2459b1; color: #ffffff; font-weight: 600; }
+.primary:hover { background: #184a9d; }
+.ghost { height: 34px; padding: 0 14px; border-radius: 7px; border: 1px solid #bdcbdc; background: #ffffff; color: #354c6a; }
+.ghost:hover { background: #eaf1fa; border-color: #9cb3d1; }
 .field { display: flex; flex-direction: column; gap: 6px; }
-.field span { font-size: 12px; letter-spacing: .1px; color: #a4b2c8; }
+.field span { font-size: 12px; letter-spacing: .1px; color: #485d77; }
 .grid2 { display: flex; gap: 14px; }
 .grid2 > * { flex: 1; min-width: 0; }
-.hint { margin: 10px 0 0; font-size: 11px; color: #96a5bd; }
-.status-line { font-size: 12px; color: #a1b0c8; }
+.hint { margin: 10px 0 0; font-size: 11px; color: #53657d; }
+.status-line { font-size: 12px; color: #53657d; }
 
 /* core install card */
-.core-missing { border-color: #4a3a1c; background: #1b1811; }
-.core-missing h2 { color: #d8a54b; }
-.progress { height: 6px; border-radius: 3px; background: #232936; overflow: hidden; margin: 10px 0 8px; }
-.progress > i { display: block; height: 6px; border-radius: 3px; background: #4f8cff; width: 0; }
-.progress.done > i { background: #37d399; }
-.progress.failed > i { background: #e5675f; }
+.core-missing { border-color: #e9d7ae; background: #fff6e5; }
+.core-missing h2 { color: #79521a; }
+.progress { height: 6px; border-radius: 3px; background: #dbe3ed; overflow: hidden; margin: 10px 0 8px; }
+.progress > i { display: block; height: 6px; border-radius: 3px; background: #2459b1; width: 0; }
+.progress.done > i { background: #159576; }
+.progress.failed > i { background: #af3d37; }
 /* settings: the five cards exceed the content height, so the view scrolls
    instead of letting flex shrink the cards into each other (same overlap
    failure mode the node groups had) */
-#view-settings { flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+#view-settings { flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 #view-settings > * { flex-shrink: 0; }
 /* traffic */
 #view-traffic { flex: 1; min-height: 0; }
-/* overview rate chart: two stacked columns per 60-second window point */
-.rate-chart { display: flex; align-items: flex-end; gap: 2px; height: 88px; padding: 8px; background: #121925; border: 1px solid #293345; border-radius: 8px; }
-.rate-chart i { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; gap: 1px; height: 100%; }
-.rate-chart i::before, .rate-chart i::after { content: ""; display: block; width: 50%; border-radius: 2px 2px 0 0; }
-.rate-chart i::before { background: #4f8cff; height: var(--up, 0%); }
-.rate-chart i::after { background: #37d399; height: var(--down, 0%); }
-.chart-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
-.traffic-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid #1e222c; border-radius: 8px; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+
+.traffic-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid #e4eaf1; border-radius: 8px; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 .traffic-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
-.traffic-table th { height: 30px; padding: 0 10px; background: #171b24; color: #a1b0c8; font-size: 10px; font-weight: 600; line-height: 30px; text-align: left; white-space: nowrap; }
+.traffic-table th { height: 30px; padding: 0 10px; background: #eef3f8; color: #53657d; font-size: 10px; font-weight: 600; line-height: 30px; text-align: left; white-space: nowrap; }
 .traffic-table th > button { display: block; width: 100%; height: 30px; padding: 0; line-height: 30px; text-align: inherit; font-size: inherit; font-weight: inherit; color: inherit; }
-.traffic-table th > button:hover, .traffic-table th > button.active { color: #a9c6ff; background: #1c2333; }
-.traffic-table td { padding: 8px 10px; border-top: 1px solid #1e222c; color: #aab3c5; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.traffic-table th > button:hover, .traffic-table th > button.active { color: #2459b1; background: #e1eaf7; }
+.traffic-table td { padding: 8px 10px; border-top: 1px solid #e4eaf1; color: #435873; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .traffic-table tr.closed td { opacity: .58; }
-.traffic-table .traffic-host { font-family: monospace; color: #dfe5f2; }
+.traffic-table .traffic-host { font-family: monospace; color: #17273e; }
 .traffic-table .traffic-number { width: 82px; text-align: right; font-family: monospace; }
 .traffic-table .traffic-state { width: 62px; }
 .traffic-table .traffic-time { width: 76px; font-family: monospace; }
 .traffic-table .traffic-rule { width: 100px; }
-.tag.live { color: #43cf9a; }
+.tag.live { color: #08765b; }
 
 /* logs */
 /* Filters and actions used to share the title's flex row; Onix shrank every
@@ -285,63 +270,172 @@ textarea { height: 74px; resize: none; line-height: 18px; }
 #log-search { flex-grow: 0; flex-shrink: 0; flex-basis: 180px; width: 180px; max-width: 180px; }
 #log-level-filter { width: 140px; min-width: 140px; max-width: 140px; }
 .log-card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.log-view { flex: 1; min-height: 0; overflow: auto; font-family: monospace; font-size: 11px; line-height: 17px; color: #b7c0d2; background: #10131a; border: 1px solid #1e222c; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #262d3d; scrollbar-thumb-hover-color: #36415a; }
+.log-view { flex: 1; min-height: 0; overflow: auto; font-family: monospace; font-size: 11px; line-height: 17px; color: #394b62; background: #f6f8fb; border: 1px solid #e4eaf1; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 /* The pane is a single text node, so wrapping has to be declared on the pane
    itself: pre-wrap keeps the core's leading spacing and turns every "\n" the
    renderer writes into a real line break, and break-all splits long URLs and
    paths that contain no spaces. */
-.log-empty { display: block; color: #96a5bd; font-family: sans-serif; font-size: 12px; padding: 6px; }
-.notice { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 14px; border-radius: 10px; border: 1px solid #4a3a1c; background: #1b1811; font-size: 12px; color: #d8c08a; }
-.status-line strong { color: #a9c6ff; font-weight: 600; }
+.log-empty { display: block; color: #53657d; font-family: sans-serif; font-size: 12px; padding: 6px; }
+.notice { display: flex; flex-shrink: 0; align-items: center; gap: 10px; padding: 7px 12px; margin-bottom: 12px; border-radius: 8px; border: 1px solid #ead9ad; background: #fff6e6; font-size: 12px; color: #704d17; }
+.notice .primary { background: #79551e; color: #ffffff; }
+.notice .primary:hover { background: #654415; }
+.status-line strong { color: #2459b1; font-weight: 600; }
 
 /* Consistent native controls, keyboard focus and tabular telemetry. */
 button { transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; white-space: nowrap; }
-button:focus-visible { outline: 2px solid #91b8ff; outline-offset: 3px; }
+button:focus-visible { outline: 2px solid #3166b9; outline-offset: 3px; }
 button:active { opacity: .8; }
 button:disabled, select:disabled { opacity: .5; cursor: default; }
-input[type=text], input[type=password], textarea, select { border-color: #35425a; background: #121925; }
-input[type=text]:focus, input[type=password]:focus, textarea:focus, select:focus { border-color: #91b8ff; }
-input::placeholder, textarea::placeholder { color: #899ab5; }
+input[type=text]:focus, input[type=password]:focus, textarea:focus, select:focus { border-color: #3166b9; }
+input::placeholder, textarea::placeholder { color: #677a91; }
 .status-line, .delay, .stats, .side-mem, .rate-card { font-variant-numeric: tabular-nums; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .section-heading h2 { margin: 0; }
 .section-heading > .status-line { font-size: 11px; }
-.takeover-card, .trend-card, .quick-card { padding: 16px 18px; }
-.takeover-grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 60px; gap: 28px; height: 60px; }
-.takeover-option { display: flex; flex-direction: column; gap: 12px; }
-.takeover-option + .takeover-option { border-left: 1px solid #303c50; padding-left: 28px; }
+.takeover-card, .quick-card { padding: 16px 20px; }
+.takeover-grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 58px; gap: 22px; height: 58px; }
+.takeover-option { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.takeover-option + .takeover-option { border-left: 1px solid #e4eaf1; padding-left: 22px; }
 .takeover-option > .status-line { min-height: 24px; }
 .takeover-option .switch-label { font-size: 14px; font-weight: 600; }
 .tun-options { height: 24px; gap: 6px; }
 .tun-options select { min-width: 100px; width: 100px; max-width: 100px; height: 26px; padding-left: 8px; font-size: 11px; }
-.chart-area { position: relative; height: 88px; }
-.chart-placeholder { position: absolute; top: 33px; left: 0; width: 100%; text-align: center; color: #8c9db8; font-size: 12px; }
-.legend-item { display: flex; align-items: center; gap: 6px; color: #a1b0c8; font-size: 11px; }
-.legend-item .chart-key { margin: 0; width: 7px; height: 7px; border-radius: 2px; }
-.rate-card-foot { gap: 4px; color: #95a5bf; }
-.rate-card-foot .chart-key { margin: 0; width: 5px; height: 5px; }
-.rate-card-foot > span { margin-right: 8px; }
-.quick-toolbar { padding: 6px 12px; border-radius: 8px; background: #121925; }
-.quick-toolbar select { min-width: 140px; max-width: 200px; }
+.overview-head { min-height: 48px; }
+#node-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#node-add, #node-clear { flex-shrink: 0; }
+.mode-label { font-size: 12px; color: #53657d; }
+.trend-card {
+  display: flex; align-items: stretch; gap: 30px; padding: 20px 24px;
+  background-color: #203d60; background-image: linear-gradient(105deg, #1b3254, #274c70 65%, #28616d);
+  border-radius: 12px; color: #ffffff; font-variant-numeric: tabular-nums;
+}
+.trend-summary { flex: 0 0 268px; min-width: 0; }
+.trend-card h2 { margin: 0; font-size: 17px; color: #ffffff; }
+.trend-readings { display: flex; gap: 20px; margin: 16px 0 12px; }
+.trend-reading { flex: 1; min-width: 0; }
+.reading-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #d4e1f3; }
+.reading-value { display: flex; align-items: baseline; gap: 5px; margin-top: 4px; white-space: nowrap; }
+.reading-value b { font-size: 32px; line-height: 38px; font-weight: 600; }
+.reading-value small { font-size: 11px; color: #cedbee; }
+.trend-total { display: flex; align-items: center; gap: 8px; color: #d0def0; font-size: 11px; }
+.trend-graph { flex: 1; min-width: 0; border-left: 1px solid #4e6d85; padding-left: 24px; }
+.chart-scale, .chart-axis { display: flex; justify-content: space-between; color: #d1e1ed; font-size: 10px; }
+.chart-area { position: relative; height: 80px; margin: 9px 0 6px; border-top: 1px solid #58778e; border-bottom: 1px solid #6b8a9f; }
+.chart-midline { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: #527189; }
+.rate-chart { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; }
+.rate-chart i { position: absolute; top: 0; height: 100%; width: 1.6%; }
+.rate-chart .bar { position: absolute; bottom: 0; width: 46%; border-radius: 1px 1px 0 0; }
+.rate-chart .upload { left: 0; background: #9cbeff; }
+.rate-chart .download { right: 0; background: #63e1c4; }
+.chart-placeholder { position: absolute; top: 25px; left: 0; width: 100%; text-align: center; color: #eff7fb; font-size: 12px; }
+.quick-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.quick-toolbar h2 { margin: 0; }
+.quick-toolbar select { min-width: 130px; max-width: 170px; }
+#active-proxy { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #2459b1; }
+
 .traffic-stats { margin: 0; padding: 0; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .traffic-stats .stat b { margin-top: 7px; }
-.rule-head th { padding: 10px; color: #a1b0c8; letter-spacing: .2px; }
-.rule-table tbody td { padding: 9px 10px; }
-.traffic-table th { color: #a1b0c8; }
+#traffic-up-rate { color: #2459b1; }
+#traffic-down-rate { color: #08765b; }
+.rule-head th { padding: 10px; color: #53657d; letter-spacing: .2px; }
 .log-view { font-size: 12px; line-height: 20px; padding: 12px 14px; }
+#log-list { background: #1c293e; color: #deebf7; border-color: #2c405c; }
 .core-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .core-actions > .status-line { flex: 0 0 100%; margin-bottom: 4px; }
 .core-actions > .spacer { display: none; }
 .settings-storage-row { display: flex; flex-direction: column; gap: 8px; }
 .settings-storage-row .spacer { display: none; }
 #config-path { white-space: normal; overflow-wrap: anywhere; }
-.placeholder-card { justify-content: center; border-style: dashed; background: #121925; }
-.node-grid > .placeholder-card { grid-column: 1 / 4; }
-.sub-grid > .placeholder-card { grid-column: 1 / 3; }
-.placeholder-card .node-name { text-align: center; color: #a1b0c8; font-size: 12px; }
-.placeholder-card .sub-name { flex: none; color: #a1b0c8; text-align: center; white-space: normal; }
-.placeholder-card .sub-card-top { justify-content: center; }
-.placeholder-card .sub-progress, .placeholder-card .sub-card-bottom { display: none; }
+.list-empty { padding: 24px 16px; text-align: center; color: #53657d; background: #f6f8fb; border: 1px dashed #bacadb; border-radius: 8px; }
+.node-grid > .list-empty { grid-column: 1 / 4; }
+.sub-grid > .list-empty { grid-column: 1 / 3; }
+.quick-empty { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 74px; background: #f6f8fb; border-radius: 8px; color: #53657d; }
+.quick-empty .link { color: #2459b1; }
+
+.theme-setting { display: flex; align-items: center; justify-content: space-between; }
+.theme-setting h2 { margin: 0; }
+
+/* Both themes use the same layout. Native Onix resolves literal paint values. */
+.theme-light { color-scheme: light; }
+.theme-light .sidebar { background: #f9fbfd; color: #1c304b; border-right: 1px solid #d8e2ee; }
+.theme-light .brand span, .theme-light .side-mem { color: #596e88; }
+.theme-light .nav { color: #405673; }
+.theme-light .nav:hover { background: #eaf0f7; }
+.theme-light .nav.active { background: #2e4f7c; color: #ffffff; }
+.theme-light .nav-divider { background: #dce4ed; }
+.theme-light .side-foot { color: #415772; border-color: #d8e2ee; }
+.theme-light .side-foot .dot.on { background: #16846b; }
+.theme-light .rate-card { background: #ffffff; color: #536880; border-color: #cedae8; }
+.theme-light .rate-plot { background: #f0f5fa; border-color: #dbe4ee; }
+.theme-light .rate-grid { background: #d6e1ed; }
+.theme-light .rate-empty { color: #576e86; }
+.theme-light .rate-card-head b { color: #386bc1; }
+.theme-light .rate-card-head .down-key { color: #087c6d; }
+.theme-light .rate-card-foot .up { background: #386bc1; }
+.theme-light .rate-card-foot .down { background: #087c6d; }
+
+.theme-dark { background: #111925; color: #e6edf6; color-scheme: dark; }
+.theme-dark .sidebar { background: #152033; }
+.theme-dark .card, .theme-dark .stat, .theme-dark .node-card,
+.theme-dark .sub-card, .theme-dark .item, .theme-dark .dialog, .theme-dark .context-menu {
+  background: #1c283a; border-color: #35455b; color: #e6edf6;
+}
+.theme-dark h1, .theme-dark h2, .theme-dark .switch-label, .theme-dark .node-name,
+.theme-dark .group-name, .theme-dark .sub-name, .theme-dark .context-menu button,
+.theme-dark .traffic-table .traffic-host, .theme-dark .rule-table .rule-rule { color: #e6edf6; }
+.theme-dark .sub, .theme-dark .hint, .theme-dark .status-line, .theme-dark .mode-label,
+.theme-dark .field span, .theme-dark .stats .stat span, .theme-dark .delay,
+.theme-dark .rule-table .rule-order, .theme-dark .rule-table .rule-origin, .theme-dark .rule-table .rule-del,
+.theme-dark .sub-card-plan, .theme-dark .sub-card-url, .theme-dark .context-menu-hint,
+.theme-dark .empty, .theme-dark .log-empty { color: #afc0d6; }
+.theme-dark input[type=text], .theme-dark input[type=password], .theme-dark textarea, .theme-dark select,
+.theme-dark .rules-text, .theme-dark .log-view { color: #e1eaf5; background: #142030; border-color: #455870; }
+.theme-dark input::placeholder, .theme-dark textarea::placeholder { color: #9fb1c8; }
+.theme-dark input:focus, .theme-dark textarea:focus, .theme-dark select:focus { border-color: #92baff; }
+.theme-dark button:focus-visible { outline-color: #92baff; }
+.theme-dark .primary, .theme-dark .switch.on, .theme-dark .sub-progress i,
+.theme-dark .progress > i { background: #80aeff; color: #10203b; }
+.theme-dark .primary:hover { background: #a4c5ff; }
+.theme-dark .ghost { background: #223147; border-color: #465a76; color: #d6e2f1; }
+.theme-dark .ghost:hover, .theme-dark .group-head:hover, .theme-dark .node-card.clickable:not(.active):hover {
+  background: #2a3c54; border-color: #607da2;
+}
+.theme-dark .switch { background: #455771; }
+.theme-dark .switch.on { background: #80aeff; }
+.theme-dark .pills { background: #152032; border-color: #35455b; }
+.theme-dark .pill { color: #b8c8dc; }
+.theme-dark .pill:hover, .theme-dark .item:hover { background: #28384d; }
+.theme-dark .pill.active { background: #344b6e; color: #ecf3ff; }
+.theme-dark .group-head, .theme-dark .rule-head th, .theme-dark .traffic-table th { background: #26364c; color: #c6d5e7; border-color: #35455b; }
+.theme-dark .tag, .theme-dark .group-count { background: #304158; color: #c6d5e7; }
+.theme-dark .node-card.active, .theme-dark .sub-card.active, .theme-dark .item.active { background: #243c5d; border-color: #6089bf; }
+.theme-dark .link, .theme-dark .rule-interval, .theme-dark .icon-btn, .theme-dark .status-line strong,
+.theme-dark .node-card.active .node-name, .theme-dark .sub-card.active .sub-name, .theme-dark .sub-card-plan-value,
+.theme-dark #active-proxy, .theme-dark #traffic-up-rate, .theme-dark .testing { color: #a6c9ff; }
+.theme-dark .link:hover, .theme-dark .icon-btn:hover, .theme-dark .rule-interval:hover,
+.theme-dark .traffic-table th > button:hover, .theme-dark .traffic-table th > button.active { background: #314764; color: #c1daff; }
+.theme-dark .rule-table-wrap, .theme-dark .list-empty, .theme-dark .quick-empty { background: #172334; color: #afc0d6; border-color: #3c4f66; }
+.theme-dark .traffic-table-wrap, .theme-dark .takeover-option + .takeover-option { border-color: #35455b; }
+.theme-dark .traffic-table td, .theme-dark .rule-table tbody td { color: #c6d5e7; border-color: #334257; }
+.theme-dark .rule-table tbody tr:hover td { background: #25364f; }
+.theme-dark .rule-table tbody tr.rule-selected td { background: #30496c !important; color: #e8f1ff; }
+.theme-dark .delay.fast, .theme-dark .tag.live, .theme-dark #traffic-down-rate,
+.theme-dark .rule-table .rule-member { color: #73dec5; }
+.theme-dark .rule-table .rule-match, .theme-dark .delay.slow { color: #eeb869; }
+.theme-dark .delay.dead, .theme-dark .link.danger { color: #ffaaa6; }
+.theme-dark .context-menu button:hover { background: #304158; color: #e6edf6; }
+.theme-dark .rule-del:hover, .theme-dark .link.danger:hover, .theme-dark .icon-btn.danger:hover,
+.theme-dark #node-menu-delete:hover, .theme-dark #rule-menu-delete:hover { color: #ffaaa6; background: #49303b; }
+.theme-dark .sub-progress, .theme-dark .progress { background: #34465f; }
+.theme-dark .sub-progress i.warn { background: #eeb869; }
+.theme-dark .sub-progress i.dead, .theme-dark .progress.failed > i { background: #f39491; }
+.theme-dark .sub-card.failed { border-color: #a26c73; }
+.theme-dark .progress.done > i { background: #64cdb2; }
+.theme-dark .notice, .theme-dark .core-missing { background: #332c23; border-color: #695337; color: #efd59f; }
+.theme-dark .core-missing h2 { color: #efd59f; }
+.theme-dark .notice .primary { color: #302412; background: #dfbc7b; }
+.theme-dark .notice .primary:hover { background: #f1d094; }
+
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
   .testing { animation: none; }
@@ -349,7 +443,7 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
 </style>
 </head>
 <body>
-<div class="app">
+<div id="app" class="app theme-light">
   <aside class="sidebar">
     <div class="brand"><img id="brand-logo" class="mark" src="logo.svg" alt="GClash 标志"><div><b>GClash</b><span id="core-version">MIHOMO 内核 未运行</span></div></div>
     <nav aria-label="主导航">
@@ -357,6 +451,7 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
       <button id="nav-subs" class="nav"><img id="nav-subs-icon" class="nav-icon" alt="" src="icons/nav-subs.svg"><span class="nav-label">订阅</span></button>
       <button id="nav-nodes" class="nav"><img id="nav-nodes-icon" class="nav-icon" alt="" src="icons/nav-nodes.svg"><span class="nav-label">节点</span></button>
       <button id="nav-rules" class="nav"><img id="nav-rules-icon" class="nav-icon" alt="" src="icons/nav-rules.svg"><span class="nav-label">规则</span></button>
+      <div class="nav-divider" aria-hidden="true"></div>
       <button id="nav-traffic" class="nav"><img id="nav-traffic-icon" class="nav-icon" alt="" src="icons/nav-traffic.svg"><span class="nav-label">网络</span></button>
       <button id="nav-logs" class="nav"><img id="nav-logs-icon" class="nav-icon" alt="" src="icons/nav-logs.svg"><span class="nav-label">日志</span></button>
       <button id="nav-settings" class="nav"><img id="nav-settings-icon" class="nav-icon" alt="" src="icons/nav-settings.svg"><span class="nav-label">设置</span></button>
@@ -364,8 +459,8 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
     <div class="stats" id="net-stats">
       <div class="rate-card" id="rate-card">
         <div class="rate-card-head"><b id="up-rate">↑ 0.0 kB/s</b><b id="down-rate" class="down-key">↓ 0.0 kB/s</b></div>
-        <div id="rate-lines" class="rate-plot"><span class="rate-grid"></span><span id="rate-empty" class="rate-empty">等待流量数据</span><i id="rate-segments" class="rate-segments"></i></div>
-        <div class="rate-card-foot"><i class="chart-key" style="background:#4f8cff"></i><span>上传</span><i class="chart-key" style="background:#37d399"></i><span>下载</span></div>
+        <div id="rate-lines" class="rate-plot"><span class="rate-grid"></span><span id="rate-empty" class="rate-empty">等待流量数据</span><img id="rate-curve" class="rate-curve" alt="最近 60 秒的上传与下载曲线" hidden></div>
+        <div class="rate-card-foot"><i class="chart-key up"></i><span>上传</span><i class="chart-key down"></i><span>下载</span></div>
       </div>
     </div>
     <div class="side-foot"><span id="status-dot" class="dot"></span><span id="status-text">未启动</span><span id="mem-value" class="side-mem">-</span></div>
@@ -380,20 +475,44 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
 
     <!-- overview -->
     <section id="view-overview" class="view">
-      <div class="view-head">
-        <div>
-          <h1>总览</h1>
-          <p class="sub">掌握连接状态，轻松切换代理</p>
+      <div class="view-head overview-head">
+        <h1>连接总览</h1>
+        <div class="row"><span class="mode-label">代理模式</span>
+          <div class="pills">
+            <button id="mode-rule" class="pill">规则</button>
+            <button id="mode-global" class="pill">全局</button>
+            <button id="mode-direct" class="pill">直连</button>
+          </div>
         </div>
-        <div class="pills">
-          <button id="mode-rule" class="pill">规则</button>
-          <button id="mode-global" class="pill">全局</button>
-          <button id="mode-direct" class="pill">直连</button>
+      </div>
+
+      <div class="trend-card">
+        <div class="trend-summary">
+          <h2>实时流量</h2>
+          <div class="trend-readings">
+            <div class="trend-reading">
+              <div class="reading-label"><i class="chart-key up"></i>上传速率</div>
+              <div class="reading-value"><b id="overview-up">0.0</b><small id="overview-up-unit">kB/s</small></div>
+            </div>
+            <div class="trend-reading">
+              <div class="reading-label"><i class="chart-key down"></i>下载速率</div>
+              <div class="reading-value"><b id="overview-down">0.0</b><small id="overview-down-unit">kB/s</small></div>
+            </div>
+          </div>
+          <div class="trend-total"><span>累计流量</span><span id="total-traffic">↑ 0 B · ↓ 0 B</span></div>
+        </div>
+        <div class="trend-graph">
+          <div class="chart-scale"><span>最近 60 秒</span><span id="rate-chart-max"></span></div>
+          <div class="chart-area">
+            <i class="chart-midline"></i><div id="rate-chart" class="rate-chart"></div>
+            <span id="rate-chart-empty" class="chart-placeholder">等待网络流量</span>
+          </div>
+          <div class="chart-axis"><span>60 秒前</span><span>30 秒前</span><span>现在</span></div>
         </div>
       </div>
 
       <div id="proxy-takeover" class="card takeover-card">
-        <div class="section-heading"><h2>代理接管</h2><span class="status-line">选择流量接入方式</span></div>
+        <div class="section-heading"><h2>代理接管</h2></div>
         <div class="takeover-grid">
           <div class="takeover-option">
             <div class="row"><span class="switch-label">系统代理</span><span class="spacer"></span><button class="switch" id="toggle-sysproxy" aria-label="系统代理"><span class="knob"></span></button></div>
@@ -406,31 +525,15 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
         </div>
       </div>
 
-      <div class="card trend-card">
-        <div class="section-heading"><h2>流量趋势</h2><span class="status-line">最近 60 秒</span></div>
-        <div class="chart-area"><div id="rate-chart" class="rate-chart"></div><span id="rate-chart-empty" class="chart-placeholder">等待网络流量</span></div>
-        <div class="row" style="margin-top:8px">
-          <span class="legend-item"><i class="chart-key" style="background:#4f8cff"></i><span>上传</span></span>
-          <span class="legend-item"><i class="chart-key" style="background:#37d399"></i><span>下载</span></span>
-          <span class="spacer"></span>
-          <span id="rate-chart-max" class="status-line">峰值 60 kB/s</span>
-        </div>
-      </div>
-
       <div class="card quick-card">
-        <div class="row" style="margin-bottom:12px">
-          <h2 style="margin:0">当前节点</h2>
-          <span class="spacer"></span>
+        <div class="quick-toolbar">
+          <h2>当前节点</h2>
+          <span id="active-proxy" class="status-line">未选择</span>
+          <select id="quick-group" aria-label="选择节点分组"></select>
           <button id="quick-test" class="ghost">测试延迟</button>
         </div>
-        <div class="row quick-toolbar" style="margin-bottom:12px">
-          <span class="status-line">分组</span>
-          <select id="quick-group" aria-label="选择节点分组"><option>未分组</option></select>
-          <span id="active-proxy" class="status-line">未选择</span>
-          <span class="spacer"></span>
-          <span id="total-traffic" class="status-line">↑ 0 B · ↓ 0 B</span>
-        </div>
         <div id="quick-list" class="node-grid compact"></div>
+        <div id="quick-empty" class="quick-empty" hidden><span>暂无可切换的节点</span><button id="quick-import" class="link">导入节点</button></div>
       </div>
     </section>
 
@@ -440,17 +543,16 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
         <div><h1>节点</h1><p class="sub">支持分享链接批量导入，选择后立即生效</p></div>
         <div class="row"><button id="node-expand-all" class="ghost">全部展开</button><button id="node-collapse-all" class="ghost">全部折叠</button><button id="node-test" class="ghost">测试全部延迟</button></div>
       </div>
-      <div class="row"><input id="node-search" type="text" placeholder="搜索节点或分组"><select id="node-sort" aria-label="节点排序"><option value="">默认排序</option><option value="name">按名称</option><option value="latency">按延迟</option></select><button id="node-hide-unavailable" class="ghost">隐藏不可用</button></div>
       <div class="card tight">
+        <div class="section-heading"><h2>导入节点</h2><span id="node-count" class="status-line">0 个节点</span></div>
         <div id="node-input-slot"><textarea id="node-input" placeholder="粘贴分享链接，每行一个：ss:// vmess:// trojan:// socks5:// http://"></textarea></div>
         <div class="row" style="margin-top:10px">
-          <span id="node-count" class="status-line">0 个节点</span>
           <span id="node-status" class="status-line">支持 ss:// socks5:// http:// trojan:// 分享链接</span>
-          <span class="spacer"></span>
           <button id="node-clear" class="ghost">清空输入</button>
           <button id="node-add" class="primary">导入节点</button>
         </div>
       </div>
+      <div class="row"><input id="node-search" type="text" placeholder="搜索节点或分组"><select id="node-sort" aria-label="节点排序"><option value="">默认排序</option><option value="name">按名称</option><option value="latency">按延迟</option></select><button id="node-hide-unavailable" class="ghost">隐藏不可用</button></div>
       <div id="node-groups" class="group-list"></div>
       <div id="node-list" class="node-grid" hidden></div>
     </section>
@@ -462,12 +564,12 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
         <div class="row"><button id="sub-refresh-all" class="ghost">全部更新</button></div>
       </div>
       <div class="card tight">
-        <div id="sub-url-slot"><input id="sub-url" type="text" placeholder="订阅地址 https://example.com/sub"></div>
-        <div class="row" style="margin-top:10px">
-          <span id="sub-status" class="status-line">输入订阅地址后点击添加</span>
-          <span class="spacer"></span>
-          <button id="sub-add" class="primary">添加订阅</button>
+        <h2>添加订阅</h2>
+        <div class="row">
+          <div id="sub-url-slot" style="flex:1"><input id="sub-url" type="text" placeholder="订阅地址 https://example.com/sub"></div>
+          <button id="sub-add" class="primary">添加</button>
         </div>
+        <div id="sub-status" class="hint" aria-live="polite"></div>
       </div>
       <div id="sub-list" class="sub-grid"></div>
     </section>
@@ -495,57 +597,11 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
         </div>
         <div class="rule-table-wrap">
           <table class="rule-table">
-            <thead class="rule-head"><tr><th class="rule-order">#</th><th class="rule-kind">类型</th><th>内容</th><th class="rule-policy">策略</th><th class="rule-origin">来源</th><th class="rule-actions"></th></tr></thead>
+            <thead class="rule-head"><tr><th class="rule-order">#</th><th class="rule-kind">类型</th><th>内容与策略</th><th class="rule-origin">来源</th><th class="rule-actions"></th></tr></thead>
             <tbody id="rule-list"></tbody>
           </table>
         </div>
         <div id="rule-empty" class="empty">还没有规则</div>
-      </div>
-    </section>
-
-    <!-- context menus are positioned by code on right-click -->
-    <div id="rule-menu" class="context-menu" hidden>
-      <button id="rule-menu-delete" hidden>删除规则</button>
-      <span id="rule-menu-hint" class="context-menu-hint">内置规则不可删除</span>
-    </div>
-    <div id="node-menu" class="context-menu" hidden>
-      <button id="node-menu-test">测试延迟</button>
-      <button id="node-menu-delete">删除节点</button>
-    </div>
-
-    <!-- add-rule dialog -->
-    <section id="rule-dialog" class="dialog-wrap" hidden>
-      <div class="dialog">
-        <div class="row" style="margin-bottom:12px">
-          <h2 style="margin:0">添加规则</h2>
-          <span class="spacer"></span>
-          <button id="rule-dialog-close" class="icon-btn" title="关闭">×</button>
-        </div>
-        <div class="field" style="margin-bottom:10px">
-          <span>规则类型</span>
-          <select id="rule-type" aria-label="规则类型"></select>
-        </div>
-        <div class="field" style="margin-bottom:10px">
-          <span>代理内容</span>
-          <input id="rule-content" type="text" placeholder="例如 example.com 或 1.2.3.0/24">
-        </div>
-        <div class="field" style="margin-bottom:12px">
-          <span>代理策略</span>
-          <select id="rule-policy" aria-label="代理策略"></select>
-        </div>
-        <div class="row">
-          <span id="rule-dialog-status" class="status-line">规则内容必填</span>
-          <span class="spacer"></span>
-          <button id="rule-dialog-cancel" class="ghost">取消</button>
-          <button id="rule-dialog-save" class="primary">添加</button>
-        </div>
-      </div>
-    </section>
-
-    <section id="traffic-dialog" class="dialog-wrap" hidden>
-      <div class="dialog" style="width:520px">
-        <div class="row" style="margin-bottom:12px"><h2 style="margin:0">连接详情</h2><span class="spacer"></span><button id="traffic-dialog-close" class="icon-btn" aria-label="关闭连接详情">×</button></div>
-        <textarea id="traffic-details" aria-label="连接详情" class="log-view" style="height:350px;flex:none" readonly></textarea>
       </div>
     </section>
 
@@ -609,6 +665,13 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
       <div class="view-head">
         <div><h1>设置</h1><p class="sub">端口、面板与延迟测试参数</p></div>
         <div class="row"><button id="set-save" class="primary">保存并应用</button></div>
+      </div>
+      <div class="card theme-setting">
+        <h2>外观主题</h2>
+        <div class="pills" role="group" aria-label="外观主题">
+          <button id="theme-light" class="pill active" aria-pressed="true">亮色</button>
+          <button id="theme-dark" class="pill" aria-pressed="false">暗色</button>
+        </div>
       </div>
       <div class="card">
         <h2>网络</h2>
@@ -684,9 +747,56 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
       </div>
     </section>
   </main>
+
+  <!-- context menus are positioned by code on right-click -->
+  <div id="rule-menu" class="context-menu" hidden>
+    <button id="rule-menu-delete" hidden>删除规则</button>
+    <span id="rule-menu-hint" class="context-menu-hint">内置规则不可删除</span>
+  </div>
+  <div id="node-menu" class="context-menu" hidden>
+    <button id="node-menu-test">测试延迟</button>
+    <button id="node-menu-delete">删除节点</button>
+  </div>
+
+  <!-- add-rule dialog -->
+  <section id="rule-dialog" class="dialog-wrap" hidden>
+    <div class="dialog">
+      <div class="row" style="margin-bottom:12px">
+        <h2 style="margin:0">添加规则</h2>
+        <span class="spacer"></span>
+        <button id="rule-dialog-close" class="icon-btn" title="关闭">×</button>
+      </div>
+      <div class="field" style="margin-bottom:10px">
+        <span>规则类型</span>
+        <select id="rule-type" aria-label="规则类型"></select>
+      </div>
+      <div class="field" style="margin-bottom:10px">
+        <span>代理内容</span>
+        <input id="rule-content" type="text" placeholder="例如 example.com 或 1.2.3.0/24">
+      </div>
+      <div class="field" style="margin-bottom:12px">
+        <span>代理策略</span>
+        <select id="rule-policy" aria-label="代理策略"></select>
+      </div>
+      <div class="row">
+        <span id="rule-dialog-status" class="status-line">规则内容必填</span>
+        <span class="spacer"></span>
+        <button id="rule-dialog-cancel" class="ghost">取消</button>
+        <button id="rule-dialog-save" class="primary">添加</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="traffic-dialog" class="dialog-wrap" hidden>
+    <div class="dialog" style="width:520px">
+      <div class="row" style="margin-bottom:12px"><h2 style="margin:0">连接详情</h2><span class="spacer"></span><button id="traffic-dialog-close" class="icon-btn" aria-label="关闭连接详情">×</button></div>
+      <textarea id="traffic-details" aria-label="连接详情" class="log-view" style="height:350px;flex:none" readonly></textarea>
+    </div>
+  </section>
 </div>
 
 <div hidden>
+  <div id="list-empty-template" class="list-empty"></div>
   <option id="quick-group-option-template">分组</option>
   <option id="dialog-option-template">选项</option>
   <option id="rule-type-option-template">类型</option>
@@ -703,8 +813,7 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
   <table><tbody><tr id="rule-row-template">
     <td class="rule-order" id="rule-order">1</td>
     <td class="rule-kind" id="rule-kind">DOMAIN-SUFFIX</td>
-    <td class="rule-rule" id="rule-payload">example.com</td>
-    <td class="rule-policy" id="rule-policy-cell">GCLASH</td>
+    <td class="rule-rule" id="rule-details">example.com,GCLASH</td>
     <td class="rule-origin" id="rule-origin">内置</td>
     <td class="rule-actions"><button class="rule-del" id="rule-delete" title="删除规则">×</button></td>
   </tr></tbody></table>
@@ -755,8 +864,7 @@ input::placeholder, textarea::placeholder { color: #899ab5; }
     <td class="traffic-time" id="traffic-start">00:00:00</td>
     <td><button class="icon-btn" id="traffic-info" title="连接详情">ⓘ</button><button class="rule-del" id="traffic-close" title="关闭连接">×</button></td>
   </tr></tbody></table>
-  <i id="chart-column-template" style="--up:0%;--down:0%"></i>
-  <i id="rate-line-template" class="rate-segment"></i>
+  <i id="chart-column-template"><span id="bar-up" class="bar upload"></span><span id="bar-down" class="bar download"></span></i>
   <div id="quick-template" class="node-card">
     <button class="node-card-hit" id="row-pick" title="切换到此节点">
       <span class="node-card-line">

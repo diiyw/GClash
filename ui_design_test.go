@@ -90,3 +90,45 @@ func TestLogoLoadsInNativeSidebarAndWindow(t *testing.T) {
 		t.Fatal("window icon is transparent at its center")
 	}
 }
+
+func TestThemeSelectionSurvivesOtherPreferencesAndRestart(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(theme string) {
+		t.Helper()
+		root, _ := htmlui.NodeByID(world, page, "app")
+		class, _ := root.Attribute("class")
+		button, _ := htmlui.NodeByID(world, page, "theme-"+theme)
+		pressed, _ := button.Attribute("aria-pressed")
+		if class != "app theme-"+theme || pressed != "true" {
+			t.Fatalf("wanted theme %s, got root %q and pressed %q", theme, class, pressed)
+		}
+	}
+	check("light")
+	click("nav-settings")
+	click("theme-dark")
+	check("dark")
+	click("nav-nodes")
+	click("node-hide-unavailable")
+	world, page, rt = openUI(t)
+	check("dark")
+	click("nav-settings")
+	click("theme-light")
+	check("light")
+	if got := readState(t).Settings.UIState; got["theme"] != "light" || got["hideUnavailable"] != "1" {
+		t.Fatalf("unexpected saved preferences: %v", got)
+	}
+}

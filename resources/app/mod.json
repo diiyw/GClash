@@ -4,10 +4,11 @@
   "space": "ui",
   "components": {
     "size": [1100, 720],
-    "html": { "resource": "page" }
+    "html": { "resource": "page", "font": "ui-font" }
   },
   "resources": {
     "page": { "kind": "html", "path": "app.html" },
+    "ui-font": { "kind": "font", "path": "fonts/ui.ttf" },
     "nav-overview": { "kind": "image", "path": "icons/nav-overview.svg" },
     "nav-overview-active": { "kind": "image", "path": "icons/nav-overview-active.svg" },
     "nav-subs": { "kind": "image", "path": "icons/nav-subs.svg" },

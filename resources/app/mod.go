@@ -5,8 +5,8 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"math"
 	"os"
 	"runtime"
 	"slices"
@@ -40,8 +40,9 @@ type row struct {
 
 // Mod owns the UI state of one GClash window.
 type Mod struct {
-	store  *core.Store
-	engine *core.Engine
+	store    *core.Store
+	engine   *core.Engine
+	ratePlot ratePlot
 
 	document  module.HTMLNode
 	templates map[string]module.HTMLNode
@@ -200,6 +201,10 @@ func (m *Mod) Install(c *module.Context) error {
 	// content, so long lists never hide their trailing text under the bar.
 	if surface, ok := c.Get[htmlui.Surface](c.Root()); ok {
 		surface.ReserveScrollbarSpace = true
+		if surface.Images != nil {
+			m.ratePlot.assets = surface.Images.Provider
+		}
+		surface.Images = &htmlui.Images{Provider: &m.ratePlot}
 		if err := c.Set(c.Root(), surface); err != nil {
 			return err
 		}
@@ -217,29 +222,7 @@ func (m *Mod) Install(c *module.Context) error {
 	m.engine = core.NewEngine(store)
 	m.settings = store.Snapshot().Settings
 	m.applySettingsDraft(m.settings)
-	// View-only preferences ride in the settings document: fold state, sorts
-	// and filters survive a restart but never touch the core.
-	for key, value := range m.settings.UIState {
-		switch {
-		case strings.HasPrefix(key, "collapse."):
-			if value == "1" {
-				m.collapsed[strings.TrimPrefix(key, "collapse.")] = true
-			}
-		case key == "nodeSort":
-			m.nodeSort = value
-		case key == "hideUnavailable":
-			m.hideUnavailable = value == "1"
-		case key == "logSource":
-			switch value {
-			case "core", "gui":
-				m.logSource = value
-			default:
-				m.logSource = "all"
-			}
-		case key == "logLevelFilter":
-			m.logLevelFilter = value
-		}
-	}
+	m.restoreUI()
 
 	m.fetchResults = make(chan fetchResult, 8)
 	m.installResults = make(chan installResult, 1)
@@ -249,7 +232,6 @@ func (m *Mod) Install(c *module.Context) error {
 	m.dnsType = "A"
 	m.templates = make(map[string]module.HTMLNode, 5)
 	m.lists = make(map[string]module.HTMLNode, 4)
-	m.collapsed = make(map[string]bool)
 	for _, entry := range []struct{ id, template string }{
 		{"node-list", "row-template"},
 		{"quick-list", "quick-template"},
@@ -270,10 +252,10 @@ func (m *Mod) Install(c *module.Context) error {
 		m.lists[entry.id] = list
 		m.templates[entry.template] = template
 	}
-	for _, id := range []string{"quick-group-option-template", "dialog-option-template", "rule-type-option-template", "chart-column-template", "rate-line-template"} {
+	for _, id := range []string{"quick-group-option-template", "dialog-option-template", "rule-type-option-template", "chart-column-template", "list-empty-template"} {
 		option, ok := document.FindByID(id)
 		if !ok {
-			return fmt.Errorf("gclash: missing option template %q", id)
+			return fmt.Errorf("gclash: missing template %q", id)
 		}
 		m.templates[id] = option
 	}
@@ -396,10 +378,11 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 
 // Destroy stops the core and removes system side effects.
 func (m *Mod) Destroy(*module.Context) error {
+	err := m.ratePlot.texture.Dispose()
 	if m.engine == nil {
-		return nil
+		return err
 	}
-	return m.engine.Shutdown()
+	return errors.Join(err, m.engine.Shutdown())
 }
 
 // OnMessage handles DOM clicks and form value changes.
@@ -423,9 +406,12 @@ func (m *Mod) OnMessage(_ *module.Context, message module.Message) error {
 func (m *Mod) onClick(id string) error {
 	handled := true
 	switch id {
+	case "theme-light", "theme-dark":
+		m.setTheme(strings.TrimPrefix(id, "theme-"))
+		return nil
 	case "nav-overview":
 		m.showView("overview")
-	case "nav-nodes":
+	case "nav-nodes", "quick-import":
 		m.showView("nodes")
 	case "nav-subs":
 		m.showView("subscriptions")
@@ -869,12 +855,7 @@ func (m *Mod) importConfig() {
 	}
 	m.settings = m.store.Snapshot().Settings
 	m.applySettingsDraft(m.settings)
-	m.collapsed = make(map[string]bool)
-	for key, value := range m.settings.UIState {
-		if strings.HasPrefix(key, "collapse.") && value == "1" {
-			m.collapsed[strings.TrimPrefix(key, "collapse.")] = true
-		}
-	}
+	m.restoreUI()
 	if err := m.engine.Apply(); err != nil {
 		m.setStatus("备份已导入，但内核未能应用：" + err.Error())
 	} else {
@@ -885,9 +866,67 @@ func (m *Mod) importConfig() {
 	m.renderAll()
 }
 
+// restoreUI also runs after importing a settings backup.
+func (m *Mod) restoreUI() {
+	ui := m.settings.UIState
+	m.collapsed = make(map[string]bool)
+	for key, value := range ui {
+		if strings.HasPrefix(key, "collapse.") && value == "1" {
+			m.collapsed[strings.TrimPrefix(key, "collapse.")] = true
+		}
+	}
+	m.nodeSort = ui["nodeSort"]
+	m.hideUnavailable = ui["hideUnavailable"] == "1"
+	m.logSource = ui["logSource"]
+	if m.logSource != "core" && m.logSource != "gui" {
+		m.logSource = "all"
+	}
+	m.logLevelFilter = ui["logLevelFilter"]
+	m.renderTheme()
+}
+
+func (m *Mod) setTheme(theme string) {
+	if err := m.store.Update(func(state *core.State) error {
+		if state.Settings.UIState == nil {
+			state.Settings.UIState = make(map[string]string)
+		}
+		state.Settings.UIState["theme"] = theme
+		return nil
+	}); err != nil {
+		m.setStatus("主题保存失败：" + err.Error())
+		return
+	}
+	m.settings.UIState = m.store.Snapshot().Settings.UIState
+	m.renderTheme()
+	m.renderRateLines(m.engine.Snapshot())
+}
+
+func (m *Mod) renderTheme() {
+	theme := "light"
+	if m.settings.UIState["theme"] == "dark" {
+		theme = "dark"
+	}
+	if root, ok := m.document.FindByID("app"); ok {
+		root.SetAttribute("class", "app theme-"+theme)
+	}
+	for _, name := range []string{"light", "dark"} {
+		if button, ok := m.document.FindByID("theme-" + name); ok {
+			class := "pill"
+			if name == theme {
+				class += " active"
+			}
+			button.SetAttribute("class", class)
+			button.SetAttribute("aria-pressed", strconv.FormatBool(name == theme))
+		}
+	}
+}
+
 // persistUI stores the view-only preferences of the current session.
 func (m *Mod) persistUI() {
-	ui := make(map[string]string, len(m.collapsed)+4)
+	ui := make(map[string]string, len(m.collapsed)+5)
+	if theme := m.settings.UIState["theme"]; theme != "" {
+		ui["theme"] = theme
+	}
 	for label := range m.collapsed {
 		ui["collapse."+label] = "1"
 	}
@@ -2067,6 +2106,7 @@ func (m *Mod) renderNodeList() {
 	container.Clear()
 	m.delayCells = m.delayCells[:0]
 	m.nodeRows = m.nodeRows[:0]
+	container.SetHidden(len(state.Nodes) == 0)
 	if len(state.Nodes) == 0 {
 		// An empty list keeps the flat grid so the placeholder is centred in the
 		// page rather than inside a group.
@@ -2321,29 +2361,32 @@ func (m *Mod) renderQuickList() {
 	}
 	list.Clear()
 	selector, nodes := m.quickSelector(state.Settings, groups)
-	if len(nodes) == 0 {
+	if len(nodes) == 0 && state.Settings.Mode == core.ModeDirect {
+		nodes = []core.Node{{ID: "builtin:DIRECT", Name: "DIRECT", Type: "DIRECT"}}
+	}
+	empty := len(nodes) == 0
+	list.SetHidden(empty)
+	if hint, found := m.document.FindByID("quick-empty"); found {
+		hint.SetHidden(!empty)
+	}
+	if test, found := m.document.FindByID("quick-test"); found {
+		test.SetHidden(empty)
+	}
+	if group, found := m.document.FindByID("quick-group"); found {
+		group.SetHidden(len(groups) == 0)
 		if state.Settings.Mode == core.ModeDirect {
-			nodes = []core.Node{{ID: "builtin:DIRECT", Name: "DIRECT", Type: "DIRECT"}}
+			group.SetAttribute("disabled", "true")
 		} else {
-			list.Append(m.messageRow("添加节点后在这里快速切换"))
-			return
+			group.RemoveAttribute("disabled")
 		}
 	}
 	for _, node := range nodes {
 		item := m.quickRow(node, selector, active[selector])
 		list.Append(item.root)
 	}
-	if current := m.activeProxy(); current != "" {
-		if node, found := m.document.FindByID("active-proxy"); found {
-			node.SetText(current)
-		}
-	}
-	if state.Settings.Mode == core.ModeDirect {
-		if group, found := m.document.FindByID("quick-group"); found {
-			group.SetAttribute("disabled", "true")
-		}
-	} else if group, found := m.document.FindByID("quick-group"); found {
-		group.RemoveAttribute("disabled")
+	if node, found := m.document.FindByID("active-proxy"); found {
+		node.SetHidden(empty)
+		node.SetText(m.activeProxy())
 	}
 }
 
@@ -2355,7 +2398,7 @@ func (m *Mod) renderSubscriptionList() {
 	state := m.store.Snapshot()
 	list.Clear()
 	if len(state.Subscriptions) == 0 {
-		list.Append(m.subMessageRow("还没有订阅，粘贴订阅地址即可添加"))
+		list.Append(m.messageRow("还没有订阅，粘贴订阅地址即可添加"))
 		return
 	}
 	for index, sub := range state.Subscriptions {
@@ -2372,42 +2415,11 @@ func releaseIDs(nodes ...module.HTMLNode) {
 	}
 }
 
-// subMessageRow renders a placeholder in the subscription grid.
-func (m *Mod) subMessageRow(text string) module.HTMLNode {
-	item := m.templates["sub-template"].Clone()
-	item.RemoveAttribute("id")
-	item.SetAttribute("class", "sub-card placeholder-card")
-	for _, id := range []string{"row-state", "row-count", "row-url", "row-refresh", "row-delete", "row-toggle"} {
-		if node, found := item.FindByID(id); found {
-			node.SetHidden(true)
-		}
-	}
-	name, _ := item.FindByID("row-name")
-	name.SetText(text)
-	url, _ := item.FindByID("row-url")
-	state, _ := item.FindByID("row-state")
-	count, _ := item.FindByID("row-count")
-	pick, _ := item.FindByID("row-refresh")
-	del, _ := item.FindByID("row-delete")
-	releaseIDs(item, name, url, state, count, pick, del)
-	return item
-}
-
-// messageRow renders a single-line placeholder using the node row template.
+// messageRow spans the result grid without exposing inactive row controls.
 func (m *Mod) messageRow(text string) module.HTMLNode {
-	item := m.templates["row-template"].Clone()
-	item.SetAttribute("class", "node-card placeholder-card")
-	for _, id := range []string{"row-dot", "row-type", "row-delay", "row-select"} {
-		if node, found := item.FindByID(id); found {
-			node.SetHidden(true)
-		}
-	}
-	name, _ := item.FindByID("row-name")
-	name.SetText(text)
-	dot, _ := item.FindByID("row-dot")
-	kind, _ := item.FindByID("row-type")
-	delay, _ := item.FindByID("row-delay")
-	releaseIDs(item, dot, kind, delay, name)
+	item := m.templates["list-empty-template"].Clone()
+	item.RemoveAttribute("id")
+	item.SetText(text)
 	return item
 }
 
@@ -2670,91 +2682,36 @@ func (m *Mod) renderRateChart(status core.Status) {
 	if !hasTemplate {
 		return
 	}
-	peak := ratePeak(status.History)
-	if empty, found := m.document.FindByID("rate-chart-empty"); found {
-		hasTraffic := slices.ContainsFunc(status.History, func(sample core.HistorySample) bool {
-			return sample.Up > 0 || sample.Down > 0
-		})
-		empty.SetHidden(hasTraffic)
-	}
-	chart.Clear()
+	start := time.Now().Add(-core.HistorySpan)
 	samples := status.History
-	if len(samples) == 0 {
-		samples = []core.HistorySample{{}}
+	for len(samples) > 0 && samples[0].At.Before(start) {
+		samples = samples[1:]
 	}
+	peak := ratePeak(samples)
+	chart.Clear()
+	hasTraffic := false
 	for _, sample := range samples {
+		if sample.Up == 0 && sample.Down == 0 {
+			continue
+		}
+		hasTraffic = true
 		bar := column.Clone()
 		bar.RemoveAttribute("id")
-		bar.SetAttribute("style", fmt.Sprintf("--up:%.1f%%;--down:%.1f%%",
-			float64(sample.Up)/float64(peak)*100, float64(sample.Down)/float64(peak)*100))
+		// Each pair represents one second. Anchor the newest pair inside the plot.
+		right := max(0, 100*(1-sample.At.Sub(start).Seconds()/core.HistorySpan.Seconds()))
+		bar.SetAttribute("style", fmt.Sprintf("right:%.2f%%", min(98.4, right)))
+		up, _ := bar.FindByID("bar-up")
+		down, _ := bar.FindByID("bar-down")
+		releaseIDs(up, down)
+		up.SetAttribute("style", fmt.Sprintf("height:%.2f%%", float64(sample.Up)/float64(peak)*100))
+		down.SetAttribute("style", fmt.Sprintf("height:%.2f%%", float64(sample.Down)/float64(peak)*100))
 		chart.Append(bar)
 	}
-	if node, ok := m.document.FindByID("rate-chart-max"); ok {
-		node.SetText("峰值 " + formatRate(peak) + "/s")
+	if empty, found := m.document.FindByID("rate-chart-empty"); found {
+		empty.SetHidden(hasTraffic)
 	}
-}
-
-// renderRateLines paints two time-based curves in the sidebar. Every sample is
-// placed at its real position inside zashboard's 60-second window, so a sparse
-// or delayed stats response still produces a faithful timeline.
-func (m *Mod) renderRateLines(status core.Status) {
-	template, hasTemplate := m.templates["rate-line-template"]
-	if !hasTemplate {
-		return
-	}
-	segments, ok := m.document.FindByID("rate-segments")
-	if !ok {
-		return
-	}
-	segments.Clear()
-	samples := status.History
-	if len(samples) == 0 {
-		samples = []core.HistorySample{{At: time.Now(), Up: status.UploadRate, Down: status.DownloadRate}}
-	}
-	now := time.Now()
-	start := now.Add(-core.HistorySpan)
-	peak := ratePeak(samples)
-	const width, height = 160.0, 54.0
-	const baseline = 52.0
-	const usable = 48.0
-	point := func(sample core.HistorySample, value int64) (float64, float64) {
-		at := sample.At
-		if at.IsZero() {
-			at = now
-		}
-		x := math.Max(0, math.Min(width, at.Sub(start).Seconds()/core.HistorySpan.Seconds()*width))
-		y := baseline - math.Max(0, math.Min(1, float64(value)/float64(peak)))*usable
-		return x, math.Max(2, math.Min(height, y))
-	}
-	lines := 0
-	for index := 1; index < len(samples); index++ {
-		previous, current := samples[index-1], samples[index]
-		for _, series := range []struct {
-			name     string
-			previous int64
-			current  int64
-		}{
-			{"up", previous.Up, current.Up},
-			{"down", previous.Down, current.Down},
-		} {
-			x1, y1 := point(previous, series.previous)
-			x2, y2 := point(current, series.current)
-			dx, dy := x2-x1, y2-y1
-			length := math.Hypot(dx, dy)
-			if length < .1 {
-				continue
-			}
-			line := template.Clone()
-			line.RemoveAttribute("id")
-			line.SetAttribute("class", "rate-segment "+series.name)
-			line.SetAttribute("style", fmt.Sprintf("left:%.2fpx;top:%.2fpx;width:%.2fpx;transform:rotate(%.2fdeg)",
-				x1, y1, length, math.Atan2(dy, dx)*180/math.Pi))
-			segments.Append(line)
-			lines++
-		}
-	}
-	if node, ok := m.document.FindByID("rate-empty"); ok {
-		node.SetHidden(lines > 0)
+	if node, found := m.document.FindByID("rate-chart-max"); found {
+		node.SetText("刻度上限 " + formatRate(peak) + "/s")
 	}
 }
 
@@ -2765,8 +2722,15 @@ func (m *Mod) refreshStatus() {
 			node.SetText(value)
 		}
 	}
-	set("up-rate", "↑ "+formatRate(status.UploadRate)+"/s")
-	set("down-rate", "↓ "+formatRate(status.DownloadRate)+"/s")
+	setRate := func(direction, arrow string, rate int64) {
+		label := formatRate(rate) + "/s"
+		value, unit, _ := strings.Cut(label, " ")
+		set(direction+"-rate", arrow+" "+label)
+		set("overview-"+direction, value)
+		set("overview-"+direction+"-unit", unit)
+	}
+	setRate("up", "↑", status.UploadRate)
+	setRate("down", "↓", status.DownloadRate)
 	m.renderRateChart(status)
 	m.renderRateLines(status)
 	// The memory figure is the resident size of the mihomo process, not of the
@@ -3177,12 +3141,12 @@ func (m *Mod) setDialogStatus(text string) {
 
 // ruleRow is one rendered line of the merged rule list.
 type ruleRow struct {
-	root   module.HTMLNode
-	order  module.HTMLNode
-	kind   module.HTMLNode
-	policy module.HTMLNode
-	origin module.HTMLNode
-	del    module.HTMLNode
+	root    module.HTMLNode
+	order   module.HTMLNode
+	kind    module.HTMLNode
+	details module.HTMLNode
+	origin  module.HTMLNode
+	del     module.HTMLNode
 }
 
 // ruleRowHandle pairs one rendered row root with the data needed to act on a
@@ -3461,18 +3425,17 @@ func (m *Mod) ruleRow(index int, entry core.RuleEntry) (module.HTMLNode, int) {
 	item := ruleRow{root: m.templates["rule-row-template"].Clone()}
 	item.order, _ = item.root.FindByID("rule-order")
 	item.kind, _ = item.root.FindByID("rule-kind")
-	item.policy, _ = item.root.FindByID("rule-policy-cell")
+	item.details, _ = item.root.FindByID("rule-details")
 	item.origin, _ = item.root.FindByID("rule-origin")
 	item.del, _ = item.root.FindByID("rule-delete")
-	payload, _ := item.root.FindByID("rule-payload")
 
-	kind, target, outbound := splitRule(entry.Rule)
+	kind, details, _ := strings.Cut(entry.Rule, ",")
+	kind = strings.TrimSpace(kind)
 	item.order.SetText(strconv.Itoa(index + 1))
 	item.kind.SetText(kind)
-	payload.SetText(target)
-	item.policy.SetText(outbound)
+	item.details.SetText(strings.TrimSpace(details))
 	if entry.Origin == core.RuleOriginMatch {
-		payload.SetAttribute("class", "rule-rule rule-match")
+		item.details.SetAttribute("class", "rule-rule rule-match")
 	}
 	label := entry.Origin
 	switch entry.Origin {
@@ -3488,12 +3451,11 @@ func (m *Mod) ruleRow(index int, entry core.RuleEntry) (module.HTMLNode, int) {
 		label = "终止"
 	}
 	item.origin.SetText(label)
-	tooltip := entry.Rule
 	item.root.RemoveAttribute("id")
-	payload.SetAttribute("title", tooltip)
+	item.details.SetAttribute("title", entry.Rule)
 	item.kind.SetAttribute("title", kind)
 	item.origin.SetAttribute("title", label)
-	releaseIDs(item.order, item.kind, item.policy, item.origin, payload)
+	releaseIDs(item.order, item.kind, item.details, item.origin)
 	extraIndex := -1
 	if entry.Origin == core.RuleOriginExtra && entry.Index >= 0 {
 		extraIndex = entry.Index
@@ -3506,22 +3468,6 @@ func (m *Mod) ruleRow(index int, entry core.RuleEntry) (module.HTMLNode, int) {
 		item.del.SetHidden(true)
 	}
 	return item.root, extraIndex
-}
-
-// splitRule splits "TYPE,payload,outbound[,options]" into its three visible
-// fields. A rule with fewer parts keeps the remaining cells empty.
-func splitRule(rule string) (kind, payload, outbound string) {
-	parts := strings.Split(rule, ",")
-	if len(parts) > 0 {
-		kind = strings.TrimSpace(parts[0])
-	}
-	if len(parts) > 1 {
-		payload = strings.TrimSpace(parts[1])
-	}
-	if len(parts) > 2 {
-		outbound = strings.TrimSpace(parts[2])
-	}
-	return kind, payload, outbound
 }
 
 // formatBytes uses zashboard's decimal prettyBytesHelper notation for totals.
