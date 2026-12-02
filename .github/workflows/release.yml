@@ -108,9 +108,14 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          # The Windows runner already has WiX 3 (candle/light) on PATH; Onix
-          # uses it to produce the MSI. MinGW supplies the CGO toolchain.
           choco install mingw --version=13.2.0 -y --no-progress
+          # Onix packages the MSI with the WiX CLI.
+          $wixPath = Join-Path $env:RUNNER_TEMP 'wix'
+          dotnet tool install wix --version 5.0.2 --tool-path $wixPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $wixPath 'wix.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wixPath >> $env:GITHUB_PATH
 
       - name: Install Linux packaging tool
         if: matrix.platform == 'linux'
