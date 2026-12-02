@@ -20,7 +20,7 @@ concurrency:
 
 env:
   GO_VERSION: '1.27.3'
-  ONIX_VERSION: 'v0.1.7'
+  ONIX_VERSION: 'v0.4.0'
   NFPM_VERSION: 'v2.43.0'
 
 jobs:
