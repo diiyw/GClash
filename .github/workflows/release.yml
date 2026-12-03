@@ -33,11 +33,13 @@ jobs:
     steps:
       - name: Resolve tag
         id: meta
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
-          tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+          tag="$TAG"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Unsupported release tag: $tag" >&2
             exit 1
           fi
@@ -62,17 +64,17 @@ jobs:
           - name: Windows MSI
             runner: windows-2025
             platform: windows
-            format: msi
+            format: portable
             arch: ''
-          - name: macOS Intel DMG
+          - name: macOS Intel
             runner: macos-15-intel
             platform: macos
-            format: dmg
+            format: app
             arch: amd64
-          - name: macOS Apple Silicon DMG
+          - name: macOS Apple Silicon
             runner: macos-15
             platform: macos
-            format: dmg
+            format: app
             arch: arm64
     steps:
       - name: Check out release tag
@@ -109,7 +111,7 @@ jobs:
         shell: pwsh
         run: |
           choco install mingw --version=13.2.0 -y --no-progress
-          # Onix packages the MSI with the WiX CLI.
+          # Package the Onix portable build with WiX.
           $wixPath = Join-Path $env:RUNNER_TEMP 'wix'
           dotnet tool install wix --version 5.0.2 --tool-path $wixPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -130,9 +132,12 @@ jobs:
       # Branch/PR tests run the full suite in ci.yml.
 
       - name: Build release package
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
+          printf '%s\n' "$RELEASE_TAG" > core/app-version.txt
           go build -o "${{ runner.temp }}/gclash-build" ./tools/ci
           args=(-platform "${{ matrix.platform }}" -package "${{ matrix.format }}")
           if [ -n "${{ matrix.arch }}" ]; then
@@ -178,24 +183,24 @@ jobs:
             "dist/linux/GClash_${VERSION}_amd64.deb"
           dpkg-deb -c "dist/linux/GClash_${VERSION}_amd64.deb" >/dev/null
 
-      - name: Rename Windows installer
+      - name: Build Windows installer
         if: matrix.platform == 'windows'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          mv dist/windows/GClash.msi "dist/windows/GClash_${VERSION}_x64.msi"
+          $stage = Join-Path $env:RUNNER_TEMP 'msi-payload'
+          Expand-Archive dist/windows/GClash-windows-amd64.zip $stage
+          $payload = Join-Path $stage 'GClash'
+          $numeric = $env:VERSION.Split('-')[0]
+          wix build -arch x64 -d "Version=$numeric" -d "Payload=$payload" -o "dist/windows/GClash_${env:VERSION}_x64.msi" scripts/gclash.wxs
 
-      - name: Rename macOS installer
+      - name: Build macOS installers
         if: matrix.platform == 'macos'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mv dist/macos/GClash.dmg \
-            "dist/macos/GClash_${VERSION}_${{ matrix.arch }}.dmg"
+          ARCH: ${{ matrix.arch }}
+        run: scripts/package-macos.sh "$VERSION" "$ARCH"
 
       - name: Collect installer
         shell: bash
@@ -203,7 +208,7 @@ jobs:
           set -euo pipefail
           mkdir -p release
           find dist -maxdepth 2 -type f \
-            \( -name 'GClash_*.deb' -o -name 'GClash_*.msi' -o -name 'GClash_*.dmg' \) \
+            \( -name 'GClash_*.deb' -o -name 'GClash_*.msi' -o -name 'GClash_*.dmg' -o -name 'GClash_*.pkg' \) \
             -exec cp {} release/ \;
           find release -maxdepth 1 -type f | grep -q .
 
@@ -231,7 +236,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release
-          sha256sum GClash_*.deb GClash_*.msi GClash_*.dmg >SHA256SUMS
+          sha256sum GClash_*.deb GClash_*.msi GClash_*.dmg GClash_*.pkg >SHA256SUMS
           test -s SHA256SUMS
 
       - name: Publish ${{ needs.prepare.outputs.tag }}
@@ -249,15 +254,17 @@ jobs:
             echo
             echo "- Linux (amd64): \`GClash_${VERSION}_amd64.deb\` (\`sudo apt install ./...\`)"
             echo "- Windows (x64): \`GClash_${VERSION}_x64.msi\`"
-            echo "- macOS (Intel): \`GClash_${VERSION}_amd64.dmg\`"
-            echo "- macOS (Apple Silicon): \`GClash_${VERSION}_arm64.dmg\`"
+            echo "- macOS (Intel): \`GClash_${VERSION}_amd64.pkg\` 或 DMG"
+            echo "- macOS (Apple Silicon): \`GClash_${VERSION}_arm64.pkg\` 或 DMG"
             echo
             echo "校验文件：\`SHA256SUMS\`。首次启动时 GClash 会自动下载对应平台的 mihomo 内核。"
           } >"$notes"
           if gh release view "${{ needs.prepare.outputs.tag }}" >/dev/null 2>&1; then
             gh release upload "${{ needs.prepare.outputs.tag }}" release/* --clobber
           else
-            gh release create "${{ needs.prepare.outputs.tag }}" release/* \
+            flags=()
+            if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "${{ needs.prepare.outputs.tag }}" release/* "${flags[@]}" \
               --verify-tag \
               --title "$title" --notes-file "$notes"
           fi

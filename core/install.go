@@ -26,15 +26,18 @@ const ReleaseAPIEnv = "GCLASH_RELEASE_API"
 
 // asset is one downloadable file of a release.
 type asset struct {
-	Name string `json:"name"`
-	URL  string `json:"browser_download_url"`
-	Size int64  `json:"size"`
+	Name   string `json:"name"`
+	URL    string `json:"browser_download_url"`
+	Size   int64  `json:"size"`
+	Digest string `json:"digest"`
 }
 
 // release is the subset of the GitHub release document GClash needs.
 type release struct {
-	Tag    string  `json:"tag_name"`
-	Assets []asset `json:"assets"`
+	Tag        string  `json:"tag_name"`
+	Draft      bool    `json:"draft"`
+	Prerelease bool    `json:"prerelease"`
+	Assets     []asset `json:"assets"`
 }
 
 // InstallState is what the UI renders while the core is being fetched.
@@ -272,19 +275,23 @@ func sameVersion(a, b string) bool {
 
 // latest fetches the release document.
 func (i *Installer) latest(ctx context.Context) (release, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, i.apiURL, nil)
+	return fetchRelease(ctx, i.client, i.apiURL, "mihomo")
+}
+
+func fetchRelease(ctx context.Context, client *http.Client, url, name string) (release, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return release{}, err
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("User-Agent", "GClash")
-	response, err := i.client.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
-		return release{}, fmt.Errorf("无法获取 mihomo 版本信息：%w", err)
+		return release{}, fmt.Errorf("无法获取 %s 版本信息：%w", name, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return release{}, fmt.Errorf("无法获取 mihomo 版本信息：HTTP %d", response.StatusCode)
+		return release{}, fmt.Errorf("无法获取 %s 版本信息：HTTP %d", name, response.StatusCode)
 	}
 	var document release
 	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&document); err != nil {

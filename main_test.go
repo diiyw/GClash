@@ -448,6 +448,11 @@ func TestSidebarWithoutCoreBinary(t *testing.T) {
 // openUI loads the real project without opening a window.
 func openUI(t *testing.T) (*ecs.World, ecs.Entity, *module.Runtime) {
 	t.Helper()
+	return openUIWithHost(t, nil)
+}
+
+func openUIWithHost(t *testing.T, host *module.Host) (*ecs.World, ecs.Entity, *module.Runtime) {
+	t.Helper()
 	source := os.DirFS(".")
 	plan, err := project.CompileProject(source, ".")
 	if err != nil {
@@ -459,7 +464,9 @@ func openUI(t *testing.T) (*ecs.World, ecs.Entity, *module.Runtime) {
 	}
 	world := ecs.NewWorld()
 	world.InsertResource(input.NewState())
-	runtime, err := module.New[OnixContentProfile](world, plan, registry, OnixModuleOptions(source))
+	options := OnixModuleOptions(source)
+	options.Host = host
+	runtime, err := module.New[OnixContentProfile](world, plan, registry, options)
 	if err != nil {
 		t.Fatal(err)
 	}

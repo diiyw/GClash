@@ -61,7 +61,7 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .rule-controls { display: flex; align-items: center; gap: 5px; }
 .rule-controls .switch { width: 34px; height: 20px; }
 .rule-controls .switch .knob { width: 14px; height: 14px; }
-.rule-controls .switch.on .knob { left: 17px; }
+.rule-controls .switch.on .knob { left: 16.5px; }
 .rule-interval { padding: 3px 5px; border-radius: 5px; font-size: 10px; color: #2459b1; white-space: nowrap; }
 .rule-interval:hover { background: #e9f1ff; }
 /* The dialog covers the whole window (.app is the positioning root), so the
@@ -103,7 +103,7 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .sub-card.disabled { opacity: .62; }
 .sub-card .switch { width: 34px; height: 20px; flex: 0 0 auto; }
 .sub-card .switch .knob { width: 14px; height: 14px; }
-.sub-card .switch.on .knob { left: 17px; }
+.sub-card .switch.on .knob { left: 16.5px; }
 .sub-card.failed { border-color: #d8a49c; }
 .sub-card.active { border-color: #7ca5df; background: #e9f1ff; }
 .sub-card.active .sub-name { color: #2459a0; }
@@ -135,11 +135,12 @@ h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
 .pill:hover { background: #d9e3f0; }
 .pill.active { background: #ffffff; color: #2459b1; box-shadow: 0 1px 3px rgba(24,48,80,.12); }
 
-/* switches */
-.switch { width: 44px; height: 24px; border-radius: 12px; background: #c1ccdb; position: relative; }
-.switch .knob { position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 9px; background: #ffffff; }
+/* The half-pixel rim softens the arcs. With the track border, a 2.5px
+   inset keeps the knob 3px from the outer edge. */
+.switch { width: 44px; height: 24px; border: 0.5px solid rgba(255,255,255,.35); border-radius: 12px; background: #c1ccdb; position: relative; }
+.switch .knob { position: absolute; left: 2.5px; top: 2.5px; width: 18px; height: 18px; border: 0.5px solid rgba(255,255,255,.6); border-radius: 9px; background: #ffffff; }
 .switch.on { background: #2459b1; }
-.switch.on .knob { left: 23px; background: #ffffff; }
+.switch.on .knob { left: 22.5px; }
 .switch-label { font-size: 12px; color: #17273e; }
 .takeover-card .switch-label { margin-right: 2px; }
 .takeover-card .status-line { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -400,7 +401,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .theme-dark .ghost:hover, .theme-dark .group-head:hover, .theme-dark .node-card.clickable:not(.active):hover {
   background: #2a3c54; border-color: #607da2;
 }
-.theme-dark .switch { background: #455771; }
+.theme-dark .switch { background: #455771; border-color: rgba(16,25,39,.22); }
 .theme-dark .switch.on { background: #80aeff; }
 .theme-dark .pills { background: #152032; border-color: #35455b; }
 .theme-dark .pill { color: #b8c8dc; }
@@ -467,6 +468,13 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   </aside>
 
   <main class="content" aria-label="GClash 控制面板">
+    <div id="app-update-banner" class="notice" hidden>
+      <span id="app-update-message" role="status"></span>
+      <div id="app-update-progress" class="progress" role="progressbar" aria-label="安装包下载进度" aria-valuemin="0" aria-valuemax="100" style="width:140px" hidden><i id="app-update-bar"></i></div>
+      <span class="spacer"></span>
+      <button id="app-update-later" class="ghost" style="height:28px">稍后</button>
+      <button id="app-update-action" class="primary" style="height:28px">下载更新</button>
+    </div>
     <div id="core-banner" class="notice" hidden>
       <span id="core-banner-text">未检测到 mihomo 内核</span>
       <span class="spacer"></span>
@@ -665,6 +673,10 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       <div class="view-head">
         <div><h1>设置</h1><p class="sub">端口、面板与延迟测试参数</p></div>
         <div class="row"><button id="set-save" class="primary">保存并应用</button></div>
+      </div>
+      <div class="card">
+        <div class="row"><h2 style="margin:0">GClash 更新</h2><span id="app-version" class="status-line"></span><span class="spacer"></span><button id="app-update-check" class="ghost">检查更新</button></div>
+        <span id="app-update-status" class="status-line" role="status"></span>
       </div>
       <div class="card theme-setting">
         <h2>外观主题</h2>

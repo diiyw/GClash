@@ -1,0 +1,34 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="GClash" Manufacturer="GClash" Version="$(Version)" Language="1033"
+           Scope="perMachine" UpgradeCode="D7E192BB-FC54-428F-B880-291043DFCAE1">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of GClash is already installed." />
+    <!-- The original Onix MSI used a fixed ProductVersion of 1.0.0. -->
+    <Upgrade Id="934EC993-3B0F-5B22-99CD-46E27A5A7D28">
+      <UpgradeVersion Maximum="1.0.0" IncludeMaximum="yes" Property="LEGACYGCLASH" />
+    </Upgrade>
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="GClash" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="GClash" />
+    </StandardDirectory>
+    <Feature Id="MainFeature" Title="GClash" Level="1">
+      <Component Id="DesktopApp" Directory="INSTALLFOLDER" Guid="*">
+        <File Id="GClashExe" Source="$(Payload)\GClash.exe" KeyPath="yes">
+          <Shortcut Id="ApplicationStartMenuShortcut" Directory="ApplicationProgramsFolder"
+                    Name="GClash" WorkingDirectory="INSTALLFOLDER" Advertise="yes" />
+        </File>
+        <RemoveFolder Id="StartMenuCleanup" Directory="ApplicationProgramsFolder" On="uninstall" />
+      </Component>
+      <Files Directory="INSTALLFOLDER" Include="$(Payload)\**">
+        <Exclude Files="$(Payload)\GClash.exe" />
+      </Files>
+    </Feature>
+    <!-- The client UI sequence runs in the initiating user's desktop session. -->
+    <CustomAction Id="LaunchGClash" FileRef="GClashExe" ExeCommand="" Return="asyncNoWait" />
+    <InstallUISequence>
+      <Custom Action="LaunchGClash" After="ExecuteAction" Condition="NOT Installed AND NOT REMOVE" />
+    </InstallUISequence>
+  </Package>
+</Wix>

@@ -40,9 +40,10 @@ type row struct {
 
 // Mod owns the UI state of one GClash window.
 type Mod struct {
-	store    *core.Store
-	engine   *core.Engine
-	ratePlot ratePlot
+	store     *core.Store
+	engine    *core.Engine
+	ratePlot  ratePlot
+	appUpdate appUpdate
 
 	document  module.HTMLNode
 	templates map[string]module.HTMLNode
@@ -266,6 +267,7 @@ func (m *Mod) Install(c *module.Context) error {
 	} else {
 		m.setStatus(err.Error())
 	}
+	m.initAppUpdate(c)
 	m.renderCoreVersion()
 	if node, ok := document.FindByID("config-path"); ok {
 		node.SetText("配置：" + store.Path())
@@ -296,6 +298,7 @@ func (m *Mod) Install(c *module.Context) error {
 // background subscription refreshes. Everything the counters need comes from
 // the core's REST API, so a stat refresh is one background request.
 func (m *Mod) Update(c *module.Context, _ module.Tick) error {
+	m.pollAppUpdate()
 	drained := false
 	m.pollRulePointer(c)
 	m.pollNodePointer(c)
@@ -378,6 +381,9 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 
 // Destroy stops the core and removes system side effects.
 func (m *Mod) Destroy(*module.Context) error {
+	if m.appUpdate.cancel != nil {
+		m.appUpdate.cancel()
+	}
 	err := m.ratePlot.texture.Dispose()
 	if m.engine == nil {
 		return err
@@ -406,6 +412,9 @@ func (m *Mod) OnMessage(_ *module.Context, message module.Message) error {
 func (m *Mod) onClick(id string) error {
 	handled := true
 	switch id {
+	case "app-update-check", "app-update-action", "app-update-later":
+		m.appUpdateAction(id)
+		return nil
 	case "theme-light", "theme-dark":
 		m.setTheme(strings.TrimPrefix(id, "theme-"))
 		return nil

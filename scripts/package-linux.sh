@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Repack Onix's Linux portable release as an installable Debian package.
 set -euo pipefail
 
@@ -36,6 +37,17 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+# Interactive sudo apt installs can launch into the invoking user's desktop.
+# In-app updates already relaunch from their original session after dpkg exits.
+if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_UID:-0}" != 0 ] && [ -z "${PKEXEC_UID:-}" ] &&
+   [ "${DEBIAN_FRONTEND:-}" != noninteractive ] && [ -S "/run/user/$SUDO_UID/bus" ]; then
+  if runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="/run/user/$SUDO_UID" \
+       systemctl --user --quiet is-active graphical-session.target &&
+     ! pgrep -u "$SUDO_UID" -x GClash >/dev/null; then
+    runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="/run/user/$SUDO_UID" \
+      systemd-run --user --quiet --collect /usr/lib/gclash/GClash || true
+  fi
 fi
 POSTINST
 cat >"$stage/preremove.sh" <<'PRERM'
