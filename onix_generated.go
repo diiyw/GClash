@@ -45,7 +45,7 @@ func OnixInstallSystems(app *onix.App) error {
 	return nil
 }
 
-type OnixContentProfile = module.WithContent[module.WithContent[module.Render2D, module.LayoutContent], module.HTMLContent]
+type OnixContentProfile = module.WithContent[module.WithContent[module.BaseContent, module.LayoutContent], module.HTMLContent]
 
 type OnixRasterImageDecoder = graphics.ImageDecoderSet[graphics.NoImageDecoder, graphics.NoImageDecoder, graphics.NoImageDecoder, graphics.NoImageDecoder, graphics.NoImageDecoder]
 type OnixImageDecoder = graphics.ImageDecoderWith[OnixRasterImageDecoder, graphicssvg.Decoder]

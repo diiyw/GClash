@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	appui "gclash/resources/app"
+	"gclash/internal/overview"
 
 	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/module"
@@ -40,7 +40,7 @@ func main() {
 	if err := OnixInstallSystems(app); err != nil {
 		panic(err)
 	}
-	if err := app.AddSystem(onix.StageRender, appui.OverviewLatencySystem()); err != nil {
+	if err := app.AddSystem(onix.StageRender, overview.OverviewLatencySystem()); err != nil {
 		panic(err)
 	}
 	if err := app.OpenModuleWindow(plan.Spec, source, windowsvg.Decoder[windowsvg.Size128]{}); err != nil {

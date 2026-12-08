@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 
 	"gclash/core"
-	appui "gclash/resources/app"
+	"gclash/internal/overview"
 
 	"github.com/onix-engine/onix/ecs"
 	"github.com/onix-engine/onix/font"
@@ -307,7 +307,7 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 	}
 	rt.SyncScopes()
 	ui.SetHTMLSelectOpen(world, nodeControl, true)
-	if err := appui.OverviewLatencySystem().Run(world); err != nil {
+	if err := overview.OverviewLatencySystem().Run(world); err != nil {
 		t.Fatal(err)
 	}
 	checkSpan := func(text scene.Text2D, want string) scene.TextSpan2D {

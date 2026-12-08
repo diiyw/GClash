@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"gclash/core"
+	"gclash/internal/overview"
 
 	"github.com/onix-engine/onix/font"
 	"github.com/onix-engine/onix/input"
@@ -121,7 +122,7 @@ type Mod struct {
 	overviewGroup     string
 	overviewSelector  core.CoreProxy
 	overviewText      scene.Text2D
-	overviewLatency   overviewLatency
+	overviewLatency   overview.Latency
 	overviewNodeWidth float32
 	// logSource filters the log view: "all", "core" or "gui".
 	logSource           string
@@ -1029,8 +1030,8 @@ func (m *Mod) setTheme(theme string) {
 
 func (m *Mod) renderTheme() {
 	theme := "light"
-	m.overviewLatency.dark = m.settings.UIState["theme"] == "dark"
-	if m.overviewLatency.dark {
+	m.overviewLatency.Dark = m.settings.UIState["theme"] == "dark"
+	if m.overviewLatency.Dark {
 		theme = "dark"
 	}
 	if root, ok := m.document.FindByID("app"); ok {
@@ -1800,7 +1801,7 @@ func (m *Mod) renderOverviewSelect(id string, values []string, selected, placeho
 			width = box.Width
 			m.overviewNodeWidth = box.Width
 		}
-		m.overviewLatency.options = make(map[string]overviewLatencyLabel, len(values))
+		m.overviewLatency.Options = make(map[string]overview.LatencyLabel, len(values))
 	}
 	selectNode.Clear()
 	for _, value := range values {
@@ -1810,8 +1811,8 @@ func (m *Mod) renderOverviewSelect(id string, values []string, selected, placeho
 		label := displayEmoji(value)
 		if node := byName[value]; node != nil {
 			reading := m.overviewNodeLabel(node, width, downloadColumn)
-			label = reading.text
-			m.overviewLatency.options[value] = reading
+			label = reading.Text
+			m.overviewLatency.Options[value] = reading
 			option.SetAttribute("title", value)
 		}
 		option.SetText(label)
@@ -1831,7 +1832,7 @@ func overviewDownloadText(node *core.Node) string {
 	return "↓ " + downloadText(node.DownloadRate, "未测")
 }
 
-func (m *Mod) overviewNodeLabel(node *core.Node, width, downloadColumn float32) overviewLatencyLabel {
+func (m *Mod) overviewNodeLabel(node *core.Node, width, downloadColumn float32) overview.LatencyLabel {
 	delay := delayText(node.Delay, "未测")
 	download := overviewDownloadText(node)
 	name := strings.TrimSpace(strings.ReplaceAll(displayEmoji(node.Name), "\n", " "))
@@ -1854,9 +1855,9 @@ func (m *Mod) overviewNodeLabel(node *core.Node, width, downloadColumn float32) 
 	const space = "\u00a0"
 	start := len(name) + len(space)
 	end := start + len(delay)
-	return overviewLatencyLabel{
-		text: name + space + delay + space + download, start: start, end: end, delay: node.Delay,
-		spacing: [2]scene.TextInlineObject2D{
+	return overview.LatencyLabel{
+		Text: name + space + delay + space + download, Start: start, End: end, Delay: node.Delay,
+		Spacing: [2]scene.TextInlineObject2D{
 			{Start: len(name), End: start, Width: max(overviewReadingGap, nameEnd-m.overviewTextWidth(name)), Height: 1},
 			{Start: end, End: end + len(space), Width: downloadColumn - m.overviewTextWidth(download), Height: 1},
 		},
@@ -3024,20 +3025,15 @@ func downloadText(rate int64, untested string) string {
 	}
 }
 
-const (
-	fastDelayLimit = 200
-	slowDelayLimit = 500
-)
-
 func delayClass(delay int) string {
 	switch {
 	case delay < 0:
 		return "delay dead"
 	case delay == 0:
 		return "delay"
-	case delay < fastDelayLimit:
+	case delay < overview.FastDelayLimit:
 		return "delay fast"
-	case delay < slowDelayLimit:
+	case delay < overview.SlowDelayLimit:
 		return "delay"
 	default:
 		return "delay slow"
@@ -3642,7 +3638,7 @@ func (m *Mod) updateWindowLayout(c *module.Context) {
 		}
 		m.viewport = viewport
 	}
-	if m.currentView == "overview" && len(m.overviewLatency.options) > 0 {
+	if m.currentView == "overview" && len(m.overviewLatency.Options) > 0 {
 		if node, ok := m.document.FindByID("overview-node"); ok {
 			if box, ok := node.Bounds(); ok && box.Width > 0 && box.Width != m.overviewNodeWidth {
 				state := m.store.Snapshot()

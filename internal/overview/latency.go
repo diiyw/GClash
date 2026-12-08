@@ -1,4 +1,4 @@
-package app
+package overview
 
 import (
 	"slices"
@@ -10,17 +10,22 @@ import (
 	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
-type overviewLatency struct {
-	options map[string]overviewLatencyLabel
-	dark    bool
+type Latency struct {
+	Options map[string]LatencyLabel
+	Dark    bool
 }
 
-type overviewLatencyLabel struct {
-	text       string
-	start, end int // UTF-8 byte offsets of the delay within the native label.
-	delay      int
-	spacing    [2]scene.TextInlineObject2D
+type LatencyLabel struct {
+	Text       string
+	Start, End int // UTF-8 byte offsets of the delay within the native label.
+	Delay      int
+	Spacing    [2]scene.TextInlineObject2D
 }
+
+const (
+	FastDelayLimit = 200
+	SlowDelayLimit = 500
+)
 
 // OverviewLatencySystem aligns and colors the native select's readings after UI reconciliation.
 // Onix flattens each option into a single text run before drawing it.
@@ -54,20 +59,20 @@ func OverviewLatencySystem() ecs.SystemConfig {
 
 func styleOverviewLatency(world *ecs.World, control *htmlui.Control, index int, pointer *scene.InputState2D, text ecs.ComponentAccess[scene.Text2D]) {
 	value := text.Ref()
-	if model, ok := world.Get[*overviewLatency](control.Owner); ok && index >= 0 && index < len(control.Options) {
-		if reading, ok := model.options[control.Options[index].Value]; ok && reading.text == value.Value {
-			lightText := model.dark
+	if model, ok := world.Get[*Latency](control.Owner); ok && index >= 0 && index < len(control.Options) {
+		if reading, ok := model.Options[control.Options[index].Value]; ok && reading.Text == value.Value {
+			lightText := model.Dark
 			if pointer != nil {
 				// Selected and pressed rows use the deep blue native highlight.
 				// The brighter hover background uses the darker foregrounds.
 				lightText = pointer.Pressed || index == control.Selected || (lightText && !pointer.Hovered)
 			}
-			span := scene.TextSpan2D{Start: reading.start, End: reading.end, Color: overviewDelayColor(reading.delay, lightText)}
+			span := scene.TextSpan2D{Start: reading.Start, End: reading.End, Color: overviewDelayColor(reading.Delay, lightText)}
 			if len(value.Spans) != 1 || value.Spans[0] != span {
 				text.Mut().Spans = []scene.TextSpan2D{span}
 			}
-			if !slices.Equal(value.InlineObjects, reading.spacing[:]) {
-				text.Mut().InlineObjects = reading.spacing[:]
+			if !slices.Equal(value.InlineObjects, reading.Spacing[:]) {
+				text.Mut().InlineObjects = reading.Spacing[:]
 			}
 			return
 		}
@@ -83,11 +88,11 @@ func styleOverviewLatency(world *ecs.World, control *htmlui.Control, index int, 
 func overviewDelayColor(delay int, lightText bool) graphics.ColorRGBA {
 	var dark, light graphics.ColorRGBA
 	switch {
-	case delay < 0 || delay >= slowDelayLimit:
+	case delay < 0 || delay >= SlowDelayLimit:
 		dark, light = graphics.ColorFromRGB(79, 10, 13), graphics.ColorFromRGB(255, 226, 224)
 	case delay == 0:
 		dark, light = graphics.ColorFromRGB(32, 40, 51), graphics.ColorFromRGB(226, 234, 242)
-	case delay < fastDelayLimit:
+	case delay < FastDelayLimit:
 		dark, light = graphics.ColorFromRGB(0, 43, 30), graphics.ColorFromRGB(182, 252, 221)
 	default:
 		dark, light = graphics.ColorFromRGB(6, 39, 84), graphics.ColorFromRGB(210, 235, 255)
