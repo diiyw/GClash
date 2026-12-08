@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -55,14 +54,21 @@ func ParseRules(body []byte) ([]string, error) {
 }
 
 func normalizeRule(rule string) (string, error) {
-	parts := strings.Split(rule, ",")
+	first, _, _ := strings.Cut(rule, ",")
+	kind := strings.ToUpper(strings.TrimSpace(first))
+	var parts []string
+	switch kind {
+	case "AND", "OR", "NOT", "SUB-RULE":
+		parts = splitLogicalRule(rule)
+	default:
+		parts = strings.Split(rule, ",")
+	}
 	if len(parts) < 2 {
 		return "", fmt.Errorf("invalid rule %q", rule)
 	}
 	for index := range parts {
 		parts[index] = strings.TrimSpace(parts[index])
 	}
-	kind := strings.ToUpper(parts[0])
 	actionIndex := 2
 	if kind == "MATCH" || kind == "FINAL" {
 		actionIndex = 1
@@ -273,6 +279,10 @@ type RuleEntry struct {
 // the evaluation order: public sources, subscription rules, hand-written rules,
 // the local-network fallback and finally the terminal MATCH.
 func RuleEntries(state State) []RuleEntry {
+	return ruleEntries(state, publicRuleProviders(state))
+}
+
+func ruleEntries(state State, publicProviders map[string]ruleProvider) []RuleEntry {
 	entries := make([]RuleEntry, 0, 32)
 	add := func(origin, source string, rules []string) {
 		for _, rule := range rules {
@@ -299,7 +309,7 @@ func RuleEntries(state State) []RuleEntry {
 		if !sub.Enabled {
 			continue
 		}
-		add(RuleOriginSubscription, SubscriptionLabel(sub), trimmedRules(sub.Rules))
+		add(RuleOriginSubscription, SubscriptionLabel(sub), subscriptionRules(sub, publicProviders))
 	}
 	for index, rule := range state.Settings.ExtraRules {
 		rule = strings.TrimSpace(rule)
@@ -341,18 +351,6 @@ func SubscriptionLabel(sub Subscription) string {
 	return "订阅"
 }
 
-// rulesForState combines hand-written settings with enabled public sources.
-// Downloaded rules take precedence over the local-network fallback, and every
-// MATCH from a source is removed so the application's terminal MATCH stays last.
-func rulesForState(state State) []string {
-	entries := RuleEntries(state)
-	combined := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		combined = append(combined, entry.Rule)
-	}
-	return combined
-}
-
 // trimmedRules drops blank lines and foreign terminal MATCH entries.
 func trimmedRules(rules []string) []string {
 	out := make([]string, 0, len(rules))
@@ -364,52 +362,6 @@ func trimmedRules(rules []string) []string {
 		out = append(out, rule)
 	}
 	return out
-}
-
-// writeRuleProviders renders the rule-providers block. MRS sources are plain
-// http providers the core fetches itself; updates go through the core's own
-// PUT /providers/rules/:name endpoint.
-func writeRuleProviders(builder *strings.Builder, state State) {
-	providers := make([]string, 0, len(state.RuleSources))
-	entries := make([]RuleSubscription, 0, len(state.RuleSources))
-	for _, source := range state.RuleSources {
-		if !source.Enabled || !mrsSource(source) {
-			continue
-		}
-		name := providerNameForSource(source)
-		duplicate := false
-		for _, existing := range providers {
-			if existing == name {
-				duplicate = true
-				break
-			}
-		}
-		if duplicate {
-			continue
-		}
-		providers = append(providers, name)
-		entries = append(entries, source)
-	}
-	if len(providers) == 0 {
-		return
-	}
-	order := make([]int, len(providers))
-	for index := range order {
-		order[index] = index
-	}
-	sort.SliceStable(order, func(i, j int) bool { return providers[order[i]] < providers[order[j]] })
-	builder.WriteString("rule-providers:\n")
-	for _, index := range order {
-		source := entries[index]
-		name := providers[index]
-		fmt.Fprintf(builder, "  %s:\n", name)
-		builder.WriteString("    type: http\n")
-		fmt.Fprintf(builder, "    url: %s\n", quoteIfNeeded(source.URL))
-		fmt.Fprintf(builder, "    format: mrs\n")
-		fmt.Fprintf(builder, "    behavior: %s\n", mrsProviderBehavior(name))
-		fmt.Fprintf(builder, "    interval: %d\n", intervalSeconds(source))
-		builder.WriteString("    path: ./rules/" + name + ".mrs\n")
-	}
 }
 
 // intervalSeconds converts the source's update period to the provider's

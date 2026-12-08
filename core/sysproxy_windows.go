@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"strings"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -17,7 +18,7 @@ const (
 var wininet = windows.NewLazySystemDLL("wininet.dll")
 
 // setSystemProxy writes the WinINet proxy settings used by most browsers.
-func setSystemProxy(host string, port int, enable bool, bypass string) error {
+func setSystemProxy(host string, port int, enable bool, bypass []string) error {
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE)
 	if err != nil {
 		return fmt.Errorf("gclash: open internet settings: %w", err)
@@ -30,16 +31,13 @@ func setSystemProxy(host string, port int, enable bool, bypass string) error {
 		return notifyProxyChanged()
 	}
 	value := fmt.Sprintf("%s:%d", host, port)
-	if err := key.SetDWordValue(proxyKey, 1); err != nil {
-		return err
-	}
 	if err := key.SetStringValue(proxyServerKey, value); err != nil {
 		return err
 	}
-	if bypass == "" {
-		bypass = "localhost;127.*;10.*;172.16.*;192.168.*"
+	if err := key.SetStringValue(proxyOverrideKey, strings.Join(bypass, ";")); err != nil {
+		return err
 	}
-	if err := key.SetStringValue(proxyOverrideKey, bypass); err != nil {
+	if err := key.SetDWordValue(proxyKey, 1); err != nil {
 		return err
 	}
 	return notifyProxyChanged()

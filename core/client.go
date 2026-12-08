@@ -287,6 +287,7 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 type CoreConfig struct {
 	Mode      string `json:"mode"`
 	MixedPort int    `json:"mixed-port"`
+	AllowLan  bool   `json:"allow-lan"`
 	Tun       struct {
 		Enable bool `json:"enable"`
 	} `json:"tun"`

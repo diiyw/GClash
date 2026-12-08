@@ -1,12 +1,18 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
+	"time"
+	"unicode"
 )
 
 // sysProxyState persists the system proxy that GClash installed so a crash
@@ -32,20 +38,7 @@ func newSysProxyState(storePath string) *sysProxyState {
 
 // sync aligns the persisted record with the settings the user keeps, and
 // clears a proxy that a crashed session left behind.
-func (s *sysProxyState) sync(store *Store) {
-	settings := store.Snapshot().Settings
-	s.mu.Lock()
-	s.current = settings.SystemProxy
-	s.mu.Unlock()
-	if settings.SystemProxy {
-		return
-	}
-	s.clearStale()
-}
-
-// clearStale removes a system proxy installed by a previous session that is no
-// longer enabled in the persisted settings.
-func (s *sysProxyState) clearStale() {
+func (s *sysProxyState) sync(enabled bool) {
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		return
@@ -54,10 +47,10 @@ func (s *sysProxyState) clearStale() {
 	if json.Unmarshal(data, &record) != nil || !record.Enabled {
 		return
 	}
-	if err := setSystemProxy("", 0, false, ""); err != nil {
-		return
+	s.mark(true)
+	if !enabled && setSystemProxy("", 0, false, nil) == nil {
+		_ = s.record(false, "", 0, "")
 	}
-	s.record(false, "", 0)
 }
 
 // mark records the switch without touching the operating system, which is what
@@ -74,32 +67,212 @@ func (s *sysProxyState) enabled() bool {
 	return s.current
 }
 
-func (e *Engine) applySystemProxy(enabled bool, port int) error {
-	if !enabled {
-		if err := e.proxy.record(false, "", 0); err != nil {
-			return err
+func (e *Engine) applySystemProxy(settings Settings) error {
+	if !e.Enabled {
+		e.proxy.mark(settings.SystemProxy)
+		return nil
+	}
+	if !settings.SystemProxy && !e.proxy.enabled() {
+		return nil
+	}
+	host, port := "", 0
+	var entries []string
+	if settings.SystemProxy {
+		host, port = "127.0.0.1", settings.MixedPort
+		entries = systemProxyBypassForOS(runtime.GOOS, settings.ProxyBypassEntries())
+	}
+	if err := setSystemProxy(host, port, settings.SystemProxy, entries); err != nil {
+		// Enabling may have updated some settings before the OS reported an error.
+		if settings.SystemProxy && !e.proxy.enabled() {
+			err = errors.Join(err, setSystemProxy("", 0, false, nil))
 		}
-		return setSystemProxy("", 0, false, "")
-	}
-	host := "127.0.0.1"
-	if port <= 0 {
-		return errors.New("gclash: mixed port is not configured")
-	}
-	if err := setSystemProxy(host, port, true, ""); err != nil {
-		e.setError(err)
 		return err
 	}
-	return e.proxy.record(true, host, port)
+	return e.proxy.record(settings.SystemProxy, host, port, strings.Join(entries, ", "))
 }
 
-func (s *sysProxyState) record(enabled bool, host string, port int) error {
-	s.mu.Lock()
-	s.current = enabled
-	s.mu.Unlock()
-	record := sysProxyRecord{Enabled: enabled, Host: host, Port: port, Platform: runtime.GOOS}
+// ProxyBypassEntries loads one editable list. A nil list marks older settings
+// whose stored addresses were always appended to the defaults.
+func (s Settings) ProxyBypassEntries() []string {
+	if s.SystemProxyBypassList != nil {
+		return slices.Clone(s.SystemProxyBypassList)
+	}
+	entries := []string{"127.0.0.0/8", "::1", "192.168.0.0/16", "10.0.0.0/8",
+		"172.16.0.0/12", "169.254.0.0/16", "localhost", "*.localhost", "*.local"}
+	for _, entry := range splitProxyBypass(s.SystemProxyBypass) {
+		if !slices.Contains(entries, entry) {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+func systemProxyBypassForOS(goos string, entries []string) []string {
+	if goos != "windows" {
+		return entries
+	}
+	patterns := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		switch entry {
+		case "127.0.0.0/8":
+			entry = "127.*"
+		case "::1":
+			entry = "[::1]"
+		case "10.0.0.0/8":
+			entry = "10.*"
+		case "192.168.0.0/16":
+			entry = "192.168.*"
+		case "169.254.0.0/16":
+			entry = "169.254.*"
+		case "172.16.0.0/12":
+			for secondOctet := 16; secondOctet <= 31; secondOctet++ {
+				patterns = append(patterns, fmt.Sprintf("172.%d.*", secondOctet))
+			}
+			continue
+		}
+		patterns = append(patterns, entry)
+	}
+	return patterns
+}
+
+func (s *sysProxyState) record(enabled bool, host string, port int, bypass string) error {
+	s.mark(enabled)
+	record := sysProxyRecord{Enabled: enabled, Host: host, Port: port, Bypass: bypass, Platform: runtime.GOOS}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(s.path, data, 0o600)
+}
+
+func splitProxyBypass(value string) []string {
+	return strings.FieldsFunc(value, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；' || unicode.IsSpace(r)
+	})
+}
+
+// ParseSystemProxyBypass reads pasted bypass patterns in the system proxy form.
+func ParseSystemProxyBypass(value string) ([]string, error) {
+	entries := splitProxyBypass(value)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry, "-") || strings.ContainsAny(entry, "'\"\\\x00") {
+			return nil, fmt.Errorf("请输入有效的代理绕过地址（%s）", entry)
+		}
+	}
+	return entries, nil
+}
+
+// SetSystemProxy toggles the operating system proxy.
+func (e *Engine) SetSystemProxy(enabled bool) error {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if err := e.lifecycle.Err(); err != nil {
+		return err
+	}
+	if enabled && e.Enabled && !e.ProcessAlive() {
+		return errors.New("内核未运行，无法开启系统代理")
+	}
+	settings := e.store.Snapshot().Settings
+	previousChoice := settings.SystemProxy
+	previous := settings
+	previous.SystemProxy = e.proxy.enabled()
+	settings.SystemProxy = enabled
+	if err := e.applySystemProxy(settings); err != nil {
+		return errors.Join(err, e.applySystemProxy(previous))
+	}
+	save := func(enabled bool) error {
+		return e.store.Update(func(state *State) error {
+			state.Settings.SystemProxy = enabled
+			return nil
+		})
+	}
+	if err := save(enabled); err != nil {
+		return errors.Join(err, save(previousChoice), e.applySystemProxy(previous))
+	}
+	e.Log("info", "系统代理：%s", onOffText(enabled))
+	return nil
+}
+
+// SetSystemProxyOptions updates the mixed listener and the desktop bypass list.
+func (e *Engine) SetSystemProxyOptions(port int, allowLan bool, bypass string) error {
+	if port < 1 || port > 65535 {
+		return errors.New("混合端口应为 1 到 65535 之间的整数")
+	}
+	entries, err := ParseSystemProxyBypass(bypass)
+	if err != nil {
+		return err
+	}
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if err := e.lifecycle.Err(); err != nil {
+		return err
+	}
+	previous := e.store.Snapshot().Settings
+	settings := previous
+	settings.MixedPort = port
+	settings.AllowLan = allowLan
+	settings.SystemProxyBypass = ""
+	settings.SystemProxyBypassList = append([]string{}, entries...)
+	client := e.Client()
+	live := e.Enabled && client != nil && e.ProcessAlive()
+	changeListener := live && (port != previous.MixedPort || allowLan != previous.AllowLan)
+	changeProxy := live && settings.SystemProxy && (port != previous.MixedPort || !slices.Equal(entries, previous.ProxyBypassEntries()))
+	save := func(values Settings) error {
+		return e.store.Update(func(state *State) error {
+			state.Settings.MixedPort = values.MixedPort
+			state.Settings.AllowLan = values.AllowLan
+			state.Settings.SystemProxyBypass = values.SystemProxyBypass
+			state.Settings.SystemProxyBypassList = values.SystemProxyBypassList
+			return nil
+		})
+	}
+	if changeListener {
+		if err := e.patchMixedListener(client, settings); err != nil {
+			return errors.Join(err, e.patchMixedListener(client, previous))
+		}
+	}
+	if changeProxy {
+		err = e.applySystemProxy(settings)
+	}
+	if err == nil {
+		err = save(settings)
+		if err == nil {
+			_, err = e.writeConfig()
+		}
+		if err != nil {
+			err = errors.Join(err, save(previous))
+		}
+	}
+	if err != nil {
+		if changeListener {
+			err = errors.Join(err, e.patchMixedListener(client, previous))
+		}
+		if changeProxy {
+			err = errors.Join(err, e.applySystemProxy(previous))
+		}
+		return err
+	}
+	if changeListener {
+		e.mu.Lock()
+		e.appliedPort = port
+		e.mu.Unlock()
+	}
+	e.Log("info", "已保存系统代理设置（混合端口 %d）", port)
+	return nil
+}
+
+func (e *Engine) patchMixedListener(client *Client, settings Settings) error {
+	ctx, cancel := context.WithTimeout(e.lifecycle, 10*time.Second)
+	defer cancel()
+	if err := client.PatchConfigs(ctx, map[string]any{"mixed-port": settings.MixedPort, "allow-lan": settings.AllowLan}); err != nil {
+		return err
+	}
+	config, err := client.Configs(ctx)
+	if err != nil {
+		return err
+	}
+	if config.MixedPort != settings.MixedPort || config.AllowLan != settings.AllowLan {
+		return fmt.Errorf("内核未能应用混合端口 %d，请检查端口占用和内核日志", settings.MixedPort)
+	}
+	return nil
 }

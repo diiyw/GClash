@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,14 +33,15 @@ type Node struct {
 	Name string `json:"name"`
 	// Original is the provider name, which survives a user rename and keys the
 	// subscription's Renames map.
-	Original string         `json:"original,omitempty"`
-	Type     string         `json:"type"`
-	Server   string         `json:"server"`
-	Port     int            `json:"port"`
-	Config   map[string]any `json:"config,omitempty"`
-	SubID    string         `json:"subId,omitempty"`
-	Delay    int            `json:"delay"`
-	Created  time.Time      `json:"created"`
+	Original     string         `json:"original,omitempty"`
+	Type         string         `json:"type"`
+	Server       string         `json:"server"`
+	Port         int            `json:"port"`
+	Config       map[string]any `json:"config,omitempty"`
+	SubID        string         `json:"subId,omitempty"`
+	Delay        int            `json:"delay"`
+	DownloadRate int64          `json:"downloadRate,omitempty"`
+	Created      time.Time      `json:"created"`
 }
 
 // renameNode returns the user label for a provider node name.
@@ -141,16 +143,17 @@ func urlHost(raw string) string {
 // Subscription is a remote proxy list source.
 type Subscription struct {
 	// Rules holds the rules the subscription document itself shipped; they are
-	// applied after the local-network fallback of the generated config.
-	Rules     []string  `json:"rules,omitempty"`
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	URL       string    `json:"url"`
-	Enabled   bool      `json:"enabled"`
-	Interval  int       `json:"interval"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	LastError string    `json:"lastError,omitempty"`
-	NodeCount int       `json:"nodeCount"`
+	// applied before the local-network fallback of the generated config.
+	Rules         []string                `json:"rules,omitempty"`
+	RuleProviders map[string]ruleProvider `json:"ruleProviders,omitempty"`
+	ID            string                  `json:"id"`
+	Name          string                  `json:"name"`
+	URL           string                  `json:"url"`
+	Enabled       bool                    `json:"enabled"`
+	Interval      int                     `json:"interval"`
+	UpdatedAt     time.Time               `json:"updatedAt"`
+	LastError     string                  `json:"lastError,omitempty"`
+	NodeCount     int                     `json:"nodeCount"`
 	// Upload, Download, TrafficTotal and ExpireAt come from the server's
 	// Subscription-Userinfo header: the quota the plan offers and when it ends.
 	Upload       int64     `json:"upload,omitempty"`
@@ -201,17 +204,20 @@ type RuleSubscription struct {
 
 // Settings are the user-visible switches of the core.
 type Settings struct {
-	Mode         Mode   `json:"mode"`
-	SystemProxy  bool   `json:"systemProxy"`
-	Tun          bool   `json:"tun"`
-	MixedPort    int    `json:"mixedPort"`
-	Controller   string `json:"controller"`
-	Secret       string `json:"secret"`
-	AllowLan     bool   `json:"allowLan"`
-	IPv6         bool   `json:"ipv6"`
-	UnifiedDelay bool   `json:"unifiedDelay"`
-	// TunStack is the TUN stack the core should use: gvisor, system or mixed.
-	TunStack    string `json:"tunStack,omitempty"`
+	Mode                  Mode        `json:"mode"`
+	SystemProxy           bool        `json:"systemProxy"`
+	Tun                   bool        `json:"tun"`
+	MixedPort             int         `json:"mixedPort"`
+	Controller            string      `json:"controller"`
+	Secret                string      `json:"secret"`
+	AllowLan              bool        `json:"allowLan"`
+	IPv6                  bool        `json:"ipv6"`
+	UnifiedDelay          bool        `json:"unifiedDelay"`
+	SystemProxyBypass     string      `json:"systemProxyBypass,omitempty"` // Legacy additional entries.
+	SystemProxyBypassList []string    `json:"systemProxyBypassList,omitzero"`
+	TunStack              string      `json:"tunStack,omitempty"`
+	TunOptions            *TunOptions `json:"tunOptions,omitempty"`
+
 	LogLevel    string `json:"logLevel"`
 	TestURL     string `json:"testUrl"`
 	TestTimeout int    `json:"testTimeout"`
@@ -339,11 +345,7 @@ func (s *Store) normalize() {
 	if s.state.Settings.LogLevel == "" {
 		s.state.Settings.LogLevel = defaults.LogLevel
 	}
-	switch s.state.Settings.TunStack {
-	case "gvisor", "system", "mixed":
-	default:
-		s.state.Settings.TunStack = "mixed"
-	}
+	s.state.Settings.TunStack = s.state.Settings.TunStackOrDefault()
 	switch s.state.Settings.Mode {
 	case ModeRule, ModeGlobal, ModeDirect:
 	default:
@@ -432,6 +434,11 @@ func (s *Store) Snapshot() State {
 
 func (s State) clone() State {
 	copyState := s
+	copyState.Settings.SystemProxyBypassList = slices.Clone(s.Settings.SystemProxyBypassList)
+	if s.Settings.TunOptions != nil {
+		options := s.Settings.EffectiveTunOptions()
+		copyState.Settings.TunOptions = &options
+	}
 	copyState.Nodes = make([]Node, len(s.Nodes))
 	for index, node := range s.Nodes {
 		copyState.Nodes[index] = node.clone()
@@ -454,10 +461,11 @@ func (s State) clone() State {
 			copyState.Settings.GroupSelections[group] = selected
 		}
 	}
-	for index := range s.Subscriptions {
-		if s.Subscriptions[index].Rules != nil {
-			copyState.Subscriptions[index].Rules = append([]string(nil), s.Subscriptions[index].Rules...)
+	for index, sub := range s.Subscriptions {
+		if sub.Rules != nil {
+			copyState.Subscriptions[index].Rules = append([]string(nil), sub.Rules...)
 		}
+		copyState.Subscriptions[index].RuleProviders = cloneRuleProviders(sub.RuleProviders)
 	}
 	return copyState
 }
@@ -608,7 +616,7 @@ func (s *Store) SetSubscriptionFileName(id, file string) error {
 // TunStackOrDefault returns the configured TUN stack, falling back to mixed.
 func (s Settings) TunStackOrDefault() string {
 	switch s.TunStack {
-	case "gvisor", "system", "mixed":
+	case "gvisor", "system", "mixed", "mips":
 		return s.TunStack
 	}
 	return "mixed"
@@ -692,6 +700,11 @@ func (s *Store) ReplaceSubscriptionNodes(id string, nodes []Node) error {
 // ReplaceSubscriptionNodesWithGroups also stores the subscription's proxy
 // groups, keeping only members that are part of this node set.
 func (s *Store) ReplaceSubscriptionNodesWithGroups(id string, nodes []Node, groups []Group, rules []string) error {
+	return s.replaceSubscriptionDocument(id, parsedSubscription{nodes: nodes, groups: groups, rules: rules})
+}
+
+func (s *Store) replaceSubscriptionDocument(id string, document parsedSubscription) error {
+	nodes, groups := document.nodes, document.groups
 	return s.Update(func(state *State) error {
 		kept := make([]Node, 0, len(state.Nodes)+len(nodes))
 		for _, node := range state.Nodes {
@@ -743,7 +756,8 @@ func (s *Store) ReplaceSubscriptionNodesWithGroups(id string, nodes []Node, grou
 				state.Subscriptions[index].NodeCount = len(nodes)
 				state.Subscriptions[index].LastError = ""
 				state.Subscriptions[index].Groups = groups
-				state.Subscriptions[index].Rules = rules
+				state.Subscriptions[index].Rules = document.rules
+				state.Subscriptions[index].RuleProviders = document.ruleProviders
 			}
 		}
 		return nil
@@ -1065,6 +1079,11 @@ func ParseSubscription(body []byte) ([]Node, error) {
 // ParseSubscriptionDocument is ParseSubscription plus the proxy-groups and the
 // rules the document shipped.
 func ParseSubscriptionDocument(body []byte) ([]Node, []Group, []string, error) {
+	document, err := parseSubscriptionDocument(body)
+	return document.nodes, document.groups, document.rules, err
+}
+
+func parseSubscriptionDocument(body []byte) (parsedSubscription, error) {
 	trimmed := strings.TrimSpace(string(body))
 	if strings.HasPrefix(trimmed, "{") || strings.Contains(trimmed, "proxies:") {
 		return parseProxyDocument(body)
@@ -1086,7 +1105,7 @@ func ParseSubscriptionDocument(body []byte) ([]Node, []Group, []string, error) {
 		nodes = append(nodes, node)
 	}
 	if len(nodes) == 0 {
-		return nil, nil, nil, fmt.Errorf("gclash: subscription contains no usable node")
+		return parsedSubscription{}, fmt.Errorf("gclash: subscription contains no usable node")
 	}
-	return nodes, nil, nil, nil
+	return parsedSubscription{nodes: nodes}, nil
 }

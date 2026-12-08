@@ -2,8 +2,15 @@ package core
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,6 +36,207 @@ func freePort(t *testing.T) int {
 	}
 	defer listener.Close()
 	return listener.Addr().(*net.TCPAddr).Port
+}
+
+func TestDownloadsUseRequestedNodes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts mihomo processes")
+	}
+	t.Setenv(CoreBinaryEnv, coreBinary(t))
+	reached := make(chan string, 2)
+	nodeServer := func(name string, status string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodConnect {
+				t.Errorf("expected upstream CONNECT, got %s", r.Method)
+				return
+			}
+			select {
+			case reached <- name:
+			default:
+				t.Error("unexpected extra connection")
+			}
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = rw.WriteString("HTTP/1.1 200 Connection established\r\n\r\n")
+			_ = rw.Flush()
+			request, err := http.ReadRequest(rw.Reader)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if request.URL.Path != "/download" {
+				t.Errorf("download path: %s", request.URL.Path)
+			}
+			_, _ = fmt.Fprintf(rw, "HTTP/1.1 %s\r\nContent-Length: 1024\r\n\r\n", status)
+			_, _ = rw.WriteString(strings.Repeat("x", 1024))
+			_ = rw.Flush()
+		}))
+	}
+	good := nodeServer("good", "200 OK")
+	defer good.Close()
+	bad := nodeServer("bad", "502 Bad Gateway")
+	defer bad.Close()
+
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *State) error {
+		state.Settings.MixedPort = freePort(t)
+		state.Settings.Controller = "127.0.0.1:" + itoa(freePort(t))
+		state.Settings.Mode = ModeDirect
+		for _, node := range []struct {
+			name   string
+			server *httptest.Server
+		}{{"good / 节点", good}, {"bad", bad}} {
+			port := node.server.Listener.Addr().(*net.TCPAddr).Port
+			state.Nodes = append(state.Nodes, Node{
+				ID: node.name, Name: node.name, Type: "http", Server: "127.0.0.1", Port: port,
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store)
+	t.Cleanup(func() { _ = engine.Shutdown() })
+	if err := engine.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	before := engine.GroupName()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rates, err := engine.testDownloads(ctx, []string{"good / 节点", "bad", "DIRECT"}, "http://example.invalid/download", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rates["good / 节点"] <= 0 || rates["bad"] != -1 || len(rates) != 2 {
+		t.Fatalf("unexpected results: %v", rates)
+	}
+	var requests []string
+	for len(reached) > 0 {
+		requests = append(requests, <-reached)
+	}
+	if !slices.Equal(requests, []string{"good", "bad"}) {
+		t.Fatalf("unexpected upstream requests: %v", requests)
+	}
+
+	if engine.GroupName() != before || engine.Snapshot().Mode != ModeDirect {
+		t.Fatal("download test modified the live routing")
+	}
+
+	stopped, stop := context.WithCancel(ctx)
+	defer stop()
+	rates, err = engine.testDownloads(stopped, []string{"good / 节点", "bad"}, "http://example.invalid/download", func(completed, total int) {
+		if completed != 1 || total != 2 {
+			t.Errorf("unexpected progress: %d/%d", completed, total)
+		}
+		stop()
+	})
+	if !errors.Is(err, context.Canceled) || len(rates) != 1 || rates["good / 节点"] <= 0 {
+		t.Fatalf("cancelled results = %v, error = %v", rates, err)
+	}
+}
+
+func TestSubscriptionRuleProvidersReload(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a mihomo process")
+	}
+	t.Setenv(CoreBinaryEnv, coreBinary(t))
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := DefaultSettings()
+	settings.MixedPort = freePort(t)
+	settings.Controller = "127.0.0.1:" + itoa(freePort(t))
+	if err := store.SetSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/claude.yaml" {
+			_, _ = fmt.Fprintln(w, "payload:\n  - claude.example")
+			return
+		}
+		_, _ = fmt.Fprintln(w, `proxies:
+  - {name: local, type: socks5, server: 127.0.0.1, port: 1080}
+proxy-groups:
+  - {name: Claude, type: select, proxies: [local, DIRECT]}
+rules:
+  - RULE-SET,claude,Claude
+  - AND,((RULE-SET,claude),(RULE-SET,inline)),Claude
+  - RULE-SET,missing,Claude
+  - NOT,((RULE-SET,missing)),Claude
+rule-providers:
+  claude:
+    type: http
+    behavior: domain
+    url: http://`+r.Host+`/claude.yaml
+    path: ./subscription-cache/claude.yaml
+  inline: {type: inline, behavior: domain, payload: [example.com]}
+  missing: {type: file, behavior: domain, path: ./missing.yaml}`)
+	}))
+	defer server.Close()
+	id, err := store.AddSubscription(Subscription{
+		URL: server.URL, Enabled: true, Rules: []string{"RULE-SET,claude,Claude"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store)
+	t.Cleanup(func() { _ = engine.Shutdown() })
+	if err := engine.Apply(); err != nil {
+		t.Fatalf("apply legacy cache: %v", err)
+	}
+	pid, err := os.ReadFile(engine.pidPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.RefreshSubscription(context.Background(), id); err != nil {
+		t.Fatalf("refresh subscription: %v", err)
+	}
+	reopened, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := reopened.Snapshot()
+	sub := state.Subscriptions[0]
+	if len(sub.RuleProviders) != 2 {
+		t.Fatalf("providers after reopen: %#v", sub.RuleProviders)
+	}
+	if config, err := BuildConfig(state); err != nil || config != engine.Config() {
+		t.Fatalf("routing changed after reopen: %v", err)
+	}
+	claude := subscriptionRuleProviderName(sub, "claude")
+	inline := subscriptionRuleProviderName(sub, "inline")
+	if config := engine.Config(); !strings.Contains(config, "RULE-SET,"+claude+",Claude") ||
+		!strings.Contains(config, "AND,((RULE-SET,"+claude+"),(RULE-SET,"+inline+")),Claude") ||
+		strings.Contains(config, ",missing)") || strings.Contains(config, ",missing,") {
+		t.Fatalf("generated rules did not resolve subscription providers:\n%s", config)
+	}
+	providers := engine.CoreRuleProviders()
+	if providers[claude].RuleCount != 1 || providers[inline].RuleCount != 1 {
+		log, _ := os.ReadFile(engine.LogPath())
+		t.Fatalf("providers were not loaded: %#v\n%s", providers, log)
+	}
+	if err := store.SetSubscriptionEnabled(id, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Apply(); err != nil {
+		t.Fatalf("disable subscription: %v", err)
+	}
+	if providers := engine.CoreRuleProviders(); len(providers) != 0 {
+		t.Fatalf("disabled subscription still has providers: %#v", providers)
+	}
+	if after, err := os.ReadFile(engine.pidPath()); err != nil || string(after) != string(pid) {
+		t.Fatalf("refresh or disable restarted mihomo: %q -> %q, %v", pid, after, err)
+	}
 }
 
 // TestEngineRunsSeparateProcess checks the whole external process flow: the
@@ -161,6 +369,87 @@ func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("condition was not met in time")
+}
+
+func TestShutdownCancelsReloadAndPreventsRestart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the child process")
+	}
+	t.Setenv("GCLASH_NO_CORE", "")
+	t.Setenv("GSETTINGS_BACKEND", "memory")
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(store.Dir(), "fake-core")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reloading := make(chan struct{})
+	releaseReload := make(chan struct{})
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			_, _ = w.Write([]byte(`{"version":"v9.9.9"}`))
+		case "/proxies":
+			_, _ = w.Write([]byte(`{"proxies":{}}`))
+		case "/configs":
+			close(reloading)
+			<-releaseReload
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer controller.Close()
+	defer close(releaseReload)
+	settings := DefaultSettings()
+	settings.CoreBinary = binary
+	settings.Controller = strings.TrimPrefix(controller.URL, "http://")
+	if err := store.SetSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store)
+	t.Cleanup(func() { _ = engine.Shutdown() })
+	if err := engine.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	pid := engine.proc.command.Process.Pid
+	reloadDone := make(chan error, 1)
+	go func() { reloadDone <- engine.Apply() }()
+	select {
+	case <-reloading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("core reload did not reach the controller")
+	}
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- engine.Shutdown() }()
+	select {
+	case err := <-shutdownDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown waited for the blocked reload")
+	}
+	select {
+	case err := <-reloadDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("reload after shutdown started = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reload was not canceled")
+	}
+	for _, apply := range []func() error{engine.Apply, engine.RestartCore} {
+		if err := apply(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("restart after shutdown = %v, want context.Canceled", err)
+		}
+	}
+	if engine.ProcessAlive() || pidAlive(pid) {
+		t.Fatalf("core process %d survived shutdown", pid)
+	}
+	if _, err := os.Stat(engine.pidPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("PID file after shutdown = %v, want os.ErrNotExist", err)
+	}
 }
 
 func itoa(value int) string { return strconv.Itoa(value) }

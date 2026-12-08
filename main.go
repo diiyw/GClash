@@ -1,6 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"os"
+	"os/signal"
+	"syscall"
+
+	appui "gclash/resources/app"
+
 	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
@@ -32,13 +40,26 @@ func main() {
 	if err := OnixInstallSystems(app); err != nil {
 		panic(err)
 	}
+	if err := app.AddSystem(onix.StageRender, appui.OverviewLatencySystem()); err != nil {
+		panic(err)
+	}
 	if err := app.OpenModuleWindow(plan.Spec, source, windowsvg.Decoder[windowsvg.Size128]{}); err != nil {
 		panic(err)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	if _, err := app.LoadModules[OnixContentProfile](plan, registry, OnixModuleOptions(source)); err != nil {
 		panic(err)
 	}
-	if err := app.Run(); err != nil {
+	// Check for termination on the window thread, including while minimized.
+	application := &onix.Application{BetweenFrames: ctx.Err}
+	if err := application.Add(app, nil); err != nil {
+		app.Destroy()
+		panic(err)
+	}
+	stopWake := context.AfterFunc(ctx, app.RequestRender)
+	defer stopWake()
+	if err := application.Run(); err != nil && !errors.Is(err, context.Canceled) {
 		panic(err)
 	}
 }

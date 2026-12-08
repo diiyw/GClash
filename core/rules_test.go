@@ -143,7 +143,12 @@ func TestBuildConfigRuleOrder(t *testing.T) {
 			{Enabled: true, Rules: []string{"DOMAIN-SUFFIX,public.example,GCLASH"}},
 		},
 		Subscriptions: []Subscription{
-			{Enabled: true, Rules: []string{"DOMAIN-SUFFIX,sub.example,DIRECT", "MATCH,REJECT"}},
+			{Enabled: true, Rules: []string{
+				"RULE-SET,claude,GCLASH",
+				"NOT,((RULE-SET,claude)),DIRECT",
+				"DOMAIN-SUFFIX,sub.example,DIRECT",
+				"MATCH,REJECT",
+			}},
 			{Enabled: false, Rules: []string{"DOMAIN-SUFFIX,suboff.example,DIRECT"}},
 		},
 	}
@@ -170,8 +175,8 @@ func TestBuildConfigRuleOrder(t *testing.T) {
 		}
 	}
 	for _, rule := range document.Rules {
-		if strings.Contains(rule, "suboff.example") {
-			t.Fatal("disabled subscription reached the config")
+		if strings.Contains(rule, "suboff.example") || strings.Contains(rule, "claude") {
+			t.Fatalf("disabled or unavailable rule reached the config: %q", rule)
 		}
 	}
 	if document.Rules[len(document.Rules)-1] != "MATCH,GCLASH" {

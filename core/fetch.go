@@ -33,34 +33,35 @@ type SubscriptionUserInfo struct {
 // FetchSubscriptionDocument also returns the proxy-groups the document shipped,
 // which nodes may reference through dialer-proxy.
 func FetchSubscriptionDocument(ctx context.Context, sub Subscription) ([]Node, []Group, error) {
-	nodes, groups, _, _, _, err := downloadSubscription(ctx, sub)
-	return nodes, groups, err
+	document, _, _, err := downloadSubscription(ctx, sub)
+	return document.nodes, document.groups, err
 }
 
 // downloadSubscription fetches the document and reports the file name the
 // server gave it, which is what the subscription is labelled with.
-func downloadSubscription(ctx context.Context, sub Subscription) ([]Node, []Group, []string, string, SubscriptionUserInfo, error) {
+func downloadSubscription(ctx context.Context, sub Subscription) (parsedSubscription, string, SubscriptionUserInfo, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sub.URL, nil)
 	if err != nil {
-		return nil, nil, nil, "", SubscriptionUserInfo{}, err
+		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
 	}
 	request.Header.Set("User-Agent", "GClash/1.0 (mihomo)")
 	response, err := fetchClient.Do(request)
 	if err != nil {
-		return nil, nil, nil, "", SubscriptionUserInfo{}, err
+		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, nil, nil, "", SubscriptionUserInfo{}, fmt.Errorf("gclash: subscription %s returned HTTP %d", sub.Name, response.StatusCode)
+		return parsedSubscription{}, "", SubscriptionUserInfo{}, fmt.Errorf("gclash: subscription %s returned HTTP %d", sub.Name, response.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
 	if err != nil {
-		return nil, nil, nil, "", SubscriptionUserInfo{}, err
+		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
 	}
-	nodes, groups, rules, err := ParseSubscriptionDocument(body)
+	document, err := parseSubscriptionDocument(body)
 	if err != nil {
-		return nil, nil, nil, "", SubscriptionUserInfo{}, err
+		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
 	}
+	nodes, groups := document.nodes, document.groups
 	for index := range nodes {
 		// Original keeps the provider name so a user rename survives the next
 		// refresh; Name is what the UI and the core see.
@@ -77,7 +78,7 @@ func downloadSubscription(ctx context.Context, sub Subscription) ([]Node, []Grou
 		}
 	}
 	info := parseSubscriptionUserinfo(response.Header.Get("Subscription-Userinfo"))
-	return nodes, groups, rules, documentName(response, sub), info, nil
+	return document, documentName(response, sub), info, nil
 }
 
 // parseSubscriptionUserinfo reads the quota header most subscription servers
@@ -151,6 +152,19 @@ func (e *Engine) RefreshDueSubscriptions(now time.Time) (updated, failed int) {
 	return updated, failed
 }
 
+type subscriptionRefresh struct {
+	started time.Time
+	count   int
+}
+
+// SubscriptionRefreshStarted returns the start of the active refresh, or zero
+// when the subscription is idle.
+func (e *Engine) SubscriptionRefreshStarted(id string) time.Time {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.refreshes[id].started
+}
+
 // RefreshSubscription downloads the subscription and stores its nodes.
 func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, error) {
 	state := e.store.Snapshot()
@@ -165,7 +179,30 @@ func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, er
 	if !found {
 		return nil, fmt.Errorf("gclash: subscription %s does not exist", id)
 	}
-	nodes, groups, rules, file, info, err := downloadSubscription(ctx, target)
+	e.mu.Lock()
+	if e.refreshes == nil {
+		e.refreshes = make(map[string]subscriptionRefresh)
+	}
+	refresh := e.refreshes[id]
+	if refresh.count == 0 {
+		refresh.started = time.Now()
+	}
+	refresh.count++
+	e.refreshes[id] = refresh
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		refresh := e.refreshes[id]
+		refresh.count--
+		if refresh.count == 0 {
+			delete(e.refreshes, id)
+		} else {
+			e.refreshes[id] = refresh
+		}
+	}()
+
+	document, file, info, err := downloadSubscription(ctx, target)
 	if err != nil {
 		e.setError(err)
 		_ = e.store.SetSubscriptionError(id, err)
@@ -179,11 +216,11 @@ func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, er
 	if err := e.store.SetSubscriptionUserInfo(id, info); err != nil {
 		return nil, err
 	}
-	if err := e.store.ReplaceSubscriptionNodesWithGroups(id, nodes, groups, rules); err != nil {
+	if err := e.store.replaceSubscriptionDocument(id, document); err != nil {
 		return nil, err
 	}
 	if err := e.Apply(); err != nil {
 		return nil, err
 	}
-	return nodes, nil
+	return document.nodes, nil
 }

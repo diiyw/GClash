@@ -14,9 +14,9 @@
     "tps": null
   },
   "viewport": {
-    "width": 1100,
-    "height": 720,
-    "mode": "contain"
+    "width": 1,
+    "height": 1,
+    "mode": "adaptive"
   },
   "engine": {}
 }

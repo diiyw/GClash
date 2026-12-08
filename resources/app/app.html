@@ -12,14 +12,15 @@
 *::-webkit-scrollbar-thumb { background: #8191a5; border-radius: 4px; }
 *::-webkit-scrollbar-thumb:hover { background: #64778f; }
 * { scrollbar-width: thin; scrollbar-color: #8191a5 transparent; }
-html, body { margin: 0; width: 1100px; height: 720px; background: #f2f5f9; color: #17273e; font-family: "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: 13px; }
+html, body { margin: 0; width: 100vw; height: 100vh; background: #f2f5f9; color: #17273e; font-family: system-ui, sans-serif; font-size: 13px; }
 button, input, textarea, select { font-family: inherit; font-size: 13px; color: #17273e; }
 button { border: 0; background: transparent; cursor: pointer; padding: 0; color: inherit; }
 [hidden] { display: none; }
-.app { position: relative; display: flex; width: 1100px; height: 720px; }
+.app { position: relative; display: flex; width: 100%; height: 100%; overflow: hidden; }
 
 /* Sidebar */
-.sidebar { width: 216px; height: 720px; padding: 28px 16px 16px; background: #19263c; color: #f2f6ff; display: flex; flex-direction: column; }
+.sidebar { flex: 0 0 216px; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 28px 16px 16px; background: #19263c; color: #f2f6ff; display: flex; flex-direction: column; }
+.sidebar > * { flex-shrink: 0; }
 .brand { display: flex; align-items: center; gap: 12px; padding: 0 6px 26px; }
 .mark { display: block; flex: 0 0 42px; width: 42px; height: 42px; object-fit: contain; }
 .brand b { display: block; font-size: 23px; line-height: 28px; font-weight: 700; }
@@ -39,54 +40,50 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .side-foot .dot.on { background: #63e1c4; }
 
 /* Content */
-.content { flex: 1; min-width: 0; height: 720px; padding: 24px 28px; display: flex; flex-direction: column; }
+.content { flex: 1; min-width: 0; min-height: 0; padding: 24px 28px; display: flex; flex-direction: column; }
 .view { display: flex; flex-direction: column; gap: 16px; }
 .view > * { flex-shrink: 0; }
 /* the log page fills the content column so its pane can scroll on its own */
 #view-logs { flex: 1; min-height: 0; }
-/* The overview stacks three cards, so it scrolls as a whole instead of
+/* The overview scrolls as a whole instead of
    letting the layout engine shrink the top cards when the core is running
    (same failure mode as the settings/rules pages). */
 #view-overview { flex: 1; min-height: 0; overflow: auto; align-content: start; gap: 14px; }
-.quick-card { display: flex; flex-direction: column; }
 /* the node grid does the same, so it can scroll instead of pushing the cards */
 #view-nodes { flex: 1; min-height: 0; }
-/* subscription cards: two per row, since each carries a URL line */
-.sub-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; flex: 1; min-height: 0; overflow: auto; align-content: start; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
+/* Subscription cards share a two-column grid. */
+.sub-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; align-content: start; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 #view-subs { flex: 1; min-height: 0; }
-/* The rules page stacks four sections, so it scrolls as a whole instead of
-   letting flex shrink the cards into each other. */
-#view-rules { flex: 1; min-height: 0; overflow: auto; }
-#view-rules > * { flex-shrink: 0; }
+#view-rules { flex: 1; min-height: 0; }
+#rule-provider-status { margin-top: 4px; overflow-wrap: anywhere; }
+#rule-source-list { max-height: 168px; overflow: auto; }
 .rule-controls { display: flex; align-items: center; gap: 5px; }
-.rule-controls .switch { width: 34px; height: 20px; }
-.rule-controls .switch .knob { width: 14px; height: 14px; }
-.rule-controls .switch.on .knob { left: 16.5px; }
 .rule-interval { padding: 3px 5px; border-radius: 5px; font-size: 10px; color: #2459b1; white-space: nowrap; }
 .rule-interval:hover { background: #e9f1ff; }
 /* The dialog covers the whole window (.app is the positioning root), so the
    card lands on the true window centre, not the centre of the content pane. */
-.dialog-wrap { position: absolute; left: 0; top: 0; width: 1100px; height: 720px; background: rgba(8,10,14,.55); display: flex; align-items: center; justify-content: center; z-index: 50; }
-.dialog { width: 420px; background: #ffffff; border: 1px solid #b7c7db; border-radius: 12px; padding: 18px 20px; box-shadow: 0 18px 48px rgba(20,38,60,.18); }
-.rules-text { max-height: 220px; overflow: auto; font-family: monospace; font-size: 11px; line-height: 17px; color: #394b62; background: #f6f8fb; border: 1px solid #e4eaf1; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
+.dialog-wrap { position: absolute; left: 0; top: 0; width: 100%; height: 100%; padding: 12px; background: rgba(8,10,14,.55); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.dialog { width: 420px; min-width: 0; max-width: 100%; max-height: 100%; overflow: auto; background: #ffffff; border: 1px solid #b7c7db; border-radius: 12px; padding: 18px 20px; box-shadow: 0 18px 48px rgba(20,38,60,.18); }
+.dialog > * { flex-shrink: 0; }
+.rules-text { max-height: 220px; overflow: auto; font-size: 11px; line-height: 17px; color: #394b62; background: #f6f8fb; border: 1px solid #e4eaf1; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 /* One merged rule table: the card owns the remaining height and the body
    scrolls, so a long rule set never pushes the page header away. */
 .rules-card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .rules-card > .row { flex-shrink: 0; }
 .rule-search { width: 100%; flex: 1; max-width: 380px; height: 32px; padding: 0 11px; }
 .rule-type-filter { height: 32px; max-width: 190px; }
-.rule-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid #e4eaf1; border-radius: 8px; background: #f6f8fb; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
-.rule-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-/* The header is a plain block row outside the scrolling pane: onix may not
-   honour position:sticky, so the scroll container holds only the tbody. */
+.rule-table-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; border: 1px solid #e4eaf1; border-radius: 8px; background: #f6f8fb; }
+.rule-table { width: 100%; border-collapse: collapse; border-spacing: 0; table-layout: fixed; }
+.rule-table-header { flex-shrink: 0; padding-right: 8px; background: #eef3f8; }
+.rule-table-scroll { flex: 1; min-height: 0; overflow-y: scroll; overflow-x: hidden; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 .rule-head th { background: #eef3f8; font-size: 10px; font-weight: 600; letter-spacing: 1px; color: #53657d; text-align: left; padding: 7px 10px; border-bottom: 1px solid #e4eaf1; }
 .rule-table tbody td { padding: 9px 10px; font-size: 12px; color: #394b62; border-bottom: 1px solid #e4eaf1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .rule-table tbody tr:hover td { background: #f4f7fc; }
-.rule-table .rule-order { width: 42px; font-family: monospace; color: #64758b; text-align: right; }
+.rule-table .rule-order { width: 42px; color: #64758b; text-align: right; }
 .rule-table .rule-kind { width: 122px; }
 .rule-table .rule-origin { width: 132px; color: #53657d; }
 .rule-table .rule-actions { width: 46px; text-align: right; }
-.rule-table td.rule-rule { font-family: monospace; color: #17273e; white-space: normal; overflow-wrap: anywhere; }
+.rule-table td.rule-rule { color: #17273e; white-space: normal; overflow-wrap: anywhere; }
 .rule-table .rule-member { color: #08765b; }
 .rule-table td.rule-match { color: #986015; }
 .rule-table .rule-del { color: #5a6e87; font-size: 13px; line-height: 1; padding: 2px 6px; border-radius: 5px; }
@@ -99,25 +96,26 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .context-menu button { display: block; width: 100%; height: 30px; padding: 0 9px; border-radius: 6px; text-align: left; font-size: 12px; color: #17273e; }
 .context-menu button:hover { background: #fff2ed; color: #ac382e; }
 .context-menu .context-menu-hint { display: block; padding: 7px 9px; font-size: 11px; color: #53657d; }
-.sub-card { display: flex; flex-direction: column; gap: 6px; height: 136px; padding: 14px 16px; border-radius: 10px; background: #ffffff; border: 1px solid #d8e0ea; }
-.sub-card.disabled { opacity: .62; }
-.sub-card .switch { width: 34px; height: 20px; flex: 0 0 auto; }
-.sub-card .switch .knob { width: 14px; height: 14px; }
-.sub-card .switch.on .knob { left: 16.5px; }
-.sub-card.failed { border-color: #d8a49c; }
-.sub-card.active { border-color: #7ca5df; background: #e9f1ff; }
-.sub-card.active .sub-name { color: #2459a0; }
-.sub-card-plan { font-size: 10px; color: #5a6e87; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.sub-progress { height: 4px; border-radius: 2px; background: #dbe3ed; overflow: hidden; }
-.sub-progress i { display: block; height: 4px; border-radius: 2px; background: #2459b1; width: 0; }
+.sub-card { display: flex; flex-direction: column; min-width: 0; height: 166px; padding: 14px 16px 8px; border-radius: 10px; background: #ffffff; border: 1px solid #d8e0ea; color: #53657d; font-size: 12px; }
+.sub-card-top, .sub-meta, .sub-card-plan, .sub-card-bottom { display: flex; align-items: center; gap: 8px; }
+.sub-name { flex: 1; min-width: 0; font-size: 16px; font-weight: 600; color: #17273e; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sub-meta { gap: 6px; white-space: nowrap; overflow: hidden; }
+.sub-card-plan { justify-content: space-between; margin-top: 15px; }
+.sub-quota { font-size: 14px; font-weight: 600; color: #17273e; }
+.sub-progress { height: 5px; margin-top: 6px; border-radius: 3px; background: #dbe3ed; overflow: hidden; }
+.sub-progress i { display: block; height: 100%; border-radius: 3px; background: #2459b1; }
 .sub-progress i.warn { background: #986015; }
 .sub-progress i.dead { background: #af3d37; }
-.sub-card-plan .sub-card-plan-value { color: #2459b1; }
-.sub-card-top { display: flex; align-items: center; gap: 8px; }
-.sub-name { flex: 1; min-width: 0; font-size: 12px; color: #17273e; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.sub-card-url { font-size: 10px; color: #53657d; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.sub-card-bottom { display: flex; align-items: center; gap: 8px; margin-top: auto; }
-/* inline node-relabel editor inside the subscription grid */
+.sub-card-bottom { margin-top: auto; padding-top: 5px; border-top: 1px solid #e0e6ee; gap: 4px; }
+.sub-expiry { flex: 1; }
+.sub-card .icon-btn { display: flex; align-items: center; justify-content: center; width: 32px; height: 28px; padding: 0; }
+.sub-card .icon-btn img { width: 16px; height: 16px; }
+.sub-refreshing { animation: sub-refresh-spin 1s linear infinite; }
+@keyframes sub-refresh-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.sub-card.failed { border-color: #d8a49c; }
+.sub-alert { color: #a7342d; }
+.sub-card.active { border-color: #7ca5df; background: #e9f1ff; }
+.sub-card.active .sub-name { color: #2459a0; }
 .view-head { display: flex; align-items: center; justify-content: space-between; min-height: 56px; gap: 16px; }
 .view-head > .row { flex-shrink: 0; }
 h1 { margin: 0; font-size: 28px; line-height: 36px; font-weight: 700; color: #17273e; }
@@ -135,12 +133,12 @@ h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
 .pill:hover { background: #d9e3f0; }
 .pill.active { background: #ffffff; color: #2459b1; box-shadow: 0 1px 3px rgba(24,48,80,.12); }
 
-/* The half-pixel rim softens the arcs. With the track border, a 2.5px
-   inset keeps the knob 3px from the outer edge. */
-.switch { width: 44px; height: 24px; border: 0.5px solid rgba(255,255,255,.35); border-radius: 12px; background: #c1ccdb; position: relative; }
-.switch .knob { position: absolute; left: 2.5px; top: 2.5px; width: 18px; height: 18px; border: 0.5px solid rgba(255,255,255,.6); border-radius: 9px; background: #ffffff; }
-.switch.on { background: #2459b1; }
-.switch.on .knob { left: 22.5px; }
+.switch { flex: 0 0 auto; width: 40px; height: 22px; border: 0; border-radius: 11px; background: #9aa4b2; position: relative; transition: background-color 320ms ease-in-out; }
+.switch:active { opacity: 1; }
+.switch .knob { position: absolute; left: 1px; top: 1px; width: 20px; height: 20px; pointer-events: none; transform: translateX(0px); transition: transform 320ms ease-in-out; }
+.switch .knob img { display: block; width: 100%; height: 100%; }
+.switch.on { background: #1768dc; }
+.switch.on .knob { transform: translateX(18px); }
 .switch-label { font-size: 12px; color: #17273e; }
 .takeover-card .switch-label { margin-right: 2px; }
 .takeover-card .status-line { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -170,14 +168,20 @@ h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
 .list { display: flex; flex-direction: column; gap: 6px; max-height: 336px; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 /* node cards: 2-3 per row depending on the window width */
 .node-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-content: start; }
-/* Let the overview own the scroll region for the full current group. */
-.node-grid.compact .node-card { height: 64px; }
-.group-list { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
+.group-list { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 /* groups scroll instead of shrinking: without flex-shrink: 0 the column packs
    expanded groups into the remaining space and the stacked cards overlap */
 .node-group { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
-.group-head { display: flex; align-items: center; gap: 8px; flex-shrink: 0; width: 100%; height: 34px; padding: 0 10px; border-radius: 8px; background: #eaf0f6; border: 1px solid #e4eaf1; color: #17273e; text-align: left; cursor: pointer; }
-.group-head:hover { background: #f0f5fc; border-color: #b7c7db; }
+.group-head { display: flex; align-items: center; gap: 3px; flex-shrink: 0; width: 100%; height: 34px; padding: 0 4px; border-radius: 8px; background: #eaf0f6; border: 1px solid #e4eaf1; }
+.group-toggle { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 28px; padding: 0 6px; border-radius: 6px; background: transparent; text-align: left; }
+.group-action { display: flex; align-items: center; justify-content: center; flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border-radius: 6px; background: transparent; }
+.group-action img { display: block; width: 16px; height: 16px; }
+.group-action:enabled:hover { background: #dae5f1; }
+.group-action:disabled { opacity: 0.45; }
+.ghost.node-action { position: relative; display: flex; align-items: center; justify-content: center; flex: 0 0 34px; width: 34px; padding: 0; }
+.node-action img { display: block; width: 18px; height: 18px; }
+.node-action-hint { display: none; position: absolute; top: 100%; right: 0; z-index: 10; margin-top: 5px; padding: 4px 8px; border-radius: 5px; background: #19263c; color: #f2f6ff; font-size: 12px; white-space: nowrap; pointer-events: none; }
+.node-action:hover .node-action-hint, .node-action:focus-visible .node-action-hint { display: block; }
 .group-caret { flex: 0 0 auto; width: 12px; height: 12px; display: block; }
 .group-name { font-size: 12px; font-weight: 600; color: #17273e; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .group-count { flex: 0 0 auto; font-size: 11px; color: #53657d; padding: 2px 7px; border-radius: 5px; background: #dae5f1; }
@@ -194,6 +198,7 @@ h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
 .tag { font-size: 10px; color: #4a607d; background: #e8eef5; border-radius: 5px; padding: 3px 7px; }
 .node-card-side { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; align-self: stretch; flex: 0 0 auto; }
 .delay { width: 44px; background: transparent; text-align: right; font-size: 12px; color: #53657d; }
+.delay.download { width: 83px; white-space: nowrap; }
 .delay.fast { color: #08765b; }
 .delay.slow { color: #925918; }
 .delay.dead { color: #af3d37; }
@@ -205,7 +210,8 @@ h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
 .link:hover { background: #e9f1ff; }
 .link.danger { color: #ad3d35; }
 .link.danger:hover { background: #fff0ed; }
-.icon-btn { display: block; flex: 0 0 auto; appearance: none; padding: 4px 10px; border-radius: 6px; color: #435873; font-size: 14px; line-height: 16px; text-align: center; }
+/* Onix rasterizes animated border colors on rounded buttons, which can darken their corners. */
+.icon-btn { display: block; flex: 0 0 auto; appearance: none; padding: 4px 10px; border-radius: 6px; border-color: transparent; color: #435873; font-size: 14px; line-height: 16px; text-align: center; transition: background-color 140ms ease, color 140ms ease; }
 .icon-btn:hover { background: #e9f1ff; color: #2459b1; }
 .icon-btn.danger:hover { background: #fff0ed; color: #ad3d35; }
 .node-card.clickable { cursor: pointer; }
@@ -231,6 +237,7 @@ textarea { height: 74px; resize: none; line-height: 18px; }
 .grid2 { display: flex; gap: 14px; }
 .grid2 > * { flex: 1; min-width: 0; }
 .hint { margin: 10px 0 0; font-size: 11px; color: #53657d; }
+#sub-status { min-height: 30px; line-height: 15px; overflow-wrap: anywhere; }
 .status-line { font-size: 12px; color: #53657d; }
 
 /* core install card */
@@ -248,6 +255,7 @@ textarea { height: 74px; resize: none; line-height: 18px; }
 /* traffic */
 #view-traffic { flex: 1; min-height: 0; }
 
+.traffic-card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .traffic-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid #e4eaf1; border-radius: 8px; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 .traffic-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
 .traffic-table th { height: 30px; padding: 0 10px; background: #eef3f8; color: #53657d; font-size: 10px; font-weight: 600; line-height: 30px; text-align: left; white-space: nowrap; }
@@ -255,10 +263,10 @@ textarea { height: 74px; resize: none; line-height: 18px; }
 .traffic-table th > button:hover, .traffic-table th > button.active { color: #2459b1; background: #e1eaf7; }
 .traffic-table td { padding: 8px 10px; border-top: 1px solid #e4eaf1; color: #435873; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .traffic-table tr.closed td { opacity: .58; }
-.traffic-table .traffic-host { font-family: monospace; color: #17273e; }
-.traffic-table .traffic-number { width: 82px; text-align: right; font-family: monospace; }
+.traffic-table .traffic-host { color: #17273e; }
+.traffic-table .traffic-number { width: 82px; text-align: right; }
 .traffic-table .traffic-state { width: 62px; }
-.traffic-table .traffic-time { width: 76px; font-family: monospace; }
+.traffic-table .traffic-time { width: 76px; }
 .traffic-table .traffic-rule { width: 100px; }
 .tag.live { color: #08765b; }
 
@@ -271,12 +279,12 @@ textarea { height: 74px; resize: none; line-height: 18px; }
 #log-search { flex-grow: 0; flex-shrink: 0; flex-basis: 180px; width: 180px; max-width: 180px; }
 #log-level-filter { width: 140px; min-width: 140px; max-width: 140px; }
 .log-card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.log-view { flex: 1; min-height: 0; overflow: auto; font-family: monospace; font-size: 11px; line-height: 17px; color: #394b62; background: #f6f8fb; border: 1px solid #e4eaf1; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
+.log-view { flex: 1; min-height: 0; overflow: auto; font-size: 11px; line-height: 17px; color: #394b62; background: #f6f8fb; border: 1px solid #e4eaf1; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 /* The pane is a single text node, so wrapping has to be declared on the pane
    itself: pre-wrap keeps the core's leading spacing and turns every "\n" the
    renderer writes into a real line break, and break-all splits long URLs and
    paths that contain no spaces. */
-.log-empty { display: block; color: #53657d; font-family: sans-serif; font-size: 12px; padding: 6px; }
+.log-empty { display: block; color: #53657d; font-size: 12px; padding: 6px; }
 .notice { display: flex; flex-shrink: 0; align-items: center; gap: 10px; padding: 7px 12px; margin-bottom: 12px; border-radius: 8px; border: 1px solid #ead9ad; background: #fff6e6; font-size: 12px; color: #704d17; }
 .notice .primary { background: #79551e; color: #ffffff; }
 .notice .primary:hover { background: #654415; }
@@ -290,19 +298,61 @@ button:disabled, select:disabled { opacity: .5; cursor: default; }
 input[type=text]:focus, input[type=password]:focus, textarea:focus, select:focus { border-color: #3166b9; }
 input::placeholder, textarea::placeholder { color: #677a91; }
 .status-line, .delay, .stats, .side-mem, .rate-card { font-variant-numeric: tabular-nums; }
-.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.section-heading h2 { margin: 0; }
-.section-heading > .status-line { font-size: 11px; }
-.takeover-card, .quick-card { padding: 16px 20px; }
+.takeover-card { padding: 16px 20px; }
 .takeover-grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 58px; gap: 22px; height: 58px; }
 .takeover-option { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .takeover-option + .takeover-option { border-left: 1px solid #e4eaf1; padding-left: 22px; }
 .takeover-option > .status-line { min-height: 24px; }
 .takeover-option .switch-label { font-size: 14px; font-weight: 600; }
+.takeover-option .switch-label, .takeover-option .switch { flex-shrink: 0; }
+.takeover-option .takeover-settings { display: flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; }
+.takeover-settings img { display: block; width: 16px; height: 16px; }
+#sysproxy-hint, #tun-hint { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tun-options { height: 24px; gap: 6px; }
 .tun-options select { min-width: 100px; width: 100px; max-width: 100px; height: 26px; padding-left: 8px; font-size: 11px; }
+.network-dialog { display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
+#sysproxy-settings-dialog .network-dialog { width: 544px; height: 390px; }
+#tun-settings-dialog .network-dialog { width: 560px; height: 510px; }
+.network-dialog h2 { margin: 0; }
+.network-dialog .network-form { display: flex; flex-direction: column; gap: 12px; flex: 1 1 0px; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.network-form > * { flex-shrink: 0; }
+.network-switches { display: flex; flex-wrap: wrap; column-gap: 20px; row-gap: 10px; }
+.network-switches .row { gap: 8px; }
+.network-form .status-line { overflow-wrap: anywhere; }
+.proxy-bypass-editor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.proxy-bypass-list { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.proxy-bypass-chip { display: flex; align-items: center; flex: 0 1 auto; gap: 5px; max-width: 100%; min-width: 0; padding: 2px 5px 2px 9px; border-radius: 12px; background: #e6edf5; color: #354c6a; font-size: 12px; }
+.proxy-bypass-chip span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.proxy-bypass-chip button { display: flex; align-items: center; justify-content: center; flex: 0 0 16px; width: 16px; height: 16px; border-radius: 8px; background: #cbd7e5; color: #435873; font-size: 13px; line-height: 16px; }
+.proxy-bypass-chip button:hover { background: #f8d8d2; color: #9a302e; }
+.theme-dark .proxy-bypass-chip { background: #35455b; color: #e6edf6; }
+.theme-dark .proxy-bypass-chip button { background: #60738d; color: #ffffff; }
+.theme-dark .proxy-bypass-chip button:hover { background: #754342; color: #ffe1dd; }
+.proxy-bypass-editor .row button { flex-shrink: 0; }
+#proxy-bypass-slot { flex: 1; min-width: 0; }
+.network-footer { justify-content: flex-end; }
+.network-footer button { flex-shrink: 0; }
+.network-error { color: #9a302e; overflow-wrap: anywhere; max-height: 78px; overflow: auto; }
+.theme-dark .network-error { color: #ffb5ae; }
+@media (max-height: 534px) {
+  #tun-settings-dialog .network-dialog { height: 90vh; }
+}
+@media (max-height: 414px) {
+  #sysproxy-settings-dialog .network-dialog { height: 90vh; }
+}
+.takeover-selectors { display: grid; grid-template-columns: 4fr 6fr; grid-template-rows: 32px; gap: 22px; height: 45px; border-top: 1px solid #e4eaf1; padding-top: 12px; }
+.takeover-selectors > .row + .row { padding-left: 22px; }
+.takeover-selectors label { flex-shrink: 0; }
+.takeover-selectors select { flex: 1; width: auto; min-width: 0; max-width: 100%; height: 32px; }
+#overview-proxy-error { display: block; margin-top: 8px; white-space: normal; }
+#overview-proxy-error[hidden] { display: none; }
 .overview-head { min-height: 48px; }
-#node-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.node-heading { flex: 1; min-width: 0; }
+#node-count { flex-shrink: 0; white-space: nowrap; }
+#node-status { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#node-import-dialog .dialog { width: 520px; }
+#node-input { height: 112px; }
+#node-import-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #node-add, #node-clear { flex-shrink: 0; }
 .mode-label { font-size: 12px; color: #53657d; }
 .trend-card {
@@ -329,10 +379,6 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .rate-chart .upload { left: 0; background: #9cbeff; }
 .rate-chart .download { right: 0; background: #63e1c4; }
 .chart-placeholder { position: absolute; top: 25px; left: 0; width: 100%; text-align: center; color: #eff7fb; font-size: 12px; }
-.quick-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-.quick-toolbar h2 { margin: 0; }
-.quick-toolbar select { min-width: 130px; max-width: 170px; }
-#active-proxy { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #2459b1; }
 
 .traffic-stats { margin: 0; padding: 0; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .traffic-stats .stat b { margin-top: 7px; }
@@ -350,8 +396,6 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .list-empty { padding: 24px 16px; text-align: center; color: #53657d; background: #f6f8fb; border: 1px dashed #bacadb; border-radius: 8px; }
 .node-grid > .list-empty { grid-column: 1 / 4; }
 .sub-grid > .list-empty { grid-column: 1 / 3; }
-.quick-empty { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 74px; background: #f6f8fb; border-radius: 8px; color: #53657d; }
-.quick-empty .link { color: #2459b1; }
 
 .theme-setting { display: flex; align-items: center; justify-content: space-between; }
 .theme-setting h2 { margin: 0; }
@@ -361,8 +405,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .theme-light .sidebar { background: #f9fbfd; color: #1c304b; border-right: 1px solid #d8e2ee; }
 .theme-light .brand span, .theme-light .side-mem { color: #596e88; }
 .theme-light .nav { color: #405673; }
-.theme-light .nav:hover { background: #eaf0f7; }
-.theme-light .nav.active { background: #2e4f7c; color: #ffffff; }
+.theme-light .nav:hover { background: #eaf0f7; color: #314966; }
+.theme-light .nav.active { background: #dfeaf7; color: #2d527b; }
 .theme-light .nav-divider { background: #dce4ed; }
 .theme-light .side-foot { color: #415772; border-color: #d8e2ee; }
 .theme-light .side-foot .dot.on { background: #16846b; }
@@ -372,8 +416,18 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .theme-light .rate-empty { color: #576e86; }
 .theme-light .rate-card-head b { color: #386bc1; }
 .theme-light .rate-card-head .down-key { color: #087c6d; }
-.theme-light .rate-card-foot .up { background: #386bc1; }
-.theme-light .rate-card-foot .down { background: #087c6d; }
+.theme-light .chart-key.up, .theme-light .rate-chart .upload { background: #386bc1; }
+.theme-light .chart-key.down, .theme-light .rate-chart .download { background: #087c6d; }
+
+.theme-light .trend-card {
+  background-color: #eff5f8; background-image: linear-gradient(105deg, #edf3fb, #f6f9fb 60%, #edf6f2);
+  border: 1px solid #d4e1e9; color: #233d56;
+}
+.theme-light .trend-card h2 { color: #233d56; }
+.theme-light .reading-label, .theme-light .reading-value small, .theme-light .trend-total,
+.theme-light .chart-scale, .theme-light .chart-axis, .theme-light .chart-placeholder { color: #50667a; }
+.theme-light .trend-graph, .theme-light .chart-area { border-color: #c9d8e0; }
+.theme-light .chart-midline { background: #dce6eb; }
 
 .theme-dark { background: #111925; color: #e6edf6; color-scheme: dark; }
 .theme-dark .sidebar { background: #152033; }
@@ -382,41 +436,42 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   background: #1c283a; border-color: #35455b; color: #e6edf6;
 }
 .theme-dark h1, .theme-dark h2, .theme-dark .switch-label, .theme-dark .node-name,
-.theme-dark .group-name, .theme-dark .sub-name, .theme-dark .context-menu button,
+.theme-dark .group-name, .theme-dark .sub-name, .theme-dark .sub-quota, .theme-dark .context-menu button,
 .theme-dark .traffic-table .traffic-host, .theme-dark .rule-table .rule-rule { color: #e6edf6; }
 .theme-dark .sub, .theme-dark .hint, .theme-dark .status-line, .theme-dark .mode-label,
 .theme-dark .field span, .theme-dark .stats .stat span, .theme-dark .delay,
 .theme-dark .rule-table .rule-order, .theme-dark .rule-table .rule-origin, .theme-dark .rule-table .rule-del,
-.theme-dark .sub-card-plan, .theme-dark .sub-card-url, .theme-dark .context-menu-hint,
+.theme-dark .sub-card, .theme-dark .context-menu-hint,
 .theme-dark .empty, .theme-dark .log-empty { color: #afc0d6; }
 .theme-dark input[type=text], .theme-dark input[type=password], .theme-dark textarea, .theme-dark select,
 .theme-dark .rules-text, .theme-dark .log-view { color: #e1eaf5; background: #142030; border-color: #455870; }
 .theme-dark input::placeholder, .theme-dark textarea::placeholder { color: #9fb1c8; }
 .theme-dark input:focus, .theme-dark textarea:focus, .theme-dark select:focus { border-color: #92baff; }
 .theme-dark button:focus-visible { outline-color: #92baff; }
-.theme-dark .primary, .theme-dark .switch.on, .theme-dark .sub-progress i,
+.theme-dark .primary, .theme-dark .sub-progress i,
 .theme-dark .progress > i { background: #80aeff; color: #10203b; }
 .theme-dark .primary:hover { background: #a4c5ff; }
 .theme-dark .ghost { background: #223147; border-color: #465a76; color: #d6e2f1; }
-.theme-dark .ghost:hover, .theme-dark .group-head:hover, .theme-dark .node-card.clickable:not(.active):hover {
+.theme-dark .ghost:hover, .theme-dark .node-card.clickable:not(.active):hover {
   background: #2a3c54; border-color: #607da2;
 }
-.theme-dark .switch { background: #455771; border-color: rgba(16,25,39,.22); }
-.theme-dark .switch.on { background: #80aeff; }
+.theme-dark .switch { background: #455771; }
+.theme-dark .switch.on { background: #1768dc; }
 .theme-dark .pills { background: #152032; border-color: #35455b; }
 .theme-dark .pill { color: #b8c8dc; }
 .theme-dark .pill:hover, .theme-dark .item:hover { background: #28384d; }
 .theme-dark .pill.active { background: #344b6e; color: #ecf3ff; }
-.theme-dark .group-head, .theme-dark .rule-head th, .theme-dark .traffic-table th { background: #26364c; color: #c6d5e7; border-color: #35455b; }
+.theme-dark .group-head, .theme-dark .rule-table-header, .theme-dark .rule-head th, .theme-dark .traffic-table th { background: #26364c; color: #c6d5e7; border-color: #35455b; }
+.theme-dark .group-action:enabled:hover { background: #344b6e; }
 .theme-dark .tag, .theme-dark .group-count { background: #304158; color: #c6d5e7; }
 .theme-dark .node-card.active, .theme-dark .sub-card.active, .theme-dark .item.active { background: #243c5d; border-color: #6089bf; }
 .theme-dark .link, .theme-dark .rule-interval, .theme-dark .icon-btn, .theme-dark .status-line strong,
-.theme-dark .node-card.active .node-name, .theme-dark .sub-card.active .sub-name, .theme-dark .sub-card-plan-value,
-.theme-dark #active-proxy, .theme-dark #traffic-up-rate, .theme-dark .testing { color: #a6c9ff; }
+.theme-dark .node-card.active .node-name, .theme-dark .sub-card.active .sub-name,
+.theme-dark #traffic-up-rate, .theme-dark .testing { color: #a6c9ff; }
 .theme-dark .link:hover, .theme-dark .icon-btn:hover, .theme-dark .rule-interval:hover,
 .theme-dark .traffic-table th > button:hover, .theme-dark .traffic-table th > button.active { background: #314764; color: #c1daff; }
-.theme-dark .rule-table-wrap, .theme-dark .list-empty, .theme-dark .quick-empty { background: #172334; color: #afc0d6; border-color: #3c4f66; }
-.theme-dark .traffic-table-wrap, .theme-dark .takeover-option + .takeover-option { border-color: #35455b; }
+.theme-dark .rule-table-wrap, .theme-dark .list-empty { background: #172334; color: #afc0d6; border-color: #3c4f66; }
+.theme-dark .traffic-table-wrap, .theme-dark .takeover-option + .takeover-option, .theme-dark .takeover-selectors { border-color: #35455b; }
 .theme-dark .traffic-table td, .theme-dark .rule-table tbody td { color: #c6d5e7; border-color: #334257; }
 .theme-dark .rule-table tbody tr:hover td { background: #25364f; }
 .theme-dark .rule-table tbody tr.rule-selected td { background: #30496c !important; color: #e8f1ff; }
@@ -431,6 +486,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .theme-dark .sub-progress i.warn { background: #eeb869; }
 .theme-dark .sub-progress i.dead, .theme-dark .progress.failed > i { background: #f39491; }
 .theme-dark .sub-card.failed { border-color: #a26c73; }
+.theme-dark .sub-alert { color: #ffaaa6; }
+.theme-dark .sub-card-bottom { border-color: #35455b; }
 .theme-dark .progress.done > i { background: #64cdb2; }
 .theme-dark .notice, .theme-dark .core-missing { background: #332c23; border-color: #695337; color: #efd59f; }
 .theme-dark .core-missing h2 { color: #efd59f; }
@@ -438,8 +495,74 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .theme-dark .notice .primary:hover { background: #f1d094; }
 
 @media (prefers-reduced-motion: reduce) {
-  button { transition: none; }
-  .testing { animation: none; }
+  button, .switch, .switch .knob { transition: none; }
+  .testing, .sub-refreshing { animation: none; }
+}
+
+@media (max-width: 1050px) {
+  .sidebar { flex-basis: 180px; padding-right: 12px; padding-left: 12px; }
+  .content { padding: 20px; }
+  .node-grid, .group-grid { grid-template-columns: repeat(2, 1fr); }
+  .node-grid > .list-empty { grid-column: 1 / 3; }
+}
+
+@media (max-width: 850px) {
+  .view-head, .view-head > .row, .log-toolbar, .notice { flex-wrap: wrap; }
+  .view-head { gap: 10px; }
+  .view-head > .row { flex-shrink: 1; }
+  .traffic-stats { grid-template-columns: repeat(2, 1fr); }
+  .traffic-table { min-width: 620px; }
+  .rule-type-filter, #traffic-status-filter, #dns-type { min-width: 104px; }
+  .rule-table .rule-kind, .rule-table .rule-origin { width: 90px; }
+}
+
+@media (max-width: 740px) {
+  .sidebar { flex-basis: 80px; padding: 16px 8px; }
+  .brand { justify-content: center; padding: 0 0 14px; }
+  .brand > div, .side-mem, .rate-card-foot { display: none; }
+  .nav { justify-content: center; padding: 0 4px; gap: 4px; font-size: 11px; }
+  .nav-label { flex: 0 0 auto; }
+  .rate-card { padding: 7px 4px; }
+  .rate-card-head { flex-direction: column; align-items: start; height: 30px; }
+  .rate-card-head b { width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .rate-empty { display: none; }
+  .side-foot { justify-content: center; gap: 4px; padding: 10px 0 0; font-size: 11px; }
+  .content { padding: 14px; }
+}
+
+@media (max-width: 650px) {
+  .node-grid, .group-grid, .sub-grid { grid-template-columns: 1fr; }
+  .node-grid > .list-empty, .sub-grid > .list-empty { grid-column: 1; }
+  .trend-card { flex-direction: column; gap: 16px; padding: 16px; }
+  .trend-summary { flex: 0 0 auto; }
+  .trend-graph { border-left: 0; border-top: 1px solid #4e6d85; padding: 12px 0 0; }
+  .takeover-selectors { grid-template-columns: 1fr; grid-template-rows: 32px 32px; gap: 8px; height: 85px; }
+  .takeover-selectors > .row + .row { padding-left: 0; }
+  .grid2 { flex-direction: column; gap: 8px; }
+  .grid2 > * { flex: 0 0 auto; }
+  .rules-card > .row { display: grid; grid-template-columns: 1fr auto auto; grid-template-rows: 32px 34px; height: 76px; }
+  .rules-card > .row .spacer { display: none; }
+  #rule-search { grid-column: 1 / 4; width: 100%; max-width: 100%; }
+}
+
+@media (max-width: 500px) {
+  .takeover-grid { grid-template-columns: 1fr; grid-template-rows: 58px 58px; gap: 8px; height: 124px; }
+  .takeover-option + .takeover-option { border-left: 0; padding-left: 0; }
+  .rule-table .rule-kind { width: 75px; }
+  .rule-table .rule-origin { width: 70px; }
+}
+
+@media (max-height: 600px), (max-width: 850px) {
+  #view-nodes, #view-subs, #view-rules, #view-traffic, #view-logs { overflow-y: auto; overflow-x: hidden; }
+  .group-list, .sub-grid, .rules-card, .log-card, .traffic-card { min-height: 200px; }
+}
+
+@media (max-height: 520px) {
+  .sidebar { padding-top: 12px; }
+  .brand { padding-bottom: 10px; }
+  nav { gap: 2px; }
+  .nav { height: 34px; }
+  .nav-divider { margin-top: 6px; margin-bottom: 6px; }
 }
 </style>
 </head>
@@ -448,7 +571,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   <aside class="sidebar">
     <div class="brand"><img id="brand-logo" class="mark" src="logo.svg" alt="GClash 标志"><div><b>GClash</b><span id="core-version">MIHOMO 内核 未运行</span></div></div>
     <nav aria-label="主导航">
-      <button id="nav-overview" class="nav active"><img id="nav-overview-icon" class="nav-icon" alt="" src="icons/nav-overview-active.svg"><span class="nav-label">总览</span></button>
+      <button id="nav-overview" class="nav active"><img id="nav-overview-icon" class="nav-icon" alt="" src="icons/nav-overview-active-light.svg"><span class="nav-label">总览</span></button>
       <button id="nav-subs" class="nav"><img id="nav-subs-icon" class="nav-icon" alt="" src="icons/nav-subs.svg"><span class="nav-label">订阅</span></button>
       <button id="nav-nodes" class="nav"><img id="nav-nodes-icon" class="nav-icon" alt="" src="icons/nav-nodes.svg"><span class="nav-label">节点</span></button>
       <button id="nav-rules" class="nav"><img id="nav-rules-icon" class="nav-icon" alt="" src="icons/nav-rules.svg"><span class="nav-label">规则</span></button>
@@ -520,47 +643,56 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       </div>
 
       <div id="proxy-takeover" class="card takeover-card">
-        <div class="section-heading"><h2>代理接管</h2></div>
         <div class="takeover-grid">
           <div class="takeover-option">
-            <div class="row"><span class="switch-label">系统代理</span><span class="spacer"></span><button class="switch" id="toggle-sysproxy" aria-label="系统代理"><span class="knob"></span></button></div>
+            <div class="row">
+              <span class="switch-label">系统代理</span><span class="spacer"></span>
+              <button class="icon-btn takeover-settings" id="open-sysproxy-settings" aria-label="系统代理设置" title="系统代理设置"><img src="icons/takeover-settings.svg" alt=""></button>
+              <button class="switch" role="switch" id="toggle-sysproxy" aria-label="系统代理"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
+            </div>
             <span id="sysproxy-hint" class="status-line">跟随网络设置</span>
           </div>
           <div class="takeover-option">
-            <div class="row"><span class="switch-label">TUN 模式</span><span class="spacer"></span><button class="switch" id="toggle-tun" aria-label="TUN 模式"><span class="knob"></span></button></div>
-            <div class="row tun-options"><span id="tun-hint" class="status-line">需要管理员权限</span><span class="spacer"></span><select id="tun-stack" aria-label="TUN 栈"><option value="mixed">Mixed 栈</option><option value="system">System 栈</option><option value="gvisor">gVisor 栈</option></select></div>
+            <div class="row">
+              <span class="switch-label">TUN 模式</span><span class="spacer"></span>
+              <button class="icon-btn takeover-settings" id="open-tun-settings" aria-label="TUN 设置" title="TUN 设置"><img src="icons/takeover-settings.svg" alt=""></button>
+              <button class="switch" role="switch" id="toggle-tun" aria-label="TUN 模式"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
+            </div>
+            <div class="row tun-options"><span id="tun-hint" class="status-line">需要管理员权限</span><span class="spacer"></span><select id="tun-stack" aria-label="TUN 栈"><option value="mixed">Mixed 栈</option><option value="system">System 栈</option><option value="gvisor">gVisor 栈</option><option value="mips">MIPS 栈</option></select></div>
           </div>
         </div>
-      </div>
-
-      <div class="card quick-card">
-        <div class="quick-toolbar">
-          <h2>当前节点</h2>
-          <span id="active-proxy" class="status-line">未选择</span>
-          <select id="quick-group" aria-label="选择节点分组"></select>
-          <button id="quick-test" class="ghost">测试延迟</button>
+        <div class="takeover-selectors">
+          <div class="row"><label class="switch-label" for="overview-group">代理分组</label><select id="overview-group" aria-label="代理分组"></select></div>
+          <div class="row"><label class="switch-label" for="overview-node">使用节点</label><select id="overview-node" aria-label="使用节点"></select></div>
         </div>
-        <div id="quick-list" class="node-grid compact"></div>
-        <div id="quick-empty" class="quick-empty" hidden><span>暂无可切换的节点</span><button id="quick-import" class="link">导入节点</button></div>
+        <span id="overview-proxy-error" class="status-line" role="status" hidden></span>
       </div>
     </section>
 
     <!-- nodes -->
     <section id="view-nodes" class="view" hidden>
       <div class="view-head">
-        <div><h1>节点</h1><p class="sub">支持分享链接批量导入，选择后立即生效</p></div>
-        <div class="row"><button id="node-expand-all" class="ghost">全部展开</button><button id="node-collapse-all" class="ghost">全部折叠</button><button id="node-test" class="ghost">测试全部延迟</button></div>
-      </div>
-      <div class="card tight">
-        <div class="section-heading"><h2>导入节点</h2><span id="node-count" class="status-line">0 个节点</span></div>
-        <div id="node-input-slot"><textarea id="node-input" placeholder="粘贴分享链接，每行一个：ss:// vmess:// trojan:// socks5:// http://"></textarea></div>
-        <div class="row" style="margin-top:10px">
-          <span id="node-status" class="status-line">支持 ss:// socks5:// http:// trojan:// 分享链接</span>
-          <button id="node-clear" class="ghost">清空输入</button>
-          <button id="node-add" class="primary">导入节点</button>
+        <div class="node-heading">
+          <h1>节点</h1>
+          <div class="row sub"><span id="node-count">0 个节点</span><span id="node-status" role="status"></span></div>
+        </div>
+        <div class="row">
+          <button id="node-expand-all" class="ghost node-action" aria-label="全部展开">
+            <img src="icons/node-expand-all.svg" alt=""><span class="node-action-hint" aria-hidden="true">全部展开</span>
+          </button>
+          <button id="node-collapse-all" class="ghost node-action" aria-label="全部折叠">
+            <img src="icons/node-collapse-all.svg" alt=""><span class="node-action-hint" aria-hidden="true">全部折叠</span>
+          </button>
+          <button id="node-test" class="ghost node-action" aria-label="测试全部延迟">
+            <img id="node-test-icon" src="icons/group-ping.svg" alt=""><span id="node-test-hint" class="node-action-hint" aria-hidden="true">测试全部延迟</span>
+          </button>
+          <button id="node-import-open" class="primary" aria-haspopup="dialog">添加节点</button>
         </div>
       </div>
-      <div class="row"><input id="node-search" type="text" placeholder="搜索节点或分组"><select id="node-sort" aria-label="节点排序"><option value="">默认排序</option><option value="name">按名称</option><option value="latency">按延迟</option></select><button id="node-hide-unavailable" class="ghost">隐藏不可用</button></div>
+      <div class="row">
+        <input id="node-search" type="text" placeholder="搜索节点或分组">
+        <button id="node-hide-unavailable" class="ghost">隐藏不可用</button>
+      </div>
       <div id="node-groups" class="group-list"></div>
       <div id="node-list" class="node-grid" hidden></div>
     </section>
@@ -592,10 +724,10 @@ input::placeholder, textarea::placeholder { color: #677a91; }
         <h2>规则提供者</h2>
         <div class="row"><div id="rule-source-url-slot" style="flex:1"><input id="rule-source-url" type="text" placeholder="远程规则 URL（YAML、文本或 .mrs）"></div><button id="rule-source-add" class="primary">添加规则集</button></div>
         <div id="rule-source-status" class="status-line" style="margin-top:6px">支持 rules / payload 文档和 MRS</div>
-        <div id="rule-provider-status" class="status-line" style="margin-top:4px"></div>
+        <div id="rule-provider-status" class="status-line"></div>
       </div>
       <div id="rule-source-list"></div>
-      <div class="card tight rules-card" style="min-height:260px">
+      <div class="card tight rules-card">
         <div class="row" style="margin-bottom:10px">
           <input id="rule-search" class="rule-search" type="text" placeholder="搜索规则，例如 example.com 或 DIRECT">
           <select id="rule-type-filter" class="rule-type-filter" aria-label="按类型筛选"><option value="">全部类型</option></select>
@@ -604,10 +736,12 @@ input::placeholder, textarea::placeholder { color: #677a91; }
           <span id="rule-list-count" class="status-line">0 条</span>
         </div>
         <div class="rule-table-wrap">
-          <table class="rule-table">
-            <thead class="rule-head"><tr><th class="rule-order">#</th><th class="rule-kind">类型</th><th>内容与策略</th><th class="rule-origin">来源</th><th class="rule-actions"></th></tr></thead>
-            <tbody id="rule-list"></tbody>
-          </table>
+          <div class="rule-table-header">
+            <table class="rule-table"><thead class="rule-head"><tr><th class="rule-order">#</th><th class="rule-kind">类型</th><th>内容与策略</th><th class="rule-origin">来源</th><th class="rule-actions"></th></tr></thead></table>
+          </div>
+          <div class="rule-table-scroll" id="rule-scroll">
+            <table class="rule-table" aria-label="规则列表"><tbody id="rule-list"></tbody></table>
+          </div>
         </div>
         <div id="rule-empty" class="empty">还没有规则</div>
       </div>
@@ -626,7 +760,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
         <div class="stat"><span>上传总量</span><b id="traffic-up-total">0 B</b></div>
         <div class="stat"><span>下载总量</span><b id="traffic-down-total">0 B</b></div>
       </div>
-      <div class="card tight" style="display:flex;flex-direction:column;flex:1;min-height:0">
+      <div class="card tight traffic-card">
         <div class="traffic-table-wrap">
           <table class="traffic-table">
             <thead><tr><th class="traffic-state">状态</th><th>目标地址</th><th>代理链路</th><th class="traffic-rule">规则</th><th class="traffic-number"><button id="traffic-sort-upload" title="按上传速度排序">上传 ↕</button></th><th class="traffic-number"><button id="traffic-sort-download" title="按下载速度排序">下载 ↕</button></th><th class="traffic-time">开始时间</th><th style="width:42px"></th></tr></thead>
@@ -733,18 +867,18 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       <div class="card">
         <h2>网络记录</h2>
         <div class="row">
-          <button class="switch" id="set-record-traffic" aria-label="记录网络连接"><span class="knob"></span></button>
+          <button class="switch" role="switch" id="set-record-traffic" aria-label="记录网络连接"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
           <span class="switch-label">记录通过代理的网络连接（实时与历史各最多 500 条）</span>
         </div>
       </div>
       <div class="card">
         <h2>高级</h2>
         <div class="row" style="margin-bottom:12px">
-          <button class="switch" id="set-lan" aria-label="允许局域网"><span class="knob"></span></button><span class="switch-label">允许局域网连接</span>
+          <button class="switch" role="switch" id="set-lan" aria-label="允许局域网"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">允许局域网连接</span>
           <span class="spacer"></span>
-          <button class="switch" id="set-ipv6" aria-label="启用 IPv6"><span class="knob"></span></button><span class="switch-label">启用 IPv6</span>
+          <button class="switch" role="switch" id="set-ipv6" aria-label="启用 IPv6"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">启用 IPv6</span>
           <span class="spacer"></span>
-          <button class="switch" id="set-unified" aria-label="统一延迟"><span class="knob"></span></button><span class="switch-label">统一延迟</span>
+          <button class="switch" role="switch" id="set-unified" aria-label="统一延迟"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">统一延迟</span>
         </div>
         <div class="row" style="margin-bottom:12px">
           <button id="config-export" class="ghost">导出备份</button>
@@ -766,9 +900,91 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <span id="rule-menu-hint" class="context-menu-hint">内置规则不可删除</span>
   </div>
   <div id="node-menu" class="context-menu" hidden>
-    <button id="node-menu-test">测试延迟</button>
+    <button id="node-menu-test">测试 Ping</button>
     <button id="node-menu-delete">删除节点</button>
   </div>
+
+  <section id="sysproxy-settings-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="sysproxy-settings-title" hidden>
+    <div class="dialog network-dialog">
+      <div class="row">
+        <h2 id="sysproxy-settings-title">系统代理设置</h2><span class="spacer"></span>
+        <button id="close-sysproxy-settings" class="icon-btn" aria-label="关闭系统代理设置">×</button>
+      </div>
+      <div class="network-form">
+        <label class="field"><span>混合端口</span><input id="proxy-mixed-port" type="text" inputmode="numeric" aria-label="混合端口"></label>
+        <div class="proxy-bypass-editor">
+          <label class="switch-label" for="proxy-bypass">绕过地址</label>
+          <div id="proxy-bypass-list" class="proxy-bypass-list"></div>
+          <span id="proxy-bypass-empty" class="status-line" hidden>未设置绕过地址</span>
+          <div class="row">
+            <div id="proxy-bypass-slot"><input id="proxy-bypass" type="text" placeholder="输入域名或网段，多个地址用逗号分隔"></div>
+            <button id="add-proxy-bypass" type="button" class="ghost">添加</button>
+          </div>
+        </div>
+        <div class="row">
+          <button class="switch" role="switch" id="proxy-allow-lan" aria-label="允许局域网连接"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
+          <span class="switch-label">允许局域网连接混合端口</span>
+        </div>
+      </div>
+      <span id="sysproxy-settings-error" class="status-line network-error" role="alert" hidden></span>
+      <div class="row network-footer">
+        <button id="cancel-sysproxy-settings" class="ghost">取消</button>
+        <button id="save-sysproxy-settings" class="primary">保存并应用</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tun-settings-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="tun-settings-title" hidden>
+    <div class="dialog network-dialog">
+      <div class="row">
+        <h2 id="tun-settings-title">TUN 设置</h2><span class="spacer"></span>
+        <button id="close-tun-settings" class="icon-btn" aria-label="关闭 TUN 设置">×</button>
+      </div>
+      <div class="network-form" id="tun-settings-form">
+        <div class="grid2">
+          <label class="field"><span>协议栈</span><select id="tun-option-stack" aria-label="协议栈"><option value="mixed">Mixed</option><option value="system">System</option><option value="gvisor">gVisor</option><option value="mips">MIPS</option></select></label>
+          <label class="field"><span>网卡名称</span><input id="tun-device" type="text" aria-label="网卡名称" placeholder="留空由 Mihomo 分配"></label>
+        </div>
+        <div class="grid2">
+          <label class="field"><span>MTU</span><input id="tun-mtu" type="text" inputmode="numeric" aria-label="MTU" placeholder="留空使用内核默认值"></label>
+          <label class="field"><span>系统 DNS 模式</span><select id="tun-dns-mode" aria-label="系统 DNS 模式"><option value="">自动（按平台）</option><option value="disabled">保持系统 DNS</option><option value="native">使用 TUN 地址</option><option value="hijack">使用 TUN 并劫持</option></select></label>
+        </div>
+        <label class="field"><span>DNS 劫持地址</span><input id="tun-dns-hijack" type="text" aria-label="DNS 劫持地址" placeholder="例如 any:53, tcp://any:53"></label>
+        <div class="network-switches">
+          <div class="row"><button class="switch" role="switch" id="tun-auto-route" aria-label="自动路由"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动路由</span></div>
+          <div class="row"><button class="switch" role="switch" id="tun-auto-interface" aria-label="自动检测出口网卡"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动检测出口网卡</span></div>
+          <div class="row"><button class="switch" role="switch" id="tun-strict-route" aria-label="严格路由"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">严格路由</span></div>
+          <div class="row" id="tun-redirect-row"><button class="switch" role="switch" id="tun-auto-redirect" aria-label="自动重定向"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动重定向（Linux）</span></div>
+        </div>
+        <div class="grid2">
+          <label class="field"><span>接管网段（CIDR）</span><input id="tun-route-address" type="text" aria-label="接管网段" placeholder="留空使用默认路由"></label>
+          <label class="field"><span>排除网段（CIDR）</span><input id="tun-route-exclude" type="text" aria-label="排除网段" placeholder="例如 192.168.0.0/16"></label>
+        </div>
+        <span class="status-line">DNS 劫持地址和网段可用逗号分隔。网段设置随自动路由生效。</span>
+      </div>
+      <span id="tun-settings-error" class="status-line network-error" role="alert" hidden></span>
+      <div class="row network-footer">
+        <button id="cancel-tun-settings" class="ghost">取消</button>
+        <button id="save-tun-settings" class="primary">保存并应用</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="node-import-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="node-import-title" hidden>
+    <div class="dialog">
+      <div class="row" style="margin-bottom:12px">
+        <h2 id="node-import-title" style="margin:0">添加节点</h2>
+        <span class="spacer"></span>
+        <button id="node-import-close" class="icon-btn" aria-label="关闭添加节点">×</button>
+      </div>
+      <div id="node-input-slot"><textarea id="node-input" aria-label="节点分享链接" placeholder="粘贴分享链接，每行一条"></textarea></div>
+      <div class="row" style="margin-top:10px">
+        <span id="node-import-status" class="status-line" role="status"></span>
+        <button id="node-clear" class="ghost">清空输入</button>
+        <button id="node-add" class="primary">导入节点</button>
+      </div>
+    </div>
+  </section>
 
   <!-- add-rule dialog -->
   <section id="rule-dialog" class="dialog-wrap" hidden>
@@ -809,13 +1025,15 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 
 <div hidden>
   <div id="list-empty-template" class="list-empty"></div>
-  <option id="quick-group-option-template">分组</option>
+  <div id="proxy-bypass-chip-template" class="proxy-bypass-chip">
+    <span id="proxy-bypass-chip-text"></span><button id="proxy-bypass-chip-remove" type="button">×</button>
+  </div>
   <option id="dialog-option-template">选项</option>
   <option id="rule-type-option-template">类型</option>
-  <textarea id="node-input-template"></textarea>
+  <textarea id="node-input-template" aria-label="节点分享链接"></textarea>
   <input id="field-template" type="text">
   <div id="rule-source-template" class="item" style="margin:8px 0;min-height:42px;height:auto">
-    <button class="switch" id="source-toggle" aria-label="启用规则集"><span class="knob"></span></button>
+    <button class="switch" role="switch" id="source-toggle" aria-label="启用规则集"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
     <span class="name" id="source-name">规则集</span>
     <span class="tag" id="source-count">0 条</span>
     <span class="status-line" id="source-time">未更新</span>
@@ -830,14 +1048,16 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <td class="rule-actions"><button class="rule-del" id="rule-delete" title="删除规则">×</button></td>
   </tr></tbody></table>
   <div id="group-template" class="node-group">
-    <div class="row">
-      <button class="group-head" id="group-toggle" style="flex:1">
+    <div class="group-head" id="group-head">
+      <button class="group-toggle" id="group-toggle">
         <img class="group-caret" id="group-caret" alt="" src="icons/caret-down.svg">
         <span class="group-name" id="group-name">分组</span>
         <span class="spacer"></span>
         <span class="group-count" id="group-count">0</span>
       </button>
-      <button class="ghost" id="group-test" style="height:34px;padding:0 10px;flex:0 0 auto">测速</button>
+      <button class="group-action" id="group-sort" aria-label="默认排序" title="默认排序"><img id="group-sort-icon" src="icons/group-sort-default.svg" alt=""></button>
+      <button class="group-action" id="group-ping" aria-label="测试 Ping 延迟" title="测试 Ping 延迟"><img src="icons/group-ping.svg" alt=""></button>
+      <button class="group-action" id="group-download" aria-label="测试下载速度" title="测试下载速度"><img id="group-download-icon" src="icons/group-download.svg" alt=""></button>
     </div>
     <div class="node-grid" id="group-grid"></div>
   </div>
@@ -854,16 +1074,17 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   <div id="sub-template" class="sub-card">
     <div class="sub-card-top">
       <span class="sub-name" id="row-name">订阅</span>
-      <span class="tag" id="row-state">ok</span>
+      <button class="switch" role="switch" id="row-toggle"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
     </div>
-    <div class="sub-card-plan" id="row-url">套餐流量 — · 到期 —</div>
-    <div class="sub-progress"><i id="row-plan"></i></div>
+    <div class="sub-meta">
+      <span id="row-count"></span><span aria-hidden="true">·</span><span id="row-state"></span>
+    </div>
+    <div class="sub-card-plan"><span>套餐流量</span><span class="sub-quota" id="row-quota"></span></div>
+    <div class="sub-progress" id="row-track" aria-hidden="true"><i id="row-plan"></i></div>
     <div class="sub-card-bottom">
-      <span class="tag" id="row-count">0</span>
-      <span class="spacer"></span>
-      <button class="icon-btn" id="row-refresh" aria-label="更新订阅" title="更新订阅">↻</button>
-      <button class="icon-btn" id="row-toggle" aria-label="启用或停用订阅" title="启用或停用订阅">●</button>
-      <button class="icon-btn danger" id="row-delete" aria-label="删除订阅" title="删除订阅">×</button>
+      <span class="sub-expiry" id="row-expiry"></span>
+      <button class="icon-btn" id="row-refresh" aria-label="更新订阅" title="更新订阅"><img id="row-refresh-icon" src="icons/sub-refresh.svg" alt=""></button>
+      <button class="icon-btn danger" id="row-delete" aria-label="删除订阅" title="删除订阅"><img src="icons/sub-delete.svg" alt=""></button>
     </div>
   </div>
   <table><tbody><tr id="traffic-row-template">
@@ -877,16 +1098,6 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <td><button class="icon-btn" id="traffic-info" title="连接详情">ⓘ</button><button class="rule-del" id="traffic-close" title="关闭连接">×</button></td>
   </tr></tbody></table>
   <i id="chart-column-template"><span id="bar-up" class="bar upload"></span><span id="bar-down" class="bar download"></span></i>
-  <div id="quick-template" class="node-card">
-    <button class="node-card-hit" id="row-pick" title="切换到此节点">
-      <span class="node-card-line">
-        <span class="node-dot dot" id="row-dot"></span>
-        <span class="node-name" id="row-name">节点</span>
-      </span>
-      <span class="node-card-line"><span class="tag" id="row-type">type</span></span>
-    </button>
-    <div class="node-card-side"><span class="delay" id="row-delay">-</span></div>
-  </div>
 </div>
 </body>
 </html>

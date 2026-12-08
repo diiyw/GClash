@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
+	"github.com/onix-engine/onix/scene"
 	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
@@ -44,6 +46,7 @@ func TestProjectUI(t *testing.T) {
 	}
 	world := ecs.NewWorld()
 	world.InsertResource(input.NewState())
+	world.InsertResource(scene.ViewportSize{Width: float32(plan.Spec.Window.Width), Height: float32(plan.Spec.Window.Height)})
 	runtime, err := module.New[OnixContentProfile](world, plan, registry, OnixModuleOptions(source))
 	if err != nil {
 		t.Fatal(err)
@@ -132,12 +135,18 @@ func TestProjectUI(t *testing.T) {
 		t.Fatal("unexpected overview content")
 	}
 
-	click("quick-import")
+	click("nav-nodes")
 	if hidden("view-nodes") || !hidden("view-overview") {
-		t.Fatal("overview import action did not open the node page")
+		t.Fatal("node navigation did not open the node page")
 	}
 	if got := text("node-list"); !strings.Contains(got, "还没有节点") {
 		t.Fatalf("empty node list placeholder missing: %q", got)
+	}
+	if !hidden("node-import-dialog") {
+		t.Fatal("node import dialog was visible on page entry")
+	}
+	if _, ok := boundsOf(world, page, "node-input"); ok {
+		t.Fatal("the hidden import textarea still occupies space")
 	}
 
 	click("nav-subs")
@@ -175,18 +184,26 @@ func TestProjectUI(t *testing.T) {
 		t.Fatal("status text is empty after mode change")
 	}
 
-	// Import a share link through the textarea draft the same way typing would.
-	if err := runtime.HandleHTMLEvent(htmlui.Event{
-		Entity: page, ID: "node-input", Kind: htmlui.EventChange,
-		Value: "socks5://user:pass@127.0.0.1:1080#测试节点",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runtime.Dispatch(); err != nil {
-		t.Fatal(err)
-	}
 	click("nav-nodes")
+	click("node-import-open")
+	if hidden("node-import-dialog") {
+		t.Fatal("add node did not open the import dialog")
+	}
+	click("node-import-close")
+	if !hidden("node-import-dialog") {
+		t.Fatal("the close button did not dismiss the import dialog")
+	}
+	click("node-import-open")
+	change("node-input", "invalid link")
 	click("node-add")
+	if hidden("node-import-dialog") || !strings.Contains(text("node-import-status"), "没有可导入") {
+		t.Fatal("invalid input did not show an error in the open dialog")
+	}
+	change("node-input", "socks5://user:pass@127.0.0.1:1080#测试节点\ninvalid link")
+	click("node-add")
+	if !hidden("node-import-dialog") || !strings.Contains(text("node-status"), "已导入 1 个节点，1 行无法解析") {
+		t.Fatal("successful import did not close the dialog and report the result")
+	}
 	if got := text("node-count"); !strings.Contains(got, "1") {
 		t.Fatalf("node was not imported: %q", got)
 	}
@@ -284,6 +301,29 @@ func TestRuleDialogUI(t *testing.T) {
 		}
 	}
 	click("nav-rules")
+	pane, ok := htmlui.NodeByID(world, page, "rule-scroll")
+	if !ok {
+		t.Fatal("rules have no body scroll pane")
+	}
+	if _, ok := pane.ScrollContainer(); !ok {
+		t.Fatal("the rule body does not own its scrollbar")
+	}
+	if body := serialize(t, world, page, "rule-scroll"); strings.Contains(body, "<thead") || !strings.Contains(body, `id="rule-list"`) {
+		t.Fatal("the scroll pane must contain only the rule body")
+	}
+	// The native popup tracks hover on individual options across frames.
+	filter, ok := htmlui.ControlByID(world, page, "rule-type-filter")
+	if !ok {
+		t.Fatal("rule type filter is missing")
+	}
+	options := slices.Clone(world.GetRef[htmlui.Control](filter).Options)
+	if len(options) < 2 {
+		t.Fatal("rule type filter has no alternative to hover")
+	}
+	settleUI(t, rt, world, 1)
+	if control := world.GetRef[htmlui.Control](filter); control == nil || !slices.Equal(control.Options, options) {
+		t.Fatal("an idle update replaced the rule type options")
+	}
 	click("rule-add")
 	if got := serialize(t, world, page, "rule-dialog"); strings.Contains(got, "hidden=\"true\"") {
 		t.Fatalf("rule dialog did not open: %q", got)
@@ -464,6 +504,7 @@ func openUIWithHost(t *testing.T, host *module.Host) (*ecs.World, ecs.Entity, *m
 	}
 	world := ecs.NewWorld()
 	world.InsertResource(input.NewState())
+	world.InsertResource(scene.ViewportSize{Width: float32(plan.Spec.Window.Width), Height: float32(plan.Spec.Window.Height)})
 	options := OnixModuleOptions(source)
 	options.Host = host
 	runtime, err := module.New[OnixContentProfile](world, plan, registry, options)
@@ -543,6 +584,12 @@ func TestUIWithRealCore(t *testing.T) {
 	if err := store.SetSettings(settings); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Update(func(state *core.State) error {
+		state.Groups = []core.Group{{Name: "手动分组", Type: "select", Proxies: []string{"DIRECT", "REJECT"}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	world, page, runtime := openUI(t)
 	settle := func() {
 		for attempt := 0; attempt < 3; attempt++ {
@@ -565,19 +612,39 @@ func TestUIWithRealCore(t *testing.T) {
 	if status := serialize(t, world, page, "status-text"); !strings.Contains(status, "运行中") {
 		t.Fatalf("status = %q, want running", status)
 	}
-	// The mode pill has to reach the core process through the API.
-	if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "mode-direct", Kind: htmlui.EventClick}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runtime.Dispatch(); err != nil {
-		t.Fatal(err)
-	}
 	client, err := core.NewClient(settings.Controller, settings.Secret)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	event := func(id string, kind htmlui.EventKind, value string) {
+		t.Helper()
+		if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: kind, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+		if err := runtime.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkSelection := func(group, name string) {
+		t.Helper()
+		proxies, err := client.Proxies(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current := proxies[group].Now; current != name {
+			t.Fatalf("core selected %q in %s, want %q", current, group, name)
+		}
+	}
+	event("overview-group", htmlui.EventChange, "手动分组")
+	event("overview-node", htmlui.EventChange, "REJECT")
+	checkSelection("手动分组", "REJECT")
+	event("mode-global", htmlui.EventClick, "")
+	event("overview-node", htmlui.EventChange, core.GroupName)
+	checkSelection(core.GlobalModeGroup, core.GroupName)
+	// The mode pill has to reach the core process through the API.
+	event("mode-direct", htmlui.EventClick, "")
 	live, err := client.Configs(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1272,7 +1339,7 @@ func TestNavItemsCarryIcons(t *testing.T) {
 		id   string
 		want string
 	}{
-		{"nav-overview-icon", "icons/nav-overview-active.svg"},
+		{"nav-overview-icon", "icons/nav-overview-active-light.svg"},
 		{"nav-nodes-icon", "icons/nav-nodes.svg"},
 	} {
 		markup := serialize(t, world, page, nav.id)
@@ -1306,7 +1373,7 @@ func TestNavItemsCarryIcons(t *testing.T) {
 	if markup := serialize(t, world, page, "nav-overview-icon"); !strings.Contains(markup, `src="icons/nav-overview.svg"`) {
 		t.Fatalf("the old entry kept the accent icon: %s", markup)
 	}
-	if markup := serialize(t, world, page, "nav-logs-icon"); !strings.Contains(markup, `src="icons/nav-logs-active.svg"`) {
+	if markup := serialize(t, world, page, "nav-logs-icon"); !strings.Contains(markup, `src="icons/nav-logs-active-light.svg"`) {
 		t.Fatalf("the new entry did not turn accent: %s", markup)
 	}
 }
@@ -1359,203 +1426,44 @@ func settleUI(t *testing.T, rt *module.Runtime, world *ecs.World, rounds int) {
 	}
 }
 
-// TestActiveNodeCardsRendersGrid checks the 当前节点 preview uses the same card
-// grid as 节点管理 instead of the old single-row list.
-func TestActiveNodeCardsRendersGrid(t *testing.T) {
-	t.Setenv("GCLASH_HOME", t.TempDir())
-	t.Setenv("GCLASH_NO_CORE", "1")
-	store, err := core.Open("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := []string{"香港-直连", "日本-经香港", "美国-洛杉矶", "Socks5-OpenAI"}
-	if err := store.Update(func(state *core.State) error {
-		for index, name := range names {
-			state.Nodes = append(state.Nodes, core.Node{
-				Name: name, Type: "ss", Server: "172.18.90.102", Port: 65002 + index,
-			})
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	world, page, rt := openUI(t)
-	settleUI(t, rt, world, 3)
-
-	markup := serialize(t, world, page, "quick-list")
-	if !strings.Contains(markup, "node-grid") {
-		t.Fatalf("当前节点 is not a card grid: %s", markup)
-	}
-	if strings.Contains(markup, `class="list"`) || strings.Contains(markup, `class="item"`) {
-		t.Fatalf("the old single-row list is still rendered: %s", markup)
-	}
-	for _, name := range names {
-		if !strings.Contains(markup, name) {
-			t.Fatalf("the card is missing %q: %s", name, markup)
-		}
-	}
-	if strings.Contains(markup, "172.18.90.102") {
-		t.Fatalf("a server address leaked into the card: %s", markup)
-	}
-	// Cards share a row and advance in x, exactly like 节点管理.
-	ids := nodeIDsOf(t)
-	first, ok := boundsOf(world, page, "quick-GCLASH|"+ids[0])
-	if !ok {
-		t.Fatalf("card %q has no switch button", ids[0])
-	}
-	second, ok := boundsOf(world, page, "quick-GCLASH|"+ids[1])
-	if !ok {
-		t.Fatalf("card %q has no switch button", ids[1])
-	}
-	third, ok := boundsOf(world, page, "quick-GCLASH|"+ids[2])
-	if !ok {
-		t.Fatalf("card %q has no switch button", ids[2])
-	}
-	if first.Y != second.Y || first.Y != third.Y {
-		t.Fatalf("cards are not on one row: %+v %+v %+v", first, second, third)
-	}
-	if !(first.X < second.X && second.X < third.X) {
-		t.Fatalf("cards do not advance in x: %+v %+v %+v", first, second, third)
-	}
-	// The overview keeps the whole preview visible without clipping a row.
-	list, ok := boundsOf(world, page, "quick-list")
-	if !ok {
-		t.Fatal("quick-list has no box")
-	}
-	fourth, ok := boundsOf(world, page, "quick-GCLASH|"+ids[3])
-	if !ok {
-		t.Fatalf("card %q has no switch button", ids[3])
-	}
-	if fourth.Y <= first.Y {
-		t.Fatalf("the fourth card did not wrap: %+v vs %+v", fourth, first)
-	}
-	if bottom := fourth.Y + fourth.Height; bottom > list.Y+list.Height {
-		t.Fatalf("the second row is clipped: card bottom %.1f > list bottom %.1f",
-			bottom, list.Y+list.Height)
-	}
-}
-
-// TestOverviewGroupSelector verifies that the overview only renders nodes from
-// the chosen proxy-group and keeps the selected group across redraws.
-func TestOverviewGroupSelector(t *testing.T) {
+func TestNodePageSelectsGlobalOutbound(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
 	seedGroupedNodes(t)
 	world, page, rt := openUI(t)
-	settleUI(t, rt, world, 3)
-
-	options := serialize(t, world, page, "quick-group")
-	for _, label := range []string{"国内网站", "海外AI", "未分组"} {
-		if !strings.Contains(options, label) {
-			t.Fatalf("group selector is missing %q: %s", label, options)
-		}
-	}
-	markup := serialize(t, world, page, "quick-list")
-	if !strings.Contains(markup, "香港") || !strings.Contains(markup, "日本") {
-		t.Fatalf("first group does not show its nodes: %s", markup)
-	}
-	if strings.Contains(markup, "美国") || strings.Contains(markup, "手动") {
-		t.Fatalf("nodes from other groups leaked into the first group: %s", markup)
-	}
-
-	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "quick-group", Kind: htmlui.EventChange, Value: "1"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := rt.Dispatch(); err != nil {
-		t.Fatal(err)
-	}
-	if err := htmlui.Sync(world); err != nil {
-		t.Fatal(err)
-	}
-	markup = serialize(t, world, page, "quick-list")
-	if !strings.Contains(markup, "日本") || !strings.Contains(markup, "美国") {
-		t.Fatalf("second group does not show its nodes: %s", markup)
-	}
-	if strings.Contains(markup, "香港") || strings.Contains(markup, "手动") {
-		t.Fatalf("nodes from other groups leaked into the second group: %s", markup)
-	}
-	selector, ok := htmlui.NodeByID(world, page, "quick-group")
-	if !ok {
-		t.Fatal("group selector disappeared")
-	}
-	// A regular redraw must not reset the user's group choice.
-	if err := rt.Dispatch(); err != nil {
-		t.Fatal(err)
-	}
-	if err := htmlui.Sync(world); err != nil {
-		t.Fatal(err)
-	}
-	if got := serialize(t, world, page, "quick-group"); !strings.Contains(got, "海外AI（2）") {
-		t.Fatalf("selected group was lost after redraw: %s", got)
-	}
-	_ = selector
-}
-
-// TestOverviewModeSwitchesSelector checks the current-node card follows the
-// routing mode: GLOBAL for global, DIRECT for direct, and the original GCLASH
-// selector again for rule. The three selections remain independent.
-func TestOverviewModeSwitchesSelector(t *testing.T) {
-	t.Setenv("GCLASH_HOME", t.TempDir())
-	t.Setenv("GCLASH_NO_CORE", "1")
-	seedGroupedNodes(t)
-	world, page, rt := openUI(t)
-	settleUI(t, rt, world, 3)
-	text := func(id string) string {
-		t.Helper()
-		node, ok := htmlui.NodeByID(world, page, id)
-		if !ok {
-			t.Fatalf("missing node %q", id)
-		}
-		markup, err := node.Serialize()
-		if err != nil {
-			t.Fatal(err)
-		}
-		body := markup[strings.IndexByte(markup, '>')+1:]
-		if end := strings.LastIndexByte(body, '<'); end >= 0 {
-			body = body[:end]
-		}
-		return body
-	}
 	click := func(id string) {
 		t.Helper()
+		if _, ok := htmlui.NodeByID(world, page, id); !ok {
+			t.Fatalf("missing node %q", id)
+		}
 		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
 			t.Fatal(err)
 		}
 		if err := rt.Dispatch(); err != nil {
 			t.Fatal(err)
 		}
-		if err := htmlui.Sync(world); err != nil {
-			t.Fatal(err)
-		}
 		settleUI(t, rt, world, 2)
 	}
-	click("quick-国内网站|n1")
-	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "quick-group", Kind: htmlui.EventChange, Value: "2"}); err != nil {
-		t.Fatal(err)
-	}
-	click("quick-GCLASH|n4")
+
+	click("nav-nodes")
+	click("pick-国内网站|n1")
+	click("pick-GCLASH|n4")
+	click("nav-overview")
 	click("mode-global")
-	click("quick-GLOBAL|n3")
-	click("mode-direct")
-	if got := text("active-proxy"); got != "DIRECT" {
-		t.Fatalf("direct mode shows %q, want DIRECT", got)
+	click("nav-nodes")
+	click("pick-GLOBAL|n3")
+	if markup := serialize(t, world, page, "node-groups"); strings.Count(markup, "pick-GLOBAL|n2") != 1 {
+		t.Fatal("a proxy listed in two subscription groups should appear once in GLOBAL")
 	}
-	if !strings.Contains(serialize(t, world, page, "quick-group"), "disabled") {
-		t.Fatal("direct mode still lets the user choose another selector")
-	}
-	click("mode-global")
-	if got := text("active-proxy"); got != "美国" {
-		t.Fatalf("global selection was not restored: %q", got)
-	}
-	if !strings.Contains(serialize(t, world, page, "quick-list"), "quick-GLOBAL|n3") {
-		t.Fatal("global mode does not show the GLOBAL selector")
-	}
+
+	click("nav-overview")
 	click("mode-rule")
-	if got := text("active-proxy"); got != "手动" {
-		t.Fatalf("rule selection was not restored: %q", got)
+	click("nav-nodes")
+	if _, ok := htmlui.NodeByID(world, page, "group-toggle-GLOBAL"); ok {
+		t.Fatal("GLOBAL is visible in rule mode")
 	}
 	settings := readState(t).Settings
-	if settings.GroupSelections["国内网站"] != "香港" || settings.GroupSelections[core.GlobalModeGroup] != "美国" {
+	if settings.GroupSelections["国内网站"] != "香港" || settings.Selected != "手动" || settings.GroupSelections[core.GlobalModeGroup] != "美国" {
 		t.Fatalf("mode switching mixed selector choices: %#v", settings.GroupSelections)
 	}
 }
@@ -1624,6 +1532,145 @@ func TestSubscriptionCardsRenderGrid(t *testing.T) {
 	if first.Y != second.Y || !(first.X < second.X) {
 		t.Fatalf("cards are not side by side: %+v %+v", first, second)
 	}
+	toggle, ok := htmlui.NodeByID(world, page, "sub-toggle-0")
+	if !ok {
+		t.Fatal("subscription has no switch")
+	}
+	for _, enabled := range []bool{false, true} {
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "sub-toggle-0", Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		current, _ := htmlui.NodeByID(world, page, "sub-toggle-0")
+		if current != toggle {
+			t.Fatal("replaced the mounted switch during its transition")
+		}
+		checked, _ := current.Attribute("aria-checked")
+		if checked != strconv.FormatBool(enabled) || readState(t).Subscriptions[0].Enabled != enabled {
+			t.Fatalf("subscription switch and saved state must both be %t", enabled)
+		}
+		button := serialize(t, world, page, "sub-toggle-0")
+		if strings.Contains(button, "已启用") || strings.Contains(button, "已停用") {
+			t.Fatal("the subscription switch still displays a state label")
+		}
+	}
+}
+
+func TestSubscriptionRefreshAnimatesUntilEachRequestEnds(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	responses := map[string]chan struct{}{"/ok": make(chan struct{}), "/fail": make(chan struct{})}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-t.Context().Done():
+			return
+		case <-responses[r.URL.Path]:
+		}
+		if r.URL.Path == "/fail" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, "proxies:\n  - {name: test, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: test}\n")
+	}))
+	t.Cleanup(server.Close)
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/ok", "/fail"} {
+		if _, err := store.AddSubscription(core.Subscription{URL: server.URL + path}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	world, page, rt := openUI(t)
+	clock := scene.NewTime()
+	world.InsertResource(clock)
+	surface, _ := world.Get[htmlui.Surface](page)
+	texture, ok := surface.Images.Provider.ResolveHTMLImage("icons/sub-refresh.svg", 16, 16)
+	if !ok {
+		t.Fatal("refresh icon did not load")
+	}
+	for _, id := range []string{"nav-subs", "sub-refresh-all"} {
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := func(frame time.Duration) {
+		t.Helper()
+		clock.Set(frame, clock.Elapsed+frame, clock.Frame+1)
+		if err := rt.Update(float32(frame.Seconds())); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	iconRotations := func() []float64 {
+		var rotations []float64
+		for _, components := range world.Query2[scene.Sprite2D, scene.UITransform]().All {
+			if components.A.Ref().Texture == texture {
+				rotations = append(rotations, float64(components.B.Ref().Rotation))
+			}
+		}
+		return rotations
+	}
+	check := func(first, second bool, status string) float64 {
+		t.Helper()
+		wantRotating := 0
+		for _, busy := range []bool{first, second} {
+			if busy {
+				wantRotating++
+			}
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			step(time.Second / 60)
+			busy := `aria-busy="true"`
+			rotations := iconRotations()
+			rotating := 0
+			for _, angle := range rotations {
+				if angle != 0 {
+					rotating++
+				}
+			}
+			if strings.Contains(serialize(t, world, page, "sub-refresh-0"), busy) == first &&
+				strings.Contains(serialize(t, world, page, "sub-refresh-1"), busy) == second &&
+				strings.Contains(serialize(t, world, page, "sub-status"), status) &&
+				len(rotations) == 2 && rotating == wantRotating {
+				return rotations[0] + rotations[1]
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("want busy buttons %t and %t with status %q, got %s %s", first, second, status,
+			serialize(t, world, page, "sub-list"), serialize(t, world, page, "sub-status"))
+		return 0
+	}
+	check(true, true, "")
+	close(responses["/ok"])
+	angle := check(false, true, "更新完成")
+	for _, delta := range []time.Duration{125 * time.Millisecond, 1125 * time.Millisecond} {
+		step(delta)
+		rotations := iconRotations()
+		if len(rotations) != 2 {
+			t.Fatalf("expected two refresh icons, got %v", rotations)
+		}
+		next := rotations[0] + rotations[1]
+		if advance := math.Remainder(next-angle, 2*math.Pi); math.Abs(advance-math.Pi/4) > 0.001 {
+			t.Fatalf("refresh icon rotated %f radians in %v, want one eighth turn modulo a full turn", advance, delta)
+		}
+		angle = next
+	}
+	close(responses["/fail"])
+	check(false, false, "订阅更新失败")
 }
 
 // TestAddingSubscriptionUsesHostName checks the add form only asks for the URL:
@@ -1743,50 +1790,6 @@ func TestNodeCardClickSwitchesNode(t *testing.T) {
 	}
 	if state.Settings.Selected != "日本" {
 		t.Fatalf("delete also switched the node: %q", state.Settings.Selected)
-	}
-}
-
-// TestOverviewCardClickSwitchesNode checks the overview preview switches too.
-func TestOverviewCardClickSwitchesNode(t *testing.T) {
-	t.Setenv("GCLASH_HOME", t.TempDir())
-	t.Setenv("GCLASH_NO_CORE", "1")
-	store, err := core.Open("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Update(func(state *core.State) error {
-		for _, name := range []string{"香港", "日本"} {
-			state.Nodes = append(state.Nodes, core.Node{ID: name, Name: name, Type: "ss", Server: "1.1.1.1", Port: 1})
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	world, page, rt := openUI(t)
-	settleUI(t, rt, world, 3)
-	markup := serialize(t, world, page, "quick-list")
-	// No visible action label; the card itself is the trigger, so the hint only
-	// lives in the tooltip.
-	if strings.Contains(markup, ">切换<") || strings.Contains(markup, ">使用<") {
-		t.Fatalf("the preview still has an action label: %s", markup)
-	}
-	// onix only delivers clicks to control elements, so the card body itself
-	// stays a single button; there must be no second action button inside it.
-	if got := strings.Count(markup, "<button"); got != 2 {
-		t.Fatalf("the preview has %d buttons, want one per card: %s", got, markup)
-	}
-	if strings.Contains(markup, "del-btn") {
-		t.Fatalf("the preview has a delete button: %s", markup)
-	}
-	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "quick-GCLASH|日本", Kind: htmlui.EventClick}); err != nil {
-		t.Fatal(err)
-	}
-	if err := rt.Dispatch(); err != nil {
-		t.Fatal(err)
-	}
-	settleUI(t, rt, world, 3)
-	if selected := readState(t).Settings.Selected; selected != "日本" {
-		t.Fatalf("clicking the preview card selected %q", selected)
 	}
 }
 
@@ -1983,7 +1986,7 @@ func TestDelayTestAnimatesWhileRunning(t *testing.T) {
 	settleUI(t, rt, world, 2)
 
 	start := time.Now()
-	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "node-test", Kind: htmlui.EventClick}); err != nil {
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "group-ping-未分组", Kind: htmlui.EventClick}); err != nil {
 		t.Fatal(err)
 	}
 	if err := rt.Dispatch(); err != nil {
@@ -2002,7 +2005,8 @@ func TestDelayTestAnimatesWhileRunning(t *testing.T) {
 	if status := serialize(t, world, page, "node-status"); !strings.Contains(status, "正在测试") {
 		t.Fatalf("status does not show the running sweep: %q", status)
 	}
-	if button := serialize(t, world, page, "node-test"); !strings.Contains(button, "测试中") ||
+	if button := serialize(t, world, page, "node-test"); !strings.Contains(button, `aria-label="测试中"`) ||
+		!strings.Contains(button, "group-ping.svg") ||
 		!strings.Contains(button, "testing") {
 		t.Fatalf("the button does not animate: %q", button)
 	}
@@ -2040,7 +2044,70 @@ func TestDelayTestAnimatesWhileRunning(t *testing.T) {
 	}
 }
 
-// delayCellsOf returns the text of every delay cell in the node grid.
+func TestNodeSpeedModes(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *core.State) error {
+		state.Nodes = []core.Node{
+			{ID: "a", Name: "A", Type: "http", Delay: 100, DownloadRate: 2_000_000},
+			{ID: "b", Name: "B", Type: "http", Delay: 200, DownloadRate: 9_000_000},
+			{ID: "c", Name: "C", Type: "http", Delay: 150, DownloadRate: -1},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	event := func(id string, kind htmlui.EventKind, value string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: kind, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 1)
+	}
+	check := func(want []string) {
+		t.Helper()
+		if got := delayCellsOf(t, world, page); !slices.Equal(got, want) {
+			t.Fatalf("results = %q, want %q", got, want)
+		}
+	}
+	event("nav-nodes", htmlui.EventClick, "")
+	check([]string{"100 ms", "200 ms", "150 ms"})
+	event("group-sort-未分组", htmlui.EventClick, "")
+	if button := serialize(t, world, page, "group-sort-未分组"); !strings.Contains(button, "group-sort-name.svg") {
+		t.Fatalf("sort button did not show name order: %s", button)
+	}
+	event("group-sort-未分组", htmlui.EventClick, "")
+	check([]string{"100 ms", "150 ms", "200 ms"})
+	if button := serialize(t, world, page, "group-sort-未分组"); !strings.Contains(button, "group-sort-result.svg") {
+		t.Fatalf("sort button did not show result order: %s", button)
+	}
+	event("group-download-未分组", htmlui.EventClick, "")
+	check([]string{"9.0 MB/s", "2.0 MB/s", "失败"})
+	if button := serialize(t, world, page, "node-test"); !strings.Contains(button, "group-download.svg") ||
+		!strings.Contains(button, `aria-label="测试全部下载速度"`) {
+		t.Fatalf("toolbar button did not switch to download mode: %s", button)
+	}
+	event("node-hide-unavailable", htmlui.EventClick, "")
+	check([]string{"9.0 MB/s", "2.0 MB/s"})
+	event("group-ping-未分组", htmlui.EventClick, "")
+	check([]string{"100 ms", "150 ms", "200 ms"})
+	if button := serialize(t, world, page, "node-test"); !strings.Contains(button, "group-ping.svg") ||
+		!strings.Contains(button, `aria-label="测试全部延迟"`) {
+		t.Fatalf("toolbar button did not switch to ping mode: %s", button)
+	}
+	event("group-sort-未分组", htmlui.EventClick, "")
+	check([]string{"100 ms", "200 ms", "150 ms"})
+}
+
+// delayCellsOf returns the text of every speed-test result in the node grid.
 func delayCellsOf(t *testing.T, world *ecs.World, page ecs.Entity) []string {
 	t.Helper()
 	// Cards live in the grouped pane now; the flat grid only holds the empty
@@ -2191,6 +2258,13 @@ func TestNodeGroupCollapseAndExpand(t *testing.T) {
 	markup := serialize(t, world, page, "node-groups")
 	if !strings.Contains(markup, "caret-down.svg") || strings.Contains(markup, "collapsed") {
 		t.Fatalf("groups do not start expanded: %s", markup)
+	}
+	click("group-sort-国内网站")
+	if sortButton := serialize(t, world, page, "group-sort-国内网站"); !strings.Contains(sortButton, "group-sort-name.svg") {
+		t.Fatalf("sort button did not change: %s", sortButton)
+	}
+	if other := serialize(t, world, page, "group-sort-海外AI"); !strings.Contains(other, "group-sort-default.svg") {
+		t.Fatalf("sorting one group changed another: %s", other)
 	}
 	click("group-toggle-国内网站")
 	markup = serialize(t, world, page, "node-groups")
@@ -2384,7 +2458,7 @@ func TestNodeGroupsDoNotOverlapWhenExpanded(t *testing.T) {
 	labels := []string{"国内网站", "海外AI", "大组一", "大组二", "未分组"}
 	previousBottom := float32(0)
 	for _, label := range labels {
-		head, ok := boundsOf(world, page, "group-toggle-"+label)
+		head, ok := boundsOf(world, page, "group-head-"+label)
 		if !ok {
 			t.Fatalf("missing group %q", label)
 		}
@@ -2393,6 +2467,16 @@ func TestNodeGroupsDoNotOverlapWhenExpanded(t *testing.T) {
 		}
 		if head.Y < previousBottom {
 			t.Fatalf("group %q starts at %.1f, before the previous group ends at %.1f: groups overlap", label, head.Y, previousBottom)
+		}
+		previousRight := head.X
+		for _, prefix := range []string{"group-toggle-", "group-sort-", "group-ping-", "group-download-"} {
+			id := prefix + label
+			box, ok := boundsOf(world, page, id)
+			if !ok || box.Width <= 0 || box.Height <= 0 || box.X < previousRight || box.Y < head.Y ||
+				box.X+box.Width > head.X+head.Width || box.Y+box.Height > head.Y+head.Height {
+				t.Fatalf("%q must fit inside the group header after the previous button: %+v, header %+v", id, box, head)
+			}
+			previousRight = box.X + box.Width
 		}
 		previousBottom = head.Y + head.Height
 	}

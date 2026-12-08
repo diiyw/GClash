@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -8,7 +9,7 @@ import (
 
 // setSystemProxy configures the HTTP/HTTPS/SOCKS proxies of the active network
 // service using networksetup.
-func setSystemProxy(host string, port int, enable bool, bypass string) error {
+func setSystemProxy(host string, port int, enable bool, bypass []string) error {
 	services, err := networkServices()
 	if err != nil {
 		return err
@@ -17,14 +18,18 @@ func setSystemProxy(host string, port int, enable bool, bypass string) error {
 		return fmt.Errorf("gclash: no network service found")
 	}
 	if !enable {
+		var err error
 		for _, service := range services {
 			for _, kind := range []string{"webproxy", "securewebproxy", "socksfirewallproxy"} {
-				_ = runNetworksetup("-set"+kind+"state", service, "off")
+				err = errors.Join(err, runNetworksetup("-set"+kind+"state", service, "off"))
 			}
 		}
-		return nil
+		return err
 	}
 	value := fmt.Sprint(port)
+	if len(bypass) == 0 {
+		bypass = []string{"Empty"}
+	}
 	for _, service := range services {
 		for _, kind := range []string{"webproxy", "securewebproxy", "socksfirewallproxy"} {
 			if err := runNetworksetup("-set"+kind, service, host, value); err != nil {
@@ -34,12 +39,10 @@ func setSystemProxy(host string, port int, enable bool, bypass string) error {
 				return err
 			}
 		}
-		domains := "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-		if bypass != "" {
-			domains += "," + bypass
+		args := []string{"-setproxybypassdomains", service}
+		if err := runNetworksetup(append(args, bypass...)...); err != nil {
+			return err
 		}
-		args := append([]string{"-setproxybypassdomains", service}, strings.Split(domains, ",")...)
-		_ = runNetworksetup(args...)
 	}
 	return nil
 }

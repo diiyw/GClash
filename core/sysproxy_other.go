@@ -5,7 +5,7 @@ package core
 import "fmt"
 
 // setSystemProxy is implemented only for desktop platforms.
-func setSystemProxy(host string, port int, enable bool, bypass string) error {
+func setSystemProxy(host string, port int, enable bool, bypass []string) error {
 	if !enable {
 		return nil
 	}

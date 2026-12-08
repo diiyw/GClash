@@ -27,6 +27,12 @@ const (
 // configuration is written to a YAML file, mihomo is spawned as a child
 // process, and every runtime operation goes through its RESTful API.
 type Engine struct {
+	// lifecycleMu serializes changes to the child process and system proxy.
+	lifecycleMu     sync.Mutex
+	lifecycle       context.Context
+	cancelLifecycle context.CancelFunc
+	closed          bool
+
 	mu        sync.RWMutex
 	store     *Store
 	config    string
@@ -40,6 +46,7 @@ type Engine struct {
 	client    *Client
 	status    CoreStatus
 	install   *Installer
+	refreshes map[string]subscriptionRefresh
 	// streamCancel stops the /traffic, /memory, /logs and /connections
 	// subscriptions of the running core.
 	streamCancel     context.CancelFunc
@@ -54,6 +61,7 @@ type Engine struct {
 	// appliedPort is the mixed-port the child process currently owns. A change
 	// needs PUT /configs?force=true on a hot reload to re-create the listener.
 	appliedPort int
+	tunActive   bool
 
 	// Enabled is false when GCLASH_NO_CORE is set. The UI then exercises the
 	// store without starting the process, which keeps headless tests hermetic.
@@ -156,16 +164,23 @@ type Status struct {
 
 // NewEngine binds an engine to the given store.
 func NewEngine(store *Store) *Engine {
+	ctx, cancel := context.WithCancel(context.Background())
 	engine := &Engine{
-		store:   store,
-		proxy:   newSysProxyState(store.Path()),
-		Enabled: os.Getenv("GCLASH_NO_CORE") == "",
+		lifecycle:       ctx,
+		cancelLifecycle: cancel,
+		store:           store,
+		proxy:           newSysProxyState(store.Path()),
+		Enabled:         os.Getenv("GCLASH_NO_CORE") == "",
 	}
 	engine.install = NewInstaller(store.Dir())
 	engine.logs = NewLogStore(store.Dir())
 	engine.traffic = NewTrafficStore()
 	engine.traffic.SetEnabled(store.Snapshot().Settings.RecordTraffic)
-	engine.proxy.sync(store)
+	if engine.Enabled {
+		engine.proxy.sync(store.Snapshot().Settings.SystemProxy)
+	} else {
+		engine.proxy.mark(store.Snapshot().Settings.SystemProxy)
+	}
 	if engine.Enabled {
 		engine.ReapStale()
 	}
@@ -299,26 +314,13 @@ func BuildConfig(state State) (string, error) {
 	writef("    - 1.1.1.1")
 	writef("  fallback-filter:")
 	writef("    geoip: false")
-	writef("tun:")
-	writef("  enable: %t", settings.Tun)
-	writef("  stack: %s", settings.TunStackOrDefault())
-	writef("  device: gclash-tun")
-	writef("  auto-route: true")
-	writef("  auto-detect-interface: true")
-	writef("  dns-hijack:")
-	writef("    - any:53")
+	tun, err := yaml.Marshal(map[string]tunConfig{"tun": settings.tunConfig()})
+	if err != nil {
+		return "", err
+	}
+	builder.Write(tun)
 
-	enabledSubs := make(map[string]bool, len(state.Subscriptions))
-	for _, sub := range state.Subscriptions {
-		enabledSubs[sub.ID] = sub.Enabled
-	}
-	available := state.Nodes[:0]
-	for _, node := range state.Nodes {
-		if node.SubID == "" || enabledSubs[node.SubID] {
-			available = append(available, node)
-		}
-	}
-	nodes := usableNodes(available)
+	nodes := configNodes(state)
 	// dialer-proxy must resolve to something mihomo knows, otherwise it aborts
 	// with "dialer-proxy not found". Groups are collected before the proxies are
 	// written so the check sees them all.
@@ -345,31 +347,93 @@ func BuildConfig(state State) (string, error) {
 		}
 	}
 	writef("proxy-groups:")
-	for _, line := range groupLines(groups) {
+	for _, line := range groupLines(append(groups, defaultGroup(nodes, groups))) {
 		writef("%s", line)
 	}
-	writef("  - name: %s", GroupName)
-	writef("    type: select")
-	writef("    proxies:")
-	if len(nodes) == 0 {
-		writef("      - DIRECT")
-	} else {
-		for _, node := range nodes {
-			writef("      - %s", quoteIfNeeded(node.Name))
-		}
-		for _, group := range groups {
-			writef("      - %s", quoteIfNeeded(group.Name))
-		}
-		// Every group offers every outbound, DIRECT included, so the selector
-		// can always fall back to the local network.
-		writef("      - DIRECT")
+	providers := publicRuleProviders(state)
+	routing := struct {
+		Providers map[string]ruleProvider `yaml:"rule-providers,omitempty"`
+		Rules     []string                `yaml:"rules"`
+	}{Providers: providers}
+	for _, entry := range ruleEntries(state, providers) {
+		routing.Rules = append(routing.Rules, entry.Rule)
 	}
-	writeRuleProviders(&builder, state)
-	writef("rules:")
-	for _, rule := range rulesForState(state) {
-		writef("  - %s", rule)
+	for _, sub := range state.Subscriptions {
+		if !sub.Enabled {
+			continue
+		}
+		for name, provider := range sub.RuleProviders {
+			alias := subscriptionRuleProviderName(sub, name)
+			routing.Providers[alias] = provider
+		}
+	}
+	encoder := yaml.NewEncoder(&builder)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(routing); err != nil {
+		return "", fmt.Errorf("gclash: encode routing rules: %w", err)
 	}
 	return builder.String(), nil
+}
+
+// SelectorGroups lists the picker's groups for the current mode. Prefer the
+// live members and choices, and fall back to the saved configuration offline.
+func (e *Engine) SelectorGroups(state State) []CoreProxy {
+	if state.Settings.Mode == ModeDirect {
+		return nil
+	}
+	active := e.activeSelectors()
+	settings := state.Settings
+	groups := configuredSelectors(state)
+	selectors := make([]CoreProxy, 0, len(groups))
+	for _, group := range groups {
+		if proxy, ok := active[group.Name]; ok {
+			selectors = append(selectors, proxy)
+			continue
+		}
+		selected := settings.GroupSelections[group.Name]
+		if group.Name == GroupName {
+			selected = settings.Selected
+		}
+		selectors = append(selectors, CoreProxy{Name: group.Name, All: group.Proxies, Now: selected})
+	}
+	return selectors
+}
+
+func configuredSelectors(state State) []Group {
+	nodes := configNodes(state)
+	groups := configGroups(state, nodes)
+	if state.Settings.Mode == ModeGlobal {
+		members := []string{"DIRECT", "REJECT"}
+		for _, node := range nodes {
+			members = append(members, node.Name)
+		}
+		for _, group := range groups {
+			members = append(members, group.Name)
+		}
+		members = append(members, GroupName)
+		return []Group{{Name: GlobalModeGroup, Type: "select", Proxies: members}}
+	}
+	selectors := []Group{defaultGroup(nodes, groups)}
+	for _, group := range groups {
+		if group.Type == "select" {
+			selectors = append(selectors, group)
+		}
+	}
+	return selectors
+}
+
+func defaultGroup(nodes []Node, groups []Group) Group {
+	group := Group{Name: GroupName, Type: "select"}
+	if len(nodes) > 0 {
+		for _, node := range nodes {
+			group.Proxies = append(group.Proxies, node.Name)
+		}
+		for _, candidate := range groups {
+			group.Proxies = append(group.Proxies, candidate.Name)
+		}
+	}
+	group.Proxies = append(group.Proxies, "DIRECT")
+	return group
 }
 
 // rulesFor returns the rule list, letting a custom rule set replace the
@@ -586,6 +650,20 @@ func quoteIfNeeded(name string) string {
 	return name
 }
 
+func configNodes(state State) []Node {
+	enabledSubs := make(map[string]bool, len(state.Subscriptions))
+	for _, sub := range state.Subscriptions {
+		enabledSubs[sub.ID] = sub.Enabled
+	}
+	available := make([]Node, 0, len(state.Nodes))
+	for _, node := range state.Nodes {
+		if node.SubID == "" || enabledSubs[node.SubID] {
+			available = append(available, node)
+		}
+	}
+	return usableNodes(available)
+}
+
 func usableNodes(nodes []Node) []Node {
 	out := make([]Node, 0, len(nodes))
 	for _, node := range nodes {
@@ -607,6 +685,15 @@ func (e *Engine) clientFor(settings Settings) (*Client, error) {
 // reaches it. When the process already runs the configuration is reloaded
 // through the API instead of a restart, which keeps connections alive.
 func (e *Engine) Apply() error {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	return e.apply()
+}
+
+func (e *Engine) apply() error {
+	if err := e.lifecycle.Err(); err != nil {
+		return err
+	}
 	settings := e.store.Snapshot().Settings
 	client, err := e.clientFor(settings)
 	if err != nil {
@@ -629,29 +716,34 @@ func (e *Engine) Apply() error {
 	if !e.Enabled {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(e.lifecycle, 30*time.Second)
 	defer cancel()
 	e.Log("info", "应用配置：%s，模式 %s，混合端口 %d", path, settings.Mode, settings.MixedPort)
 	if e.ProcessAlive() {
 		if err := e.reload(ctx, client, path, force); err == nil {
+			e.syncTunState(ctx, client, settings.Tun)
 			e.mu.Lock()
 			e.appliedPort = settings.MixedPort
 			e.mu.Unlock()
-			return e.applySystemProxy(settings.SystemProxy, settings.MixedPort)
+			return e.applySystemProxy(settings)
 		}
 		// A hot reload can be rejected by a core that lost its state; fall
 		// back to a clean restart rather than leaving a half applied config.
 		_ = e.stopCore()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := e.start(ctx, client, path); err != nil {
 		e.setError(err)
 		return err
 	}
+	e.syncTunState(ctx, client, settings.Tun)
 	e.mu.Lock()
 	e.appliedPort = settings.MixedPort
 	e.mu.Unlock()
 	e.Log("info", "内核已启动：%s（%s）", e.binary, e.version)
-	return e.applySystemProxy(settings.SystemProxy, settings.MixedPort)
+	return e.applySystemProxy(settings)
 }
 
 // writeConfig renders the configuration into the core home directory. The
@@ -690,7 +782,7 @@ func (e *Engine) reload(ctx context.Context, client *Client, path string, force 
 	e.lastError = ""
 	e.mu.Unlock()
 	e.watchStreams(client)
-	return e.selectGroups(client)
+	return e.selectGroups(ctx, client)
 }
 
 // start launches the core process with the configuration and waits for it.
@@ -717,7 +809,7 @@ func (e *Engine) start(ctx context.Context, client *Client, path string) error {
 	e.lastError = ""
 	e.mu.Unlock()
 	e.watchStreams(client)
-	return e.selectGroups(client)
+	return e.selectGroups(ctx, client)
 }
 
 func (e *Engine) setError(err error) {
@@ -756,7 +848,7 @@ func (e *Engine) SetMode(mode Mode) error {
 		// PATCH /configs never rewrites a selector. Restore GLOBAL's own saved
 		// member before taking effect, so global mode does not silently use the
 		// rule-mode selector's last choice (mihomo's cachefile does that).
-		if err := e.selectGroups(client); err != nil {
+		if err := e.selectGroups(e.lifecycle, client); err != nil {
 			_ = e.store.SetMode(previous)
 			return err
 		}
@@ -792,73 +884,17 @@ func (e *Engine) Client() *Client {
 	return e.client
 }
 
-// SetSystemProxy toggles the operating system proxy.
-func (e *Engine) SetSystemProxy(enabled bool) error {
-	state := e.store.Snapshot()
-	settings := state.Settings
-	settings.SystemProxy = enabled
-	if err := e.store.SetSettings(settings); err != nil {
-		return err
-	}
-	e.Log("info", "系统代理：%s", onOffText(enabled))
-	if !e.Enabled {
-		e.proxy.mark(enabled)
-		return nil
-	}
-	return e.applySystemProxy(enabled, settings.MixedPort)
-}
-
-// SetTun toggles the TUN inbound. The core can only create the device when it
-// has the privileges, so a rejected device is reported instead of leaving a
-// switch that lies.
-func (e *Engine) SetTun(enabled bool) error {
-	state := e.store.Snapshot()
-	settings := state.Settings
-	settings.Tun = enabled
-	if !e.Enabled {
-		if err := e.store.SetSettings(settings); err != nil {
-			return err
-		}
-		e.Log("info", "TUN：%s", onOffText(enabled))
-		return nil
-	}
-	client := e.Client()
-	if client == nil || !e.ProcessAlive() {
-		return errors.New("内核未运行，无法切换 TUN")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	patch := map[string]any{"tun": map[string]any{"enable": enabled, "stack": settings.TunStackOrDefault()}}
-	if err := client.PatchConfigs(ctx, patch); err != nil {
-		e.setError(err)
-		return fmt.Errorf("切换 TUN 失败（需要管理员权限）：%w", err)
-	}
-	config, err := client.Configs(ctx)
-	if err != nil {
-		return err
-	}
-	if config.Tun.Enable != enabled {
-		if enabled {
-			return errors.New("内核未能创建 TUN 设备，请以管理员权限运行内核")
-		}
-		return errors.New("内核未能关闭 TUN 设备")
-	}
-	if err := e.store.SetSettings(settings); err != nil {
-		return err
-	}
-	e.Log("info", "TUN：%s", onOffText(enabled))
-	return nil
-}
-
 // ApplySettings stores and applies a full settings block. The new values are
 // kept even when the core rejects them: the error is shown in the window and
 // the user can correct the field, whereas silently reverting would throw away
 // what was just typed (a core path, for example).
 func (e *Engine) ApplySettings(settings Settings) error {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
 	if err := e.store.SetSettings(settings); err != nil {
 		return err
 	}
-	return e.Apply()
+	return e.apply()
 }
 
 // SelectGroup switches the active proxy in one selector. An empty group keeps
@@ -883,16 +919,16 @@ func (e *Engine) SelectGroup(group, name string) error {
 	if !e.Enabled || e.Client() == nil || !e.ProcessAlive() {
 		return nil
 	}
-	return e.selectGroups(e.Client())
+	return e.selectGroups(e.lifecycle, e.Client())
 }
 
 // selectGroups restores each group's own choice. A stale member is skipped so
 // a removed node never prevents the rest of the configuration from applying.
-func (e *Engine) selectGroups(client *Client) error {
+func (e *Engine) selectGroups(parent context.Context, client *Client) error {
 	if client == nil || !e.Enabled || !e.ProcessAlive() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	proxies, err := client.Proxies(ctx)
 	if err != nil {
@@ -906,7 +942,7 @@ func (e *Engine) selectGroups(client *Client) error {
 	selections[GroupName] = settings.Selected
 	var firstErr error
 	for group, name := range selections {
-		if name == "" || name == GroupName {
+		if name == "" || (group == GroupName && name == GroupName) {
 			continue
 		}
 		selector, ok := proxies[group]
@@ -953,22 +989,34 @@ func (e *Engine) GroupName() string {
 // ActiveGroups reports the live selection of every selector group.
 func (e *Engine) ActiveGroups() map[string]string {
 	selections := map[string]string{}
+	for name, proxy := range e.activeSelectors() {
+		if proxy.Now != "" {
+			selections[name] = proxy.Now
+		}
+	}
+	return selections
+}
+
+func (e *Engine) activeSelectors() map[string]CoreProxy {
 	client := e.Client()
 	if client == nil || !e.Enabled || !e.ProcessAlive() {
-		return selections
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	proxies, err := client.Proxies(ctx)
 	if err != nil {
-		return selections
+		return nil
 	}
 	for name, proxy := range proxies {
-		if strings.EqualFold(proxy.Type, "Selector") && proxy.Now != "" {
-			selections[name] = proxy.Now
+		if !strings.EqualFold(proxy.Type, "Selector") {
+			delete(proxies, name)
+			continue
 		}
+		proxy.Name = name
+		proxies[name] = proxy
 	}
-	return selections
+	return proxies
 }
 
 // TestProxy measures one proxy with the configured URL and timeout.
@@ -1035,6 +1083,11 @@ func (e *Engine) TestGroup(group string) map[string]int {
 
 // RestartCore restarts the child process using the latest generated config.
 func (e *Engine) RestartCore() error {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if err := e.lifecycle.Err(); err != nil {
+		return err
+	}
 	if !e.Enabled {
 		return errors.New("内核已禁用")
 	}
@@ -1043,7 +1096,7 @@ func (e *Engine) RestartCore() error {
 		return err
 	}
 	e.Log("info", "正在重启 mihomo 内核")
-	return e.Apply()
+	return e.apply()
 }
 
 // CoreRuleProviders reports the rule providers the running core manages.
@@ -1093,6 +1146,11 @@ func (e *Engine) UpdateGeoData() error {
 
 // TestAll measures latency for every node through the core API concurrently.
 func (e *Engine) TestAll() map[string]int {
+	return e.TestNodeDelays(nil)
+}
+
+// TestNodeDelays measures the named nodes, or all nodes when names is nil.
+func (e *Engine) TestNodeDelays(names []string) map[string]int {
 	client := e.Client()
 	if !e.Enabled || client == nil || !e.ProcessAlive() {
 		return nil
@@ -1112,6 +1170,13 @@ func (e *Engine) TestAll() map[string]int {
 	if err != nil {
 		e.setError(err)
 		return nil
+	}
+	if names != nil {
+		requested := make(map[string]CoreProxy, len(names))
+		for _, name := range names {
+			requested[name] = proxies[name]
+		}
+		proxies = requested
 	}
 	results := make(map[string]int, len(proxies))
 	var mu sync.Mutex
@@ -1555,6 +1620,7 @@ func (e *Engine) Snapshot() Status {
 		Memory:             e.status.Memory,
 		Mode:               e.status.Mode,
 		SystemProxy:        e.proxy.enabled(),
+		Tun:                alive && e.tunActive,
 		MemoryHistory:      rateHistory(e.status.MemoryHistory, time.Now()),
 		ConnectionsHistory: rateHistory(e.status.ConnectionsHistory, time.Now()),
 	}
@@ -1567,18 +1633,24 @@ func (e *Engine) Snapshot() Status {
 	if status.Mode == "" {
 		status.Mode = settings.Mode
 	}
-	status.Tun = settings.Tun
+	if !e.Enabled {
+		status.Tun = settings.Tun
+	}
 	status.MixedPort = settings.MixedPort
 	return status
 }
 
 // Shutdown stops the core and reverts system side effects.
 func (e *Engine) Shutdown() error {
-	e.stopStreams()
-	proxyErr := e.applySystemProxy(false, 0)
-	stopErr := e.stopCore()
-	if stopErr != nil {
-		return stopErr
+	// Cancel an in-flight Apply before waiting for it to release the lifecycle lock.
+	e.cancelLifecycle()
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if e.closed {
+		return nil
 	}
-	return proxyErr
+	e.closed = true
+	e.stopStreams()
+	stopErr := e.stopCore()
+	return errors.Join(stopErr, e.applySystemProxy(Settings{}))
 }

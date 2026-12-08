@@ -214,7 +214,6 @@ func (e *Engine) stopCore() error {
 	proc := e.proc
 	e.proc = nil
 	e.mu.Unlock()
-	e.clearPID()
 	if proc == nil {
 		return nil
 	}
@@ -225,6 +224,7 @@ func (e *Engine) stopCore() error {
 		_ = proc.command.Process.Kill()
 		<-proc.exited
 	}
+	e.clearPID()
 	if proc.err != nil && !isExitOK(proc.err) {
 		return fmt.Errorf("内核进程退出：%v", proc.err)
 	}

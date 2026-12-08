@@ -6,15 +6,10 @@ import (
 	"strings"
 )
 
-// setSystemProxy writes the desktop proxy configuration. Linux delegates to
-// the GNOME/KDE settings daemons that most distributions ship.
-func setSystemProxy(host string, port int, enable bool, bypass string) error {
+// setSystemProxy writes the desktop proxy configuration through GSettings.
+func setSystemProxy(host string, port int, enable bool, bypass []string) error {
 	if !enable {
 		return clearGNOMEProxy()
-	}
-	url := fmt.Sprintf("http://%s:%d", host, port)
-	if err := runGSettings("set", "org.gnome.system.proxy", "mode", "manual"); err != nil {
-		return err
 	}
 	for _, schema := range []string{"org.gnome.system.proxy.http", "org.gnome.system.proxy.https"} {
 		if err := runGSettings("set", schema, "host", host); err != nil {
@@ -30,19 +25,15 @@ func setSystemProxy(host string, port int, enable bool, bypass string) error {
 	if err := runGSettings("set", "org.gnome.system.proxy.socks", "port", fmt.Sprint(port)); err != nil {
 		return err
 	}
-	ignore := []string{"localhost", "127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
-	if bypass != "" {
-		ignore = append(ignore, strings.Split(bypass, ",")...)
-	}
-	quoted := make([]string, len(ignore))
-	for index, item := range ignore {
-		quoted[index] = "'" + item + "'"
+	quoted := make([]string, len(bypass))
+	for index, item := range bypass {
+		item = strings.ReplaceAll(item, "\\", "\\\\")
+		quoted[index] = "'" + strings.ReplaceAll(item, "'", "\\'") + "'"
 	}
 	if err := runGSettings("set", "org.gnome.system.proxy", "ignore-hosts", "["+strings.Join(quoted, ", ")+"]"); err != nil {
 		return err
 	}
-	_ = url
-	return nil
+	return runGSettings("set", "org.gnome.system.proxy", "mode", "manual")
 }
 
 func clearGNOMEProxy() error {

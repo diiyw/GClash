@@ -33,24 +33,29 @@ func tryBase64(value string) (string, error) {
 	return "", fmt.Errorf("not base64")
 }
 
-// parseProxyDocument reads the proxies, the proxy-groups and the rules of a
-// clash/mihomo document. The groups matter: a node may set dialer-proxy to one
-// of them, and mihomo refuses to start when that reference is missing.
-func parseProxyDocument(body []byte) ([]Node, []Group, []string, error) {
+type parsedSubscription struct {
+	nodes         []Node
+	groups        []Group
+	rules         []string
+	ruleProviders map[string]ruleProvider
+}
+
+// parseProxyDocument reads the proxies and the routing configuration they use.
+func parseProxyDocument(body []byte) (parsedSubscription, error) {
 	var document struct {
-		Proxies      []map[string]any `yaml:"proxies"`
-		ProxyGroups  []map[string]any `yaml:"proxy-groups"`
-		ProxyProvide []map[string]any `yaml:"proxy-providers"`
-		Rules        []string         `yaml:"rules"`
+		Proxies       []map[string]any `yaml:"proxies"`
+		ProxyGroups   []map[string]any `yaml:"proxy-groups"`
+		Rules         []string         `yaml:"rules"`
+		RuleProviders yaml.Node        `yaml:"rule-providers"`
 	}
 	if err := yaml.Unmarshal(body, &document); err != nil {
-		return nil, nil, nil, fmt.Errorf("gclash: subscription yaml: %w", err)
+		return parsedSubscription{}, fmt.Errorf("gclash: subscription yaml: %w", err)
 	}
 	nodes := make([]Node, 0, len(document.Proxies))
 	for index, entry := range document.Proxies {
 		node, err := nodeFromMapping(entry)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("gclash: proxy %d: %w", index, err)
+			return parsedSubscription{}, fmt.Errorf("gclash: proxy %d: %w", index, err)
 		}
 		nodes = append(nodes, node)
 	}
@@ -58,12 +63,12 @@ func parseProxyDocument(body []byte) ([]Node, []Group, []string, error) {
 	for index, entry := range document.ProxyGroups {
 		group, err := groupFromMapping(entry)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("gclash: proxy group %d: %w", index, err)
+			return parsedSubscription{}, fmt.Errorf("gclash: proxy group %d: %w", index, err)
 		}
 		groups = append(groups, group)
 	}
 	if len(nodes) == 0 {
-		return nil, nil, nil, fmt.Errorf("gclash: subscription contains no proxies")
+		return parsedSubscription{}, fmt.Errorf("gclash: subscription contains no proxies")
 	}
 	rules, err := ParseRules([]byte(strings.Join(document.Rules, "\n")))
 	if err != nil {
@@ -71,7 +76,10 @@ func parseProxyDocument(body []byte) ([]Node, []Group, []string, error) {
 		// down: the nodes are still usable, the rules are simply skipped.
 		rules = nil
 	}
-	return nodes, groups, rules, nil
+	return parsedSubscription{
+		nodes: nodes, groups: groups, rules: rules,
+		ruleProviders: parseSubscriptionRuleProviders(document.RuleProviders),
+	}, nil
 }
 
 // groupFromMapping turns one proxy-group mapping into a Group.

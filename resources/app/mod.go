@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -19,8 +20,11 @@ import (
 
 	"gclash/core"
 
+	"github.com/onix-engine/onix/font"
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
+	"github.com/onix-engine/onix/scene"
+	onixtext "github.com/onix-engine/onix/text"
 	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
@@ -31,34 +35,34 @@ type row struct {
 	kind  module.HTMLNode
 	delay module.HTMLNode
 	dot   module.HTMLNode
-	count module.HTMLNode
-	state module.HTMLNode
 	pick  module.HTMLNode
-	del   module.HTMLNode
-	url   module.HTMLNode
+}
+
+type subscriptionRefreshButton struct {
+	button  module.HTMLNode
+	icon    module.HTMLNode
+	started time.Time
 }
 
 // Mod owns the UI state of one GClash window.
 type Mod struct {
-	store     *core.Store
-	engine    *core.Engine
-	ratePlot  ratePlot
-	appUpdate appUpdate
+	store      *core.Store
+	engine     *core.Engine
+	ratePlot   ratePlot
+	appUpdate  appUpdate
+	systemFont *onixtext.Font
 
 	document  module.HTMLNode
 	templates map[string]module.HTMLNode
 	lists     map[string]module.HTMLNode
+	viewport  scene.ViewportSize
 
 	// Drafts hold authored input values between HTML change events.
 	draftSubURL     string
 	draftRuleType   string
 	draftRulePolicy string
 	draftNodes      string
-	// quickGroup is the proxy-group whose nodes the overview currently shows.
-	quickGroup string
-	// quickGroupMode remembers the routing mode whose selector quickGroup
-	// belongs to. A mode switch resets it; an ordinary redraw must not.
-	quickGroupMode core.Mode
+	nodeImportOpen  bool
 	// ruleContentDraft holds the add-rule dialog's content input.
 	ruleContentDraft string
 	// ruleQuery is the rules page search box value, lower-cased on use.
@@ -68,6 +72,8 @@ type Mod struct {
 	logLevelFilter    string
 	trafficQuery      string
 	nodeSort          string
+	groupSort         map[string]string
+	downloadTest      bool
 	hideUnavailable   bool
 	dnsName           string
 	dnsType           string
@@ -75,9 +81,6 @@ type Mod struct {
 	dnsResults        chan dnsResult
 	ruleSourceURL     string
 	ruleSourceResults chan ruleSourceResult
-	// quickRuleGroup remembers the rule-mode group while global/direct mode
-	// temporarily replaces the overview selector.
-	quickRuleGroup string
 	// ruleTypeFilter is the rule kind selected in the type dropdown, "" for all.
 	ruleTypeFilter string
 	// ruleRows are the rendered row roots of the current rules page, in order,
@@ -94,17 +97,18 @@ type Mod struct {
 	// nodeMenuID is the node the open context menu acts on, "" for none.
 	nodeMenuID string
 
-	settings    core.Settings
-	setPort     string
-	setControl  string
-	setSecret   string
-	setLog      string
-	setTestURL  string
-	setTimeout  string
-	setCore     string
-	setAllowLan bool
-	setIPv6     bool
-	setUnified  bool
+	settings     core.Settings
+	setPort      string
+	setControl   string
+	setSecret    string
+	setLog       string
+	setTestURL   string
+	setTimeout   string
+	setCore      string
+	setAllowLan  bool
+	setIPv6      bool
+	setUnified   bool
+	networkDraft networkSettingsDraft
 
 	coreVersion string
 	// installing is set while the core is being downloaded; Update polls the
@@ -113,6 +117,12 @@ type Mod struct {
 
 	// currentView is the visible page, used to skip work for hidden views.
 	currentView string
+	// overviewGroup is the preferred group in rule mode.
+	overviewGroup     string
+	overviewSelector  core.CoreProxy
+	overviewText      scene.Text2D
+	overviewLatency   overviewLatency
+	overviewNodeWidth float32
 	// logSource filters the log view: "all", "core" or "gui".
 	logSource           string
 	logSeen             int
@@ -128,13 +138,14 @@ type Mod struct {
 	trafficSort      string
 	trafficAscending bool
 
-	// testing is set while the latency sweep runs in the background.
-	testing bool
-	// testSeen drives the spinner that stands in for the delay numbers.
+	testing      bool
+	testGroupID  string
+	testNodes    map[string]string
+	testCancel   context.CancelFunc
+	testDone     chan struct{}
+	testCells    []module.HTMLNode
 	testSeen     int
 	lastTestTick time.Time
-	// delayCells holds the delay spans of the rows currently on screen.
-	delayCells []module.HTMLNode
 	// collapsed records which node groups the user folded away. The key is the
 	// group label, so a collapse survives a redraw.
 	collapsed map[string]bool
@@ -145,9 +156,16 @@ type Mod struct {
 
 	// fetchResults carries background subscription refreshes back to Update,
 	// so network work never blocks the render loop.
-	fetchResults   chan fetchResult
-	installResults chan installResult
-	delayResults   chan map[string]int
+	fetchResults               chan fetchResult
+	subscriptionRefreshButtons map[string]subscriptionRefreshButton
+	installResults             chan installResult
+	testResults                chan nodeTestResult
+	testProgress               chan [2]int
+}
+
+type nodeTestResult struct {
+	values map[string]int64
+	err    error
 }
 
 type installResult struct {
@@ -202,11 +220,31 @@ func (m *Mod) Install(c *module.Context) error {
 	// content, so long lists never hide their trailing text under the bar.
 	if surface, ok := c.Get[htmlui.Surface](c.Root()); ok {
 		surface.ReserveScrollbarSpace = true
+		emojiFont, err := c.Content().Font("emoji-font")
+		if err != nil {
+			return err
+		}
+		if face, err := font.LoadDefault(); err == nil {
+			// Own the face so the bundled emoji fallback stays local to this window.
+			m.systemFont = onixtext.NewFont(face)
+			surface.Font = m.systemFont
+		} else {
+			surface.Font, err = c.Content().Font("ui-font")
+			if err != nil {
+				return err
+			}
+		}
+		surface.Font.UseFallback(emojiFont.Face)
+		// Measure overview node labels with the same font as the native select.
+		m.overviewText = scene.Text2D{Font: surface.Font, FontSize: 12, DPI: surface.DPI}
 		if surface.Images != nil {
 			m.ratePlot.assets = surface.Images.Provider
 		}
 		surface.Images = &htmlui.Images{Provider: &m.ratePlot}
 		if err := c.Set(c.Root(), surface); err != nil {
+			return err
+		}
+		if err := c.Set(c.Root(), &m.overviewLatency); err != nil {
 			return err
 		}
 	}
@@ -226,8 +264,10 @@ func (m *Mod) Install(c *module.Context) error {
 	m.restoreUI()
 
 	m.fetchResults = make(chan fetchResult, 8)
+	m.subscriptionRefreshButtons = make(map[string]subscriptionRefreshButton)
 	m.installResults = make(chan installResult, 1)
-	m.delayResults = make(chan map[string]int, 1)
+	m.testResults = make(chan nodeTestResult, 1)
+	m.testProgress = make(chan [2]int, 1)
 	m.dnsResults = make(chan dnsResult, 1)
 	m.ruleSourceResults = make(chan ruleSourceResult, 4)
 	m.dnsType = "A"
@@ -235,12 +275,12 @@ func (m *Mod) Install(c *module.Context) error {
 	m.lists = make(map[string]module.HTMLNode, 4)
 	for _, entry := range []struct{ id, template string }{
 		{"node-list", "row-template"},
-		{"quick-list", "quick-template"},
 		{"sub-list", "sub-template"},
 		{"node-groups", "group-template"},
 		{"traffic-list", "traffic-row-template"},
 		{"rule-list", "rule-row-template"},
 		{"rule-source-list", "rule-source-template"},
+		{"proxy-bypass-list", "proxy-bypass-chip-template"},
 	} {
 		list, ok := document.FindByID(entry.id)
 		if !ok {
@@ -253,7 +293,7 @@ func (m *Mod) Install(c *module.Context) error {
 		m.lists[entry.id] = list
 		m.templates[entry.template] = template
 	}
-	for _, id := range []string{"quick-group-option-template", "dialog-option-template", "rule-type-option-template", "chart-column-template", "list-empty-template"} {
+	for _, id := range []string{"dialog-option-template", "rule-type-option-template", "chart-column-template", "list-empty-template"} {
 		option, ok := document.FindByID(id)
 		if !ok {
 			return fmt.Errorf("gclash: missing template %q", id)
@@ -287,10 +327,9 @@ func (m *Mod) Install(c *module.Context) error {
 	}
 	m.renderCoreInstall()
 	m.refreshStatus()
-	// Apply starts the core after the initial render. Redraw now so the
-	// selector's saved/current node is highlighted on the first overview view.
+	// Redraw after Apply so the live selections are highlighted in the node list.
 	m.renderNodeList()
-	m.renderQuickList()
+	m.renderOverviewProxy()
 	return nil
 }
 
@@ -298,38 +337,48 @@ func (m *Mod) Install(c *module.Context) error {
 // background subscription refreshes. Everything the counters need comes from
 // the core's REST API, so a stat refresh is one background request.
 func (m *Mod) Update(c *module.Context, _ module.Tick) error {
+	m.updateWindowLayout(c)
 	m.pollAppUpdate()
 	drained := false
+	rulesChanged := false
 	m.pollRulePointer(c)
 	m.pollNodePointer(c)
 	for len(m.fetchResults) > 0 {
 		result := <-m.fetchResults
 		drained = true
+		rulesChanged = true
 		if result.err != nil {
 			m.setStatus("订阅更新失败：" + result.err.Error())
 			continue
 		}
 		m.setStatus(fmt.Sprintf("%s 更新完成，共 %d 个节点", result.name, result.nodes))
 	}
-	if m.currentView == "rules" {
-		m.renderRuleViews()
-	}
 	for len(m.installResults) > 0 {
 		m.finishInstall(<-m.installResults)
 		drained = true
 	}
-	for len(m.delayResults) > 0 {
-		m.finishDelayTest(<-m.delayResults)
-		drained = true
+	if len(m.testProgress) > 0 {
+		progress := <-m.testProgress
+		if node, ok := m.document.FindByID("node-status"); ok {
+			node.SetText(fmt.Sprintf("正在测试下载速度 · %d / %d", progress[0], progress[1]))
+		}
+	}
+	if len(m.testResults) > 0 {
+		m.finishNodeTest(<-m.testResults)
 	}
 	for len(m.ruleSourceResults) > 0 {
 		result := <-m.ruleSourceResults
+		rulesChanged = true
 		if result.err != nil {
 			m.setRuleSourceStatus(result.action + "失败：" + result.err.Error())
 		} else {
 			m.setRuleSourceStatus(fmt.Sprintf("%s完成，共 %d 条规则", result.action, result.count))
 		}
 		m.renderRuleSources()
+	}
+	// Replacing the option nodes on every tick discards native popup hover.
+	if rulesChanged && m.currentView == "rules" {
+		m.renderRuleViews()
 	}
 	for len(m.dnsResults) > 0 {
 		result := <-m.dnsResults
@@ -356,6 +405,8 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 	m.refreshTraffic()
 	if drained {
 		m.renderAll()
+	} else {
+		m.syncSubscriptionRefreshButtons()
 	}
 	m.mu.Lock()
 	if time.Since(m.lastTick) < 900*time.Millisecond {
@@ -384,7 +435,11 @@ func (m *Mod) Destroy(*module.Context) error {
 	if m.appUpdate.cancel != nil {
 		m.appUpdate.cancel()
 	}
-	err := m.ratePlot.texture.Dispose()
+	if m.testCancel != nil {
+		m.testCancel()
+		<-m.testDone
+	}
+	err := errors.Join(m.ratePlot.texture.Dispose(), m.systemFont.Dispose())
 	if m.engine == nil {
 		return err
 	}
@@ -403,13 +458,50 @@ func (m *Mod) OnMessage(_ *module.Context, message module.Message) error {
 	switch event.HTMLKind {
 	case htmlui.EventClick:
 		return m.onClick(event.HTMLID)
-	case htmlui.EventInput, htmlui.EventChange:
+	case htmlui.EventSubmit:
+		if m.networkDraft.dialog == "sysproxy" && event.HTMLID == "proxy-bypass" {
+			m.networkDraft.fields["proxy-bypass"] = event.Value
+			m.onNetworkSettingsClick("add-proxy-bypass")
+		}
+	case htmlui.EventInput:
+		// Native selects emit both events on commit.
+		if event.HTMLID == "overview-group" || event.HTMLID == "overview-node" || event.HTMLID == "tun-stack" {
+			return nil
+		}
+		fallthrough
+	case htmlui.EventChange:
 		m.onChange(event.HTMLID, event.Value)
 	}
 	return nil
 }
 
 func (m *Mod) onClick(id string) error {
+	if m.networkDraft.dialog != "" {
+		m.onNetworkSettingsClick(id)
+		return nil
+	}
+	if m.nodeImportOpen {
+		switch id {
+		case "node-import-close":
+			m.setNodeImportOpen(false)
+		case "node-clear":
+			m.clearNodeDraft()
+			m.setNodeImportStatus(nodeImportHint)
+		case "node-add":
+			m.importNodes()
+			m.renderAll()
+		}
+		return nil
+	}
+	if strings.HasPrefix(id, "sub-toggle-") {
+		m.toggleSubscription(indexSuffix(id, "sub-toggle-"))
+		return nil
+	}
+	if strings.HasPrefix(id, "rule-source-toggle-") {
+		// Keep the row mounted so its switch can finish the transition.
+		m.toggleRuleSource(id)
+		return nil
+	}
 	handled := true
 	switch id {
 	case "app-update-check", "app-update-action", "app-update-later":
@@ -420,7 +512,7 @@ func (m *Mod) onClick(id string) error {
 		return nil
 	case "nav-overview":
 		m.showView("overview")
-	case "nav-nodes", "quick-import":
+	case "nav-nodes":
 		m.showView("nodes")
 	case "nav-subs":
 		m.showView("subscriptions")
@@ -440,14 +532,29 @@ func (m *Mod) onClick(id string) error {
 		m.setMode(core.ModeDirect)
 	case "toggle-sysproxy":
 		m.toggleSystemProxy()
+		m.refreshStatus()
+		return nil
 	case "toggle-tun":
 		m.toggleTun()
-	case "quick-test", "node-test":
-		m.testDelay()
-	case "node-add":
-		m.importNodes()
-	case "node-clear":
-		m.clearNodeDraft()
+		m.renderSwitches()
+		m.refreshStatus()
+		return nil
+	case "open-sysproxy-settings":
+		m.openNetworkSettings("sysproxy")
+		return nil
+	case "open-tun-settings":
+		m.openNetworkSettings("tun")
+		return nil
+	case "node-test":
+		if m.testCancel != nil {
+			m.testCancel()
+		} else {
+			m.testAllNodes()
+		}
+		return nil
+	case "node-import-open":
+		m.setNodeImportOpen(true)
+		return nil
 	case "sub-add":
 		m.addSubscription()
 	case "sub-refresh-all":
@@ -563,6 +670,7 @@ func (m *Mod) onClick(id string) error {
 			m.setStatus(err.Error())
 		}
 		m.renderTrafficSwitch()
+		return nil
 	case "log-refresh":
 		m.logSeen = -1
 		m.renderLogs()
@@ -575,12 +683,15 @@ func (m *Mod) onClick(id string) error {
 	case "set-lan":
 		m.setAllowLan = !m.setAllowLan
 		m.renderSwitch("set-lan", m.setAllowLan)
+		return nil
 	case "set-ipv6":
 		m.setIPv6 = !m.setIPv6
 		m.renderSwitch("set-ipv6", m.setIPv6)
+		return nil
 	case "set-unified":
 		m.setUnified = !m.setUnified
 		m.renderSwitch("set-unified", m.setUnified)
+		return nil
 	default:
 		handled = m.onRowClick(id)
 	}
@@ -601,19 +712,18 @@ func (m *Mod) onRowClick(id string) bool {
 		if len(parts) == 2 {
 			m.pickNodeByID(parts[0], parts[1])
 		}
-	case strings.HasPrefix(id, "quick-"):
-		parts := strings.SplitN(strings.TrimPrefix(id, "quick-"), "|", 2)
-		if len(parts) == 2 {
-			m.pickNodeByID(parts[0], parts[1])
-		}
 	case id == "node-menu-delete":
 		m.deleteNodeFromMenu()
 	case id == "node-menu-test":
 		m.testNodeFromMenu()
 	case strings.HasPrefix(id, "group-toggle-"):
 		m.toggleGroup(strings.TrimPrefix(id, "group-toggle-"))
-	case strings.HasPrefix(id, "group-test-"):
-		m.testGroup(strings.TrimPrefix(id, "group-test-"))
+	case strings.HasPrefix(id, "group-sort-"):
+		m.cycleGroupSort(strings.TrimPrefix(id, "group-sort-"))
+	case strings.HasPrefix(id, "group-ping-"):
+		m.testGroup(strings.TrimPrefix(id, "group-ping-"), false)
+	case strings.HasPrefix(id, "group-download-"):
+		m.testGroup(strings.TrimPrefix(id, "group-download-"), true)
 	case id == "node-collapse-all":
 		m.collapseAll()
 		m.persistUI()
@@ -624,8 +734,6 @@ func (m *Mod) onRowClick(id string) bool {
 		m.refreshSubscription(indexSuffix(id, "sub-refresh-"))
 	case strings.HasPrefix(id, "sub-del-"):
 		m.deleteSubscription(indexSuffix(id, "sub-del-"))
-	case strings.HasPrefix(id, "sub-toggle-"):
-		m.toggleSubscription(indexSuffix(id, "sub-toggle-"))
 	case strings.HasPrefix(id, "traffic-info-"):
 		m.showConnectionDetails(strings.TrimPrefix(id, "traffic-info-"))
 	case strings.HasPrefix(id, "traffic-close-"):
@@ -633,8 +741,6 @@ func (m *Mod) onRowClick(id string) bool {
 			m.setStatus(err.Error())
 		}
 		m.renderTraffic()
-	case strings.HasPrefix(id, "rule-source-toggle-"):
-		m.toggleRuleSource(indexSuffix(id, "rule-source-toggle-"))
 	case strings.HasPrefix(id, "rule-source-delete-"):
 		m.deleteRuleSource(indexSuffix(id, "rule-source-delete-"))
 	case strings.HasPrefix(id, "rule-source-refresh-"):
@@ -658,32 +764,37 @@ func indexSuffix(id, prefix string) int {
 }
 
 func (m *Mod) onChange(id, value string) {
+	if m.networkDraft.dialog != "" {
+		if _, ok := m.networkDraft.fields[id]; ok {
+			m.networkDraft.fields[id] = value
+		}
+		return
+	}
+	if m.nodeImportOpen {
+		if id == "node-input" {
+			m.draftNodes = value
+		}
+		return
+	}
 	switch id {
-	case "quick-group":
-		index, err := strconv.Atoi(value)
-		if err != nil {
-			return
-		}
-		groups := m.groupNodes(m.store.Snapshot())
-		if index >= 0 && index < len(groups) {
-			m.quickGroup = groups[index].Label
-			m.renderQuickList()
-		}
-	case "node-input":
-		m.draftNodes = value
 	case "node-search":
 		m.nodeQuery = value
 		m.renderNodeList()
-	case "node-sort":
-		m.nodeSort = value
-		m.renderNodeList()
-		m.persistUI()
 	case "dns-name":
 		m.dnsName = value
 	case "dns-type":
 		m.dnsType = value
 	case "tun-stack":
 		m.setTunStack(value)
+	case "overview-group":
+		if m.settings.Mode == core.ModeRule {
+			m.overviewGroup = value
+			m.setOverviewProxyError("")
+			m.renderOverviewProxy()
+			m.persistUI()
+		}
+	case "overview-node":
+		m.pickOverviewNode(value)
 	case "config-import":
 		m.importDraft = value
 	case "traffic-search":
@@ -734,8 +845,7 @@ func (m *Mod) onChange(id, value string) {
 }
 
 // navItem is one sidebar entry: the view it opens, its button and the SVG it
-// carries. The active variant of the icon is a second file with an -active
-// suffix, because an SVG's colour is baked in at rasterization time.
+// carries. Each theme has its own active icon colour.
 type navItem struct {
 	view string
 	id   string
@@ -769,22 +879,7 @@ func (m *Mod) showView(view string) {
 			node.SetHidden(name != view)
 		}
 	}
-	for _, nav := range navItems {
-		node, ok := m.document.FindByID(nav.id)
-		if !ok {
-			continue
-		}
-		class, icon := "nav", "icons/"+nav.icon+".svg"
-		if nav.view == view {
-			class, icon = "nav active", "icons/"+nav.icon+"-active.svg"
-		}
-		node.SetAttribute("class", class)
-		// The rasterizer bakes the SVG paint in, so the accent variant is a
-		// separate file and only the source swaps.
-		if image, ok := m.document.FindByID(nav.id + "-icon"); ok {
-			image.SetAttribute("src", icon)
-		}
-	}
+	m.renderNavigation()
 	if view == "settings" {
 		m.renderSettingsForm()
 	}
@@ -806,22 +901,36 @@ func (m *Mod) showView(view string) {
 	}
 }
 
+func (m *Mod) renderNavigation() {
+	activeSuffix := "-active-light"
+	if m.settings.UIState["theme"] == "dark" {
+		activeSuffix = "-active"
+	}
+	for _, nav := range navItems {
+		node, ok := m.document.FindByID(nav.id)
+		if !ok {
+			continue
+		}
+		class, suffix := "nav", ""
+		if nav.view == m.currentView {
+			class, suffix = "nav active", activeSuffix
+		}
+		node.SetAttribute("class", class)
+		// The rasterizer bakes the SVG paint in, so the accent variant is a
+		// separate file and only the source swaps.
+		if image, ok := m.document.FindByID(nav.id + "-icon"); ok {
+			image.SetAttribute("src", "icons/"+nav.icon+suffix+".svg")
+		}
+	}
+}
+
 func (m *Mod) setMode(mode core.Mode) {
 	if err := m.engine.SetMode(mode); err != nil {
 		m.setStatus("切换模式失败：" + err.Error())
 		return
 	}
 	m.settings.Mode = mode
-	// Rule, global and direct have different active selectors. Show the new
-	// mode's selector immediately instead of leaving the previous node marked.
-	if m.quickGroupMode == core.ModeRule {
-		m.quickRuleGroup = m.quickGroup
-	}
-	m.quickGroup = ""
-	if mode == core.ModeRule {
-		m.quickGroup = m.quickRuleGroup
-	}
-	m.quickGroupMode = mode
+	m.setOverviewProxyError("")
 	m.setStatus("代理模式已切换为" + modeLabel(mode))
 }
 
@@ -837,13 +946,12 @@ func modeLabel(mode core.Mode) string {
 }
 
 func (m *Mod) toggleSystemProxy() {
-	next := !m.settings.SystemProxy
+	next := !m.engine.Snapshot().SystemProxy
 	if err := m.engine.SetSystemProxy(next); err != nil {
-		m.setStatus("系统代理：" + err.Error())
+		m.setOverviewProxyError("系统代理设置失败：" + err.Error())
 		return
 	}
-	m.settings.SystemProxy = next
-	m.setStatus("系统代理已" + onOff(next))
+	m.setOverviewProxyError("")
 }
 
 // importConfig restores a pasted backup document and re-applies everything:
@@ -879,12 +987,21 @@ func (m *Mod) importConfig() {
 func (m *Mod) restoreUI() {
 	ui := m.settings.UIState
 	m.collapsed = make(map[string]bool)
+	m.groupSort = make(map[string]string)
 	for key, value := range ui {
 		if strings.HasPrefix(key, "collapse.") && value == "1" {
 			m.collapsed[strings.TrimPrefix(key, "collapse.")] = true
 		}
+		if group, ok := strings.CutPrefix(key, "nodeSort."); ok {
+			m.groupSort[group] = value
+		}
 	}
 	m.nodeSort = ui["nodeSort"]
+	if !m.testing {
+		m.downloadTest = ui["nodeTestMode"] == "download"
+	}
+	m.renderTesting()
+	m.overviewGroup = ui["overviewGroup"]
 	m.hideUnavailable = ui["hideUnavailable"] == "1"
 	m.logSource = ui["logSource"]
 	if m.logSource != "core" && m.logSource != "gui" {
@@ -912,12 +1029,14 @@ func (m *Mod) setTheme(theme string) {
 
 func (m *Mod) renderTheme() {
 	theme := "light"
-	if m.settings.UIState["theme"] == "dark" {
+	m.overviewLatency.dark = m.settings.UIState["theme"] == "dark"
+	if m.overviewLatency.dark {
 		theme = "dark"
 	}
 	if root, ok := m.document.FindByID("app"); ok {
 		root.SetAttribute("class", "app theme-"+theme)
 	}
+	m.renderNavigation()
 	for _, name := range []string{"light", "dark"} {
 		if button, ok := m.document.FindByID("theme-" + name); ok {
 			class := "pill"
@@ -932,7 +1051,7 @@ func (m *Mod) renderTheme() {
 
 // persistUI stores the view-only preferences of the current session.
 func (m *Mod) persistUI() {
-	ui := make(map[string]string, len(m.collapsed)+5)
+	ui := make(map[string]string, len(m.collapsed)+len(m.groupSort)+5)
 	if theme := m.settings.UIState["theme"]; theme != "" {
 		ui["theme"] = theme
 	}
@@ -940,6 +1059,15 @@ func (m *Mod) persistUI() {
 		ui["collapse."+label] = "1"
 	}
 	ui["nodeSort"] = m.nodeSort
+	for group, order := range m.groupSort {
+		ui["nodeSort."+group] = order
+	}
+	if m.downloadTest {
+		ui["nodeTestMode"] = "download"
+	}
+	if m.overviewGroup != "" {
+		ui["overviewGroup"] = m.overviewGroup
+	}
 	if m.hideUnavailable {
 		ui["hideUnavailable"] = "1"
 	}
@@ -958,22 +1086,22 @@ func (m *Mod) setTunStack(stack string) {
 	if m.settings.TunStackOrDefault() == stack {
 		return
 	}
-	m.settings.TunStack = stack
-	if err := m.engine.ApplySettings(m.settings); err != nil {
-		m.setStatus("TUN 栈保存失败：" + err.Error())
-		return
+	if err := m.engine.SetTunOptions(stack, nil); err != nil {
+		m.setOverviewProxyError("TUN 栈保存失败：" + err.Error())
+	} else {
+		m.setOverviewProxyError("")
 	}
-	m.setStatus("TUN 栈已切换为 " + stack)
+	m.renderSwitches()
 }
 
 func (m *Mod) toggleTun() {
-	next := !m.settings.Tun
+	status := m.engine.Snapshot()
+	next := !status.Tun
 	if err := m.engine.SetTun(next); err != nil {
-		m.setStatus("TUN：" + err.Error())
+		m.setOverviewProxyError(err.Error())
 		return
 	}
-	m.settings.Tun = next
-	m.setStatus("TUN 已" + onOff(next))
+	m.setOverviewProxyError("")
 }
 
 func onOff(value bool) string {
@@ -983,46 +1111,64 @@ func onOff(value bool) string {
 	return "关闭"
 }
 
-// testDelay runs the whole-node latency sweep in the background so the window
-// keeps animating while it works; the result comes back through delayResults.
-func (m *Mod) testDelay() {
-	if !m.engine.Enabled {
-		m.setStatus("内核未运行，无法测试延迟")
-		return
+func (m *Mod) testAllNodes() {
+	state := m.store.Snapshot()
+	var nodes []core.Node
+	for _, group := range m.groupNodes(state) {
+		nodes = append(nodes, group.Nodes...)
 	}
-	m.startDelayTest(m.engine.TestAll, "正在测试全部节点延迟…")
+	m.startNodeTest(nodes, "全部节点", "")
 }
 
-// finishDelayTest stores the latencies and reports the outcome.
-func (m *Mod) finishDelayTest(results map[string]int) {
+func (m *Mod) finishNodeTest(result nodeTestResult) {
 	m.testing = false
+	m.testGroupID = ""
+	m.testCancel = nil
+	m.testDone = nil
 	m.renderTesting()
-	if results == nil {
-		m.setStatus("延迟测试失败：内核没有返回结果")
-		m.renderNodeList()
-		m.renderQuickList()
-		return
+	defer m.renderNodeList()
+	defer func() { m.testNodes = nil }()
+	label := "延迟测试"
+	if m.downloadTest {
+		label = "下载测速"
 	}
-	if err := m.store.Update(func(state *core.State) error {
-		for index := range state.Nodes {
-			if delay, ok := results[state.Nodes[index].Name]; ok {
-				state.Nodes[index].Delay = delay
+	successful := 0
+	if len(result.values) > 0 {
+		if err := m.store.Update(func(state *core.State) error {
+			for index := range state.Nodes {
+				node := &state.Nodes[index]
+				value, measured := result.values[node.Name]
+				if !measured || m.testNodes[node.Name] != node.ID {
+					continue
+				}
+				if m.downloadTest {
+					node.DownloadRate = value
+				} else {
+					node.Delay = int(value)
+				}
+			}
+			return nil
+		}); err != nil {
+			m.setStatus(err.Error())
+			return
+		}
+		m.renderOverviewProxy()
+		for _, value := range result.values {
+			if value > 0 {
+				successful++
 			}
 		}
-		return nil
-	}); err != nil {
-		m.setStatus(err.Error())
-		return
 	}
-	alive := 0
-	for _, delay := range results {
-		if delay > 0 {
-			alive++
-		}
+	switch {
+	case errors.Is(result.err, context.Canceled):
+		m.setStatus(fmt.Sprintf("已停止%s，已测试 %d 个节点", label, len(result.values)))
+	case result.err != nil:
+		m.setStatus(label + "失败：" + result.err.Error())
+	case len(result.values) == 0:
+		m.setStatus("没有可测速的节点")
+	default:
+		m.setStatus(fmt.Sprintf("%s完成：%d 个可用 / 共 %d 个", label, successful, len(result.values)))
 	}
-	m.setStatus(fmt.Sprintf("延迟测试完成：%d 个可用 / 共 %d 个", alive, len(results)))
-	m.renderNodeList()
-	m.renderQuickList()
 }
 
 // spinnerFrames is the four-step glyph cycle shown while a sweep runs.
@@ -1036,8 +1182,7 @@ func spinnerFrame(step int) string {
 	return spinnerFrames[step%len(spinnerFrames)]
 }
 
-// tickTesting advances the in-progress spinner. It rewrites only the delay
-// cells, so the rest of the list is not rebuilt on every frame.
+// tickTesting updates the visible spinners without rebuilding the list.
 func (m *Mod) tickTesting() {
 	if time.Since(m.lastTestTick) < 220*time.Millisecond {
 		return
@@ -1047,36 +1192,45 @@ func (m *Mod) tickTesting() {
 	m.paintTestingCells()
 }
 
-// paintTestingCells replaces the delay numbers with the current spinner frame.
 func (m *Mod) paintTestingCells() {
 	frame := spinnerFrame(m.testSeen)
-	for _, node := range m.delayCells {
+	class := "delay testing"
+	if m.downloadTest {
+		class += " download"
+	}
+	for _, node := range m.testCells {
 		node.SetText(frame)
-		node.SetAttribute("class", "delay testing")
+		node.SetAttribute("class", class)
 	}
 }
 
-// renderTesting animates the sweep: the buttons pulse while it runs and the
-// delay cells show a spinner instead of the previous numbers.
 func (m *Mod) renderTesting() {
-	for _, id := range []string{"node-test", "quick-test"} {
-		node, ok := m.document.FindByID(id)
-		if !ok {
-			continue
+	button, ok := m.document.FindByID("node-test")
+	if !ok {
+		return
+	}
+	label := "测试全部延迟"
+	icon := "icons/group-ping.svg"
+	class := "ghost node-action"
+	if m.downloadTest {
+		label = "测试全部下载速度"
+		icon = "icons/group-download.svg"
+	}
+	if m.testing {
+		class += " testing"
+		label = "测试中"
+		if m.downloadTest {
+			label = "停止测速"
+			icon = "icons/group-stop.svg"
 		}
-		switch {
-		case m.testing:
-			node.SetAttribute("class", "ghost testing")
-			node.SetText("测试中")
-		default:
-			if id == "quick-test" {
-				node.SetAttribute("class", "ghost")
-				node.SetText("测试延迟")
-			} else {
-				node.SetAttribute("class", "ghost")
-				node.SetText("测试全部延迟")
-			}
-		}
+	}
+	button.SetAttribute("class", class)
+	button.SetAttribute("aria-label", label)
+	if image, ok := button.FindByID("node-test-icon"); ok {
+		image.SetAttribute("src", icon)
+	}
+	if hint, ok := button.FindByID("node-test-hint"); ok {
+		hint.SetText(label)
 	}
 }
 
@@ -1152,8 +1306,14 @@ func (m *Mod) openNodeMenu(id string, x, y float32) {
 	if !ok {
 		return
 	}
-	menu.SetAttribute("style", fmt.Sprintf("position:absolute;left:%gpx;top:%gpx",
-		clampFloat(float64(x), 0, 1100-152), clampFloat(float64(y), 0, 720-80)))
+	m.positionContextMenu(menu, x, y, 72)
+	if button, ok := m.document.FindByID("node-menu-test"); ok {
+		label := "测试 Ping"
+		if m.downloadTest {
+			label = "测试下载速度"
+		}
+		button.SetText(label)
+	}
 	menu.SetHidden(false)
 }
 
@@ -1169,32 +1329,94 @@ func (m *Mod) testNodeFromMenu() {
 	m.closeNodeMenu()
 	for _, node := range m.store.Snapshot().Nodes {
 		if node.ID == id {
-			m.startDelayTest(func() map[string]int { return m.engine.TestProxy(node.Name) }, "正在测试 "+node.Name)
+			m.startNodeTest([]core.Node{node}, node.Name, "")
 			return
 		}
 	}
 }
 
-func (m *Mod) testGroup(slug string) {
+func (m *Mod) testGroup(slug string, download bool) {
+	if m.testing {
+		if download && m.testGroupID == slug && m.testCancel != nil {
+			m.testCancel()
+		}
+		return
+	}
 	for _, group := range m.groupNodes(m.store.Snapshot()) {
 		if groupSlug(group.Label) == slug {
-			m.startDelayTest(func() map[string]int { return m.engine.TestGroup(group.Selector) }, "正在测试分组 "+group.Label)
+			if m.downloadTest != download {
+				m.downloadTest = download
+				m.persistUI()
+				m.renderTesting()
+			}
+			m.startNodeTest(group.Nodes, group.Label, slug)
 			return
 		}
 	}
 }
 
-func (m *Mod) startDelayTest(test func() map[string]int, message string) {
+func (m *Mod) startNodeTest(nodes []core.Node, label, groupID string) {
 	if m.testing {
 		return
 	}
+	if !m.engine.Enabled || !m.engine.ProcessAlive() {
+		m.setStatus("内核未运行，无法测速")
+		return
+	}
+	targets := make(map[string]string, len(nodes))
+	names := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		if _, found := targets[node.Name]; found || strings.HasPrefix(node.ID, "builtin:") {
+			continue
+		}
+		targets[node.Name] = node.ID
+		names = append(names, node.Name)
+	}
+	if len(names) == 0 {
+		m.setStatus("没有可测速的节点")
+		return
+	}
 	m.testing = true
+	m.testGroupID = groupID
+	m.testNodes = targets
 	m.testSeen = -1
-	m.setStatus(message)
+	download := m.downloadTest
+	if download {
+		m.setStatus("正在测试下载速度 · " + label)
+	} else {
+		m.setStatus("正在测试 Ping · " + label)
+	}
 	m.renderTesting()
 	m.renderNodeList()
-	m.renderQuickList()
-	go func() { m.delayResults <- test() }()
+	if download {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		m.testCancel, m.testDone = cancel, done
+		go func() {
+			defer close(done)
+			defer cancel()
+			values, err := m.engine.TestDownloads(ctx, names, func(completed, total int) {
+				select {
+				case m.testProgress <- [2]int{completed, total}:
+				default:
+				}
+			})
+			m.testResults <- nodeTestResult{values: values, err: err}
+		}()
+		return
+	}
+	go func() {
+		delays := m.engine.TestNodeDelays(names)
+		if delays == nil {
+			m.testResults <- nodeTestResult{err: errors.New("内核没有返回结果")}
+			return
+		}
+		values := make(map[string]int64, len(delays))
+		for name, delay := range delays {
+			values[name] = int64(delay)
+		}
+		m.testResults <- nodeTestResult{values: values}
+	}()
 }
 
 func (m *Mod) deleteNodeFromMenu() {
@@ -1212,6 +1434,12 @@ func (m *Mod) pollNodePointer(c *module.Context) {
 	}
 	in, ok := c.Content().Resource[*input.State]()
 	if !ok || in == nil {
+		return
+	}
+	if m.nodeImportOpen {
+		if in.KeyPressed(input.KeyEscape) {
+			m.setNodeImportOpen(false)
+		}
 		return
 	}
 	pointer := in.Pointer()
@@ -1239,10 +1467,29 @@ func (m *Mod) pollNodePointer(c *module.Context) {
 	}
 }
 
+const nodeImportHint = "支持 SS、Trojan、SOCKS5 和 HTTP(S) 分享链接"
+
+func (m *Mod) setNodeImportOpen(open bool) {
+	m.nodeImportOpen = open
+	if open {
+		m.closeNodeMenu()
+		m.setNodeImportStatus(nodeImportHint)
+	}
+	if dialog, ok := m.document.FindByID("node-import-dialog"); ok {
+		dialog.SetHidden(!open)
+	}
+}
+
+func (m *Mod) setNodeImportStatus(text string) {
+	if node, ok := m.document.FindByID("node-import-status"); ok {
+		node.SetText(text)
+	}
+}
+
 // clearNodeDraft empties the import textarea.
 func (m *Mod) clearNodeDraft() {
 	m.draftNodes = ""
-	m.resetInput("node-input-slot", "node-input", "粘贴分享链接，每行一个：ss:// trojan:// socks5:// http://")
+	m.resetInput("node-input-slot", "node-input", "粘贴分享链接，每行一条")
 }
 
 // resetInput replaces a form control with a pristine clone of the hidden
@@ -1285,19 +1532,21 @@ func (m *Mod) importNodes() {
 		nodes = append(nodes, node)
 	}
 	if len(nodes) == 0 {
-		m.setStatus("没有可导入的分享链接")
+		m.setNodeImportStatus("没有可导入的分享链接")
 		return
 	}
 	if err := m.store.Update(func(state *core.State) error {
 		state.Nodes = append(state.Nodes, nodes...)
 		return nil
 	}); err != nil {
-		m.setStatus("导入失败：" + err.Error())
+		m.setNodeImportStatus("导入失败：" + err.Error())
 		return
 	}
 	m.clearNodeDraft()
 	if err := m.engine.Apply(); err != nil {
-		m.setStatus("导入后应用失败：" + err.Error())
+		message := "节点已保存，应用失败：" + err.Error()
+		m.setNodeImportStatus(message)
+		m.setStatus(message)
 		return
 	}
 	message := fmt.Sprintf("已导入 %d 个节点", len(nodes))
@@ -1305,6 +1554,7 @@ func (m *Mod) importNodes() {
 		message += fmt.Sprintf("，%d 行无法解析", failures)
 	}
 	m.setStatus(message)
+	m.setNodeImportOpen(false)
 }
 
 func (m *Mod) addSubscription() {
@@ -1383,15 +1633,28 @@ func (m *Mod) toggleSubscription(index int) {
 		return
 	}
 	sub := state.Subscriptions[index]
-	if err := m.store.SetSubscriptionEnabled(sub.ID, !sub.Enabled); err != nil {
+	sub.Enabled = !sub.Enabled
+	if err := m.store.SetSubscriptionEnabled(sub.ID, sub.Enabled); err != nil {
 		m.setStatus(err.Error())
 		return
 	}
-	if err := m.engine.Apply(); err != nil {
-		m.setStatus("订阅状态已保存，但应用失败：" + err.Error())
+	applyErr := m.engine.Apply()
+	// Update the mounted cards so the clicked thumb retains its position
+	// and a change of active node also updates the other card's highlight.
+	activeID := m.activeSubscriptionID()
+	for i, current := range m.store.Snapshot().Subscriptions {
+		if card, ok := m.lists["sub-list"].FindByID("sub-card-" + strconv.Itoa(i)); ok {
+			card.SetAttribute("class", subscriptionCardClass(current, activeID))
+		}
+	}
+	if toggle, ok := m.document.FindByID("sub-toggle-" + strconv.Itoa(index)); ok {
+		setSubscriptionSwitch(toggle, sub.Enabled)
+	}
+	if applyErr != nil {
+		m.setStatus("订阅状态已保存，但应用失败：" + applyErr.Error())
 		return
 	}
-	m.setStatus("订阅 " + subDisplayName(sub) + " 已" + onOff(!sub.Enabled))
+	m.setStatus("订阅 " + subDisplayName(sub) + " 已" + onOff(sub.Enabled))
 }
 
 func (m *Mod) deleteSubscription(index int) {
@@ -1465,6 +1728,7 @@ func (m *Mod) saveSettings() {
 
 // setStatus writes the message to the visible status labels.
 func (m *Mod) setStatus(text string) {
+	text = displayEmoji(text)
 	for _, id := range []string{"sub-status", "set-status", "node-status", "rule-status"} {
 		if node, ok := m.document.FindByID(id); ok {
 			node.SetText(text)
@@ -1476,11 +1740,148 @@ func (m *Mod) setStatus(text string) {
 func (m *Mod) renderAll() {
 	m.renderModePills()
 	m.renderSwitches()
+	m.renderOverviewProxy()
 	m.renderNodeList()
-	m.renderQuickList()
 	m.renderSubscriptionList()
 	m.renderRuleSources()
 	m.renderCounters()
+}
+
+func (m *Mod) renderOverviewProxy() {
+	if m.currentView != "overview" {
+		return
+	}
+	state := m.store.Snapshot()
+	groups := m.engine.SelectorGroups(state)
+	if len(groups) == 0 {
+		m.overviewSelector = core.CoreProxy{}
+		m.renderOverviewSelect("overview-group", nil, "", "直连模式", nil)
+		m.renderOverviewSelect("overview-node", nil, "", "DIRECT", nil)
+		return
+	}
+	names := make([]string, 0, len(groups))
+	for _, group := range groups {
+		names = append(names, group.Name)
+	}
+	index := max(0, slices.Index(names, m.overviewGroup))
+	m.overviewSelector = groups[index]
+	m.renderOverviewSelect("overview-group", names, m.overviewSelector.Name, "", nil)
+	m.renderOverviewSelect("overview-node", m.overviewSelector.All, m.overviewSelector.Now, "无可用节点", state.Nodes)
+}
+
+func (m *Mod) renderOverviewSelect(id string, values []string, selected, placeholder string, nodes []core.Node) {
+	selectNode, ok := m.document.FindByID(id)
+	if !ok {
+		return
+	}
+	if len(values) <= 1 {
+		selectNode.SetAttribute("disabled", "")
+	} else {
+		selectNode.RemoveAttribute("disabled")
+	}
+	if len(values) == 0 {
+		values = []string{placeholder}
+		nodes = nil
+	}
+	byName := make(map[string]*core.Node, len(nodes))
+	for i := range nodes {
+		byName[nodes[i].Name] = &nodes[i]
+	}
+	downloadColumn := float32(78)
+	for _, value := range values {
+		if node := byName[value]; node != nil {
+			downloadColumn = max(downloadColumn, m.overviewTextWidth(overviewDownloadText(node))+overviewReadingGap)
+		}
+	}
+	width := float32(376) // The initial render precedes layout.
+	if id == "overview-node" {
+		m.overviewNodeWidth = 0
+		if box, ok := selectNode.Bounds(); ok && box.Width > 0 {
+			width = box.Width
+			m.overviewNodeWidth = box.Width
+		}
+		m.overviewLatency.options = make(map[string]overviewLatencyLabel, len(values))
+	}
+	selectNode.Clear()
+	for _, value := range values {
+		option := m.templates["dialog-option-template"].Clone()
+		option.RemoveAttribute("id")
+		option.SetAttribute("value", value)
+		label := displayEmoji(value)
+		if node := byName[value]; node != nil {
+			reading := m.overviewNodeLabel(node, width, downloadColumn)
+			label = reading.text
+			m.overviewLatency.options[value] = reading
+			option.SetAttribute("title", value)
+		}
+		option.SetText(label)
+		selectNode.Append(option)
+	}
+	selectNode.SetSelectedIndex(max(0, slices.Index(values, selected)))
+}
+
+const overviewReadingGap = 8
+
+func (m *Mod) overviewTextWidth(value string) float32 {
+	width, _, _ := scene.MeasureTextValue2D(&m.overviewText, value)
+	return width
+}
+
+func overviewDownloadText(node *core.Node) string {
+	return "↓ " + downloadText(node.DownloadRate, "未测")
+}
+
+func (m *Mod) overviewNodeLabel(node *core.Node, width, downloadColumn float32) overviewLatencyLabel {
+	delay := delayText(node.Delay, "未测")
+	download := overviewDownloadText(node)
+	name := strings.TrimSpace(strings.ReplaceAll(displayEmoji(node.Name), "\n", " "))
+	// Leave room for the closed select's padding and arrow, which also
+	// keeps the popup text clear of its scrollbar.
+	contentWidth := width - 43
+	nameEnd := contentWidth - downloadColumn - m.overviewTextWidth(delay)
+	if m.overviewTextWidth(name) > nameEnd-overviewReadingGap {
+		runes := []rune(name)
+		shorten := func(keep int) string {
+			return string(runes[:(keep+1)/2]) + "…" + string(runes[len(runes)-keep/2:])
+		}
+		keep := sort.Search(len(runes), func(i int) bool {
+			return m.overviewTextWidth(shorten(i+1)) > nameEnd-overviewReadingGap
+		})
+		name = shorten(keep)
+	}
+	// The native option is a single text run. Give its two separators
+	// explicit widths so each reading ends at the same position on every row.
+	const space = "\u00a0"
+	start := len(name) + len(space)
+	end := start + len(delay)
+	return overviewLatencyLabel{
+		text: name + space + delay + space + download, start: start, end: end, delay: node.Delay,
+		spacing: [2]scene.TextInlineObject2D{
+			{Start: len(name), End: start, Width: max(overviewReadingGap, nameEnd-m.overviewTextWidth(name)), Height: 1},
+			{Start: end, End: end + len(space), Width: downloadColumn - m.overviewTextWidth(download), Height: 1},
+		},
+	}
+}
+
+func (m *Mod) pickOverviewNode(name string) {
+	group := m.overviewSelector
+	if m.currentView == "overview" && slices.Contains(group.All, name) {
+		if err := m.engine.SelectGroup(group.Name, name); err != nil {
+			m.setOverviewProxyError("切换节点失败：" + err.Error())
+		} else {
+			m.setOverviewProxyError("")
+			m.settings = m.store.Snapshot().Settings
+			m.setStatus(group.Name + " 已切换到 " + name)
+		}
+	}
+	m.renderOverviewProxy()
+}
+
+func (m *Mod) setOverviewProxyError(message string) {
+	if node, ok := m.document.FindByID("overview-proxy-error"); ok {
+		node.SetText(message)
+		node.SetHidden(message == "")
+	}
 }
 
 func (m *Mod) renderModePills() {
@@ -1506,8 +1907,7 @@ func (m *Mod) renderModePills() {
 func (m *Mod) renderSwitches() {
 	state := m.store.Snapshot()
 	m.settings = state.Settings
-	m.renderSwitch("toggle-sysproxy", state.Settings.SystemProxy)
-	m.renderSwitch("toggle-tun", state.Settings.Tun)
+	m.setNetworkSelect("tun-stack", tunStacks, state.Settings.TunStackOrDefault())
 	m.renderSwitch("set-lan", m.setAllowLan)
 	m.renderSwitch("set-ipv6", m.setIPv6)
 	m.renderSwitch("set-unified", m.setUnified)
@@ -1515,14 +1915,18 @@ func (m *Mod) renderSwitches() {
 
 func (m *Mod) renderSwitch(id string, on bool) {
 	node, ok := m.document.FindByID(id)
-	if !ok {
-		return
+	if ok {
+		setSwitch(node, on)
 	}
+}
+
+func setSwitch(node module.HTMLNode, on bool) {
 	class := "switch"
 	if on {
 		class = "switch on"
 	}
 	node.SetAttribute("class", class)
+	node.SetAttribute("aria-checked", strconv.FormatBool(on))
 }
 
 func (m *Mod) renderSettingsForm() {
@@ -2012,7 +2416,6 @@ func (m *Mod) renderCounters() {
 	}
 }
 
-// nodeGroup is one collapsible bucket in the node management page.
 type nodeGroup struct {
 	Label    string
 	Selector string
@@ -2024,7 +2427,8 @@ type nodeGroup struct {
 // members in the order the group lists them. A node can legitimately appear in
 // several groups, because a provider usually puts every node into each selector.
 // Anything the groups do not mention, plus every manual import, lands in a
-// trailing 「未分组」 bucket so nothing is ever hidden.
+// trailing 「未分组」 bucket. In global mode, the GLOBAL selector also
+// appears so its outbound can be changed on this page.
 func (m *Mod) groupNodes(state core.State) []nodeGroup {
 	enabledSubs := make(map[string]bool, len(state.Subscriptions))
 	for _, sub := range state.Subscriptions {
@@ -2084,6 +2488,24 @@ func (m *Mod) groupNodes(state core.State) []nodeGroup {
 	if len(rest) > 0 {
 		groups = append(groups, nodeGroup{Label: "未分组", Selector: core.GroupName, Nodes: rest})
 	}
+	if state.Settings.Mode == core.ModeGlobal && len(groups) > 0 {
+		for _, group := range groups {
+			if group.Selector == core.GlobalModeGroup {
+				return groups
+			}
+		}
+		seen := make(map[string]bool, len(state.Nodes))
+		var nodes []core.Node
+		for _, group := range groups {
+			for _, node := range group.Nodes {
+				if !seen[node.Name] {
+					seen[node.Name] = true
+					nodes = append(nodes, node)
+				}
+			}
+		}
+		groups = append(groups, nodeGroup{Label: core.GlobalModeGroup, Selector: core.GlobalModeGroup, Nodes: nodes})
+	}
 	return groups
 }
 
@@ -2113,7 +2535,7 @@ func (m *Mod) renderNodeList() {
 	active := m.activeGroups(state.Settings)
 	list.Clear()
 	container.Clear()
-	m.delayCells = m.delayCells[:0]
+	m.testCells = m.testCells[:0]
 	m.nodeRows = m.nodeRows[:0]
 	container.SetHidden(len(state.Nodes) == 0)
 	if len(state.Nodes) == 0 {
@@ -2134,26 +2556,27 @@ func (m *Mod) renderNodeList() {
 	groups := m.groupNodes(state)
 	query := strings.ToLower(strings.TrimSpace(m.nodeQuery))
 	for _, group := range groups {
+		order := m.groupSortIndex(groupSlug(group.Label))
 		if m.hideUnavailable {
 			available := group.Nodes[:0]
 			for _, node := range group.Nodes {
-				if node.Delay >= 0 {
+				if m.nodeTestValue(node) >= 0 {
 					available = append(available, node)
 				}
 			}
 			group.Nodes = available
 		}
-		if m.nodeSort != "" {
+		if order != 0 {
 			sort.SliceStable(group.Nodes, func(i, j int) bool {
-				if m.nodeSort == "name" {
+				if nodeSortOptions[order].value == "name" {
 					return group.Nodes[i].Name < group.Nodes[j].Name
 				}
-				left, right := group.Nodes[i].Delay, group.Nodes[j].Delay
-				if left <= 0 {
-					left = 1 << 30
+				left, right := m.nodeTestValue(group.Nodes[i]), m.nodeTestValue(group.Nodes[j])
+				if left <= 0 || right <= 0 {
+					return left > 0
 				}
-				if right <= 0 {
-					right = 1 << 30
+				if m.downloadTest {
+					return left > right
 				}
 				return left < right
 			})
@@ -2170,16 +2593,41 @@ func (m *Mod) renderNodeList() {
 				continue
 			}
 		}
-		container.Append(m.groupSection(group, active))
+		container.Append(m.groupSection(group, active, order))
 	}
 	if m.testing {
 		m.paintTestingCells()
 	}
 }
 
+var nodeSortOptions = [...]struct{ value, label, icon string }{
+	{"", "默认排序", "icons/group-sort-default.svg"},
+	{"name", "按名称排序", "icons/group-sort-name.svg"},
+	{"latency", "按测速结果排序", "icons/group-sort-result.svg"},
+}
+
+func (m *Mod) groupSortIndex(groupID string) int {
+	value, ok := m.groupSort[groupID]
+	if !ok {
+		value = m.nodeSort // Preserve the previous global preference as the default.
+	}
+	for index, option := range nodeSortOptions {
+		if value == option.value {
+			return index
+		}
+	}
+	return 0
+}
+
+func (m *Mod) cycleGroupSort(groupID string) {
+	next := (m.groupSortIndex(groupID) + 1) % len(nodeSortOptions)
+	m.groupSort[groupID] = nodeSortOptions[next].value
+	m.persistUI()
+}
+
 // groupSection renders one collapsible group: a header button and the grid of
 // its cards. A collapsed group keeps its header so it can be reopened.
-func (m *Mod) groupSection(group nodeGroup, active map[string]string) module.HTMLNode {
+func (m *Mod) groupSection(group nodeGroup, active map[string]string, order int) module.HTMLNode {
 	section := m.templates["group-template"].Clone()
 	section.RemoveAttribute("id")
 	kind := "node-group"
@@ -2187,26 +2635,54 @@ func (m *Mod) groupSection(group nodeGroup, active map[string]string) module.HTM
 		kind = "node-group collapsed"
 	}
 	section.SetAttribute("class", kind)
+	bar, _ := section.FindByID("group-head")
 	head, _ := section.FindByID("group-toggle")
 	caret, _ := section.FindByID("group-caret")
 	name, _ := section.FindByID("group-name")
 	count, _ := section.FindByID("group-count")
 	grid, _ := section.FindByID("group-grid")
-	test, _ := section.FindByID("group-test")
-	test.SetAttribute("id", "group-test-"+groupSlug(group.Label))
-	head.SetAttribute("id", "group-toggle-"+groupSlug(group.Label))
+	sortButton, _ := section.FindByID("group-sort")
+	sortIcon, _ := section.FindByID("group-sort-icon")
+	ping, _ := section.FindByID("group-ping")
+	download, _ := section.FindByID("group-download")
+	downloadIcon, _ := section.FindByID("group-download-icon")
+	groupID := groupSlug(group.Label)
+	bar.SetAttribute("id", "group-head-"+groupID)
+	sortButton.SetAttribute("id", "group-sort-"+groupID)
+	sortOption := nodeSortOptions[order]
+	sortLabel := sortOption.label + "，点击切换排序"
+	sortButton.SetAttribute("aria-label", sortLabel)
+	sortButton.SetAttribute("title", sortLabel)
+	sortIcon.SetAttribute("src", sortOption.icon)
+	ping.SetAttribute("id", "group-ping-"+groupID)
+	download.SetAttribute("id", "group-download-"+groupID)
+	if m.testing {
+		ping.SetAttribute("disabled", "")
+		if m.downloadTest && m.testGroupID == groupID {
+			download.SetAttribute("aria-label", "停止下载测速")
+			download.SetAttribute("title", "停止下载测速")
+			downloadIcon.SetAttribute("src", "icons/group-stop.svg")
+		} else {
+			download.SetAttribute("disabled", "")
+		}
+	}
+	head.SetAttribute("id", "group-toggle-"+groupID)
+	head.SetAttribute("aria-expanded", strconv.FormatBool(!m.collapsed[group.Label]))
+	head.SetAttribute("aria-label", group.Label)
 	head.SetAttribute("title", "展开或折叠 "+group.Label)
 	caretIcon := "icons/caret-down.svg"
 	if m.collapsed[group.Label] {
 		caretIcon = "icons/caret-right.svg"
 	}
 	caret.SetAttribute("src", caretIcon)
-	name.SetText(group.Label)
+	name.SetText(displayEmoji(group.Label))
 	count.SetText(strconv.Itoa(len(group.Nodes)) + " 个")
 	for _, node := range group.Nodes {
 		item := m.nodeRow(node, group.Selector, active[group.Selector])
 		grid.Append(item.root)
-		m.delayCells = append(m.delayCells, item.delay)
+		if id, testing := m.testNodes[node.Name]; m.testing && testing && id == node.ID {
+			m.testCells = append(m.testCells, item.delay)
+		}
 		if !strings.HasPrefix(node.ID, "builtin:") {
 			m.nodeRows = append(m.nodeRows, nodeRowHandle{root: item.root, id: node.ID})
 		}
@@ -2216,12 +2692,12 @@ func (m *Mod) groupSection(group nodeGroup, active map[string]string) module.HTM
 	}
 	// head keeps its generated id: it is the click target. The remaining nodes
 	// must drop the template ids, or FindByID becomes ambiguous.
-	releaseIDs(caret, name, count, grid)
+	releaseIDs(caret, name, count, grid, sortIcon, downloadIcon)
 	return section
 }
 
-// groupSlug turns a label into a DOM-id-safe key that stays readable: letters,
-// digits and CJK text are kept, and any other run collapses into one dash.
+// groupSlug keeps labels readable in DOM IDs and disambiguates labels that
+// would otherwise collide after stripping punctuation or emoji.
 func groupSlug(label string) string {
 	var builder strings.Builder
 	dash := false
@@ -2237,7 +2713,10 @@ func groupSlug(label string) string {
 	}
 	slug := strings.Trim(builder.String(), "-")
 	if slug == "" {
-		return "group"
+		slug = "group"
+	}
+	if slug != label {
+		return slug + ":" + base64.RawURLEncoding.EncodeToString([]byte(label))
 	}
 	return slug
 }
@@ -2296,109 +2775,6 @@ func (m *Mod) activeNode() string {
 	return m.activeGroups(m.store.Snapshot().Settings)[core.GroupName]
 }
 
-func (m *Mod) activeGroupNode(group string) string {
-	state := m.store.Snapshot()
-	selector := core.GroupName
-	for _, candidate := range m.groupNodes(state) {
-		if candidate.Label == group {
-			selector = candidate.Selector
-			break
-		}
-	}
-	return m.activeGroups(state.Settings)[selector]
-}
-
-// activeProxy returns the outbound effective for the current mode. Rule mode
-// uses the selected group's live choice and falls back to GCLASH for a stale
-// label; global and direct use their own fixed selectors.
-func (m *Mod) activeProxy() string {
-	switch m.settings.Mode {
-	case core.ModeGlobal:
-		return m.activeGroups(m.settings)[core.GlobalModeGroup]
-	case core.ModeDirect:
-		return "DIRECT"
-	case core.ModeRule:
-		if group := m.activeGroupNode(m.quickGroup); group != "" {
-			return group
-		}
-		return m.activeGroups(m.settings)[core.GroupName]
-	default:
-		return m.activeGroupNode(m.quickGroup)
-	}
-}
-
-func (m *Mod) renderQuickList() {
-	list, ok := m.lists["quick-list"]
-	if !ok {
-		return
-	}
-	state := m.store.Snapshot()
-	m.settings = state.Settings
-	active := m.activeGroups(state.Settings)
-	groups := m.groupNodes(state)
-	if m.quickGroupMode != state.Settings.Mode {
-		if m.quickGroupMode == core.ModeRule {
-			m.quickRuleGroup = m.quickGroup
-		}
-		m.quickGroup = ""
-		if state.Settings.Mode == core.ModeRule {
-			m.quickGroup = m.quickRuleGroup
-		}
-		m.quickGroupMode = state.Settings.Mode
-	}
-	selected := -1
-	for index := range groups {
-		if groups[index].Label == m.quickGroup {
-			selected = index
-			break
-		}
-	}
-	if selected < 0 && len(groups) > 0 {
-		selected = 0
-		m.quickGroup = groups[0].Label
-	}
-	if selector, found := m.document.FindByID("quick-group"); found {
-		selector.Clear()
-		for index, group := range groups {
-			option := m.templates["quick-group-option-template"].Clone()
-			option.RemoveAttribute("id")
-			option.SetAttribute("value", strconv.Itoa(index))
-			option.SetText(fmt.Sprintf("%s（%d）", group.Label, len(group.Nodes)))
-			selector.Append(option)
-		}
-		selector.SetSelectedIndex(selected)
-	}
-	list.Clear()
-	selector, nodes := m.quickSelector(state.Settings, groups)
-	if len(nodes) == 0 && state.Settings.Mode == core.ModeDirect {
-		nodes = []core.Node{{ID: "builtin:DIRECT", Name: "DIRECT", Type: "DIRECT"}}
-	}
-	empty := len(nodes) == 0
-	list.SetHidden(empty)
-	if hint, found := m.document.FindByID("quick-empty"); found {
-		hint.SetHidden(!empty)
-	}
-	if test, found := m.document.FindByID("quick-test"); found {
-		test.SetHidden(empty)
-	}
-	if group, found := m.document.FindByID("quick-group"); found {
-		group.SetHidden(len(groups) == 0)
-		if state.Settings.Mode == core.ModeDirect {
-			group.SetAttribute("disabled", "true")
-		} else {
-			group.RemoveAttribute("disabled")
-		}
-	}
-	for _, node := range nodes {
-		item := m.quickRow(node, selector, active[selector])
-		list.Append(item.root)
-	}
-	if node, found := m.document.FindByID("active-proxy"); found {
-		node.SetHidden(empty)
-		node.SetText(m.activeProxy())
-	}
-}
-
 func (m *Mod) renderSubscriptionList() {
 	list, ok := m.lists["sub-list"]
 	if !ok {
@@ -2406,13 +2782,35 @@ func (m *Mod) renderSubscriptionList() {
 	}
 	state := m.store.Snapshot()
 	list.Clear()
+	clear(m.subscriptionRefreshButtons)
 	if len(state.Subscriptions) == 0 {
 		list.Append(m.messageRow("还没有订阅，粘贴订阅地址即可添加"))
 		return
 	}
 	for index, sub := range state.Subscriptions {
-		item := m.subscriptionRow(index, sub)
-		list.Append(item.root)
+		list.Append(m.subscriptionRow(index, sub))
+	}
+	m.syncSubscriptionRefreshButtons()
+}
+
+func (m *Mod) syncSubscriptionRefreshButtons() {
+	for id, refresh := range m.subscriptionRefreshButtons {
+		started := m.engine.SubscriptionRefreshStarted(id)
+		if refresh.started == started {
+			continue
+		}
+		if started.IsZero() {
+			refresh.button.RemoveAttribute("aria-busy")
+			refresh.icon.RemoveAttribute("class")
+			refresh.icon.RemoveAttribute("style")
+		} else {
+			refresh.button.SetAttribute("aria-busy", "true")
+			refresh.icon.SetAttribute("class", "sub-refreshing")
+			// Resume at the current angle if a redraw replaced the icon.
+			refresh.icon.SetAttribute("style", fmt.Sprintf("animation-delay: -%dms", time.Since(started).Milliseconds()))
+		}
+		refresh.started = started
+		m.subscriptionRefreshButtons[id] = refresh
 	}
 }
 
@@ -2439,10 +2837,19 @@ func (m *Mod) nodeRow(node core.Node, group, active string) row {
 	item.kind, _ = item.root.FindByID("row-type")
 	item.delay, _ = item.root.FindByID("row-delay")
 	item.dot, _ = item.root.FindByID("row-dot")
-	item.name.SetText(node.Name)
+	item.name.SetText(displayEmoji(node.Name))
 	item.kind.SetText(strings.ToUpper(node.Type))
-	item.delay.SetText(delayText(node.Delay))
-	item.delay.SetAttribute("class", delayClass(node.Delay))
+	if m.downloadTest {
+		class := "delay download"
+		if node.DownloadRate < 0 {
+			class += " dead"
+		}
+		item.delay.SetText(downloadText(node.DownloadRate, "-"))
+		item.delay.SetAttribute("class", class)
+	} else {
+		item.delay.SetText(delayText(node.Delay, "-"))
+		item.delay.SetAttribute("class", delayClass(node.Delay))
+	}
 	class := "node-card clickable"
 	if node.Name == active {
 		class = "node-card clickable active"
@@ -2452,139 +2859,73 @@ func (m *Mod) nodeRow(node core.Node, group, active string) row {
 	item.root.SetAttribute("class", class)
 	item.pick.SetAttribute("id", "pick-"+group+"|"+node.ID)
 	item.pick.SetAttribute("title", "点击将 "+group+" 切换到 "+node.Name)
+	item.pick.SetAttribute("aria-label", node.Name)
 	releaseIDs(item.name, item.kind, item.delay, item.dot)
 	return item
 }
 
-// quickSelector returns the selector the overview must display in this mode.
-// Rule follows the user's group choice, global follows mihomo's GLOBAL
-// selector, and direct has exactly one effective outbound.
-func (m *Mod) quickSelector(settings core.Settings, groups []nodeGroup) (string, []core.Node) {
-	switch settings.Mode {
-	case core.ModeGlobal:
-		nodes := make([]core.Node, 0, len(settings.GroupSelections))
-		for _, group := range groups {
-			for _, node := range group.Nodes {
-				if !slices.ContainsFunc(nodes, func(other core.Node) bool { return other.Name == node.Name }) {
-					nodes = append(nodes, node)
-				}
-			}
-		}
-		return core.GlobalModeGroup, nodes
-	case core.ModeDirect:
-		return "DIRECT", []core.Node{{ID: "builtin:DIRECT", Name: "DIRECT", Type: "DIRECT"}}
-	default:
-		for _, group := range groups {
-			if group.Label == m.quickGroup {
-				return group.Selector, group.Nodes
-			}
-		}
-		if len(groups) > 0 {
-			return groups[0].Selector, groups[0].Nodes
-		}
-		return core.GroupName, nil
-	}
-}
+func (m *Mod) subscriptionRow(index int, sub core.Subscription) module.HTMLNode {
+	card := m.templates["sub-template"].Clone()
+	name, _ := card.FindByID("row-name")
+	count, _ := card.FindByID("row-count")
+	state, _ := card.FindByID("row-state")
+	toggle, _ := card.FindByID("row-toggle")
+	refresh, _ := card.FindByID("row-refresh")
+	refreshIcon, _ := card.FindByID("row-refresh-icon")
+	remove, _ := card.FindByID("row-delete")
 
-// quickRow renders the same card as the node list, so the overview preview and
-// the management page stay visually identical.
-func (m *Mod) quickRow(node core.Node, group, active string) row {
-	item := row{root: m.templates["quick-template"].Clone()}
-	item.pick, _ = item.root.FindByID("row-pick")
-	item.name, _ = item.root.FindByID("row-name")
-	item.kind, _ = item.root.FindByID("row-type")
-	item.delay, _ = item.root.FindByID("row-delay")
-	item.dot, _ = item.root.FindByID("row-dot")
-	item.name.SetText(node.Name)
-	item.kind.SetText(strings.ToUpper(node.Type))
-	item.delay.SetText(delayText(node.Delay))
-	item.delay.SetAttribute("class", delayClass(node.Delay))
-	class := "node-card clickable"
-	if node.Name == active {
-		class = "node-card clickable active"
-		item.dot.SetAttribute("class", "dot on")
-	}
-	item.root.RemoveAttribute("id")
-	item.root.SetAttribute("class", class)
-	item.pick.SetAttribute("id", "quick-"+group+"|"+node.ID)
-	item.pick.SetAttribute("title", "点击将 "+group+" 切换到 "+node.Name)
-	releaseIDs(item.name, item.kind, item.delay, item.dot)
-	return item
-}
-
-func (m *Mod) subscriptionRow(index int, sub core.Subscription) row {
-	item := row{root: m.templates["sub-template"].Clone()}
-	item.name, _ = item.root.FindByID("row-name")
-	item.count, _ = item.root.FindByID("row-count")
-	item.state, _ = item.root.FindByID("row-state")
-	item.pick, _ = item.root.FindByID("row-refresh")
-	item.del, _ = item.root.FindByID("row-delete")
-	item.url, _ = item.root.FindByID("row-url")
-	item.name.SetText(subDisplayName(sub))
-	item.url.SetText(subscriptionPlan(sub))
-	if bar, found := item.root.FindByID("row-plan"); found {
-		bar.RemoveAttribute("id")
-		percent, class := 0, ""
-		if sub.TrafficTotal > 0 {
-			percent = int((sub.Upload + sub.Download) * 100 / sub.TrafficTotal)
-			if percent > 100 {
-				percent = 100
-			}
-			if percent > 90 {
-				class = " dead"
-			} else if percent > 75 {
-				class = " warn"
-			}
-		}
-		bar.SetAttribute("style", "width:"+strconv.Itoa(percent)+"%")
-		if class != "" {
-			bar.SetAttribute("class", class)
-		}
-	}
-	// The groups are worth showing: nodes may dial through them, and a
-	// subscription that ships them is only usable while they survive.
-	summary := strconv.Itoa(sub.NodeCount) + " 节点"
+	displayName := subDisplayName(sub)
+	name.SetText(displayName)
+	name.SetAttribute("title", displayName)
+	summary := fmt.Sprintf("%d 个节点", sub.NodeCount)
 	if len(sub.Groups) > 0 {
-		summary += fmt.Sprintf(" · %d 组", len(sub.Groups))
+		summary += fmt.Sprintf(" · %d 个策略组", len(sub.Groups))
 	}
-	item.count.SetText(summary)
-	class := "sub-card"
+	count.SetText(summary)
+
 	switch {
 	case sub.LastError != "":
-		item.state.SetText("失败")
-		item.state.SetAttribute("class", "tag fail")
-		item.root.SetAttribute("title", sub.LastError)
-		class = "sub-card failed"
+		state.SetText("更新失败")
+		state.SetAttribute("class", "sub-alert")
+		state.SetAttribute("title", sub.LastError)
 	case sub.UpdatedAt.IsZero():
-		item.state.SetText("待更新")
+		state.SetText("待更新")
 	default:
-		item.state.SetText(timeAgo(sub.UpdatedAt))
+		state.SetText(timeAgo(sub.UpdatedAt) + "更新")
 	}
-	// The subscription the active node comes from is the one in use; mark it
-	// the same way the node list marks the active node.
-	if m.activeSubscriptionID() == sub.ID {
-		class = "sub-card active"
+	card.SetAttribute("class", subscriptionCardClass(sub, m.activeSubscriptionID()))
+
+	toggle.SetAttribute("aria-label", "启用订阅 "+displayName)
+	setSubscriptionSwitch(toggle, sub.Enabled)
+	suffix := strconv.Itoa(index)
+	card.SetAttribute("id", "sub-card-"+suffix)
+	toggle.SetAttribute("id", "sub-toggle-"+suffix)
+	refresh.SetAttribute("id", "sub-refresh-"+suffix)
+	remove.SetAttribute("id", "sub-del-"+suffix)
+	m.subscriptionRefreshButtons[sub.ID] = subscriptionRefreshButton{button: refresh, icon: refreshIcon}
+	renderSubscriptionPlan(card, sub)
+	releaseIDs(name, count, state, refreshIcon)
+	return card
+}
+
+func subscriptionCardClass(sub core.Subscription, activeID string) string {
+	class := "sub-card"
+	if sub.Enabled && sub.ID == activeID {
+		class += " active"
 	}
-	if !sub.Enabled {
-		class = "sub-card disabled"
-		item.state.SetText("已停用")
+	if sub.LastError != "" {
+		class += " failed"
 	}
-	item.root.SetAttribute("class", class)
-	item.root.RemoveAttribute("id")
-	releaseIDs(item.name, item.count, item.state, item.url)
-	item.pick.SetAttribute("id", "sub-refresh-"+strconv.Itoa(index))
-	item.del.SetAttribute("id", "sub-del-"+strconv.Itoa(index))
-	if toggle, found := item.root.FindByID("row-toggle"); found {
-		toggle.SetAttribute("id", "sub-toggle-"+strconv.Itoa(index))
-		if sub.Enabled {
-			toggle.SetText("停用")
-			toggle.SetAttribute("title", "停用订阅及其节点")
-		} else {
-			toggle.SetText("启用")
-			toggle.SetAttribute("title", "启用订阅及其节点")
-		}
+	return class
+}
+
+func setSubscriptionSwitch(toggle module.HTMLNode, enabled bool) {
+	setSwitch(toggle, enabled)
+	title := "启用订阅及其节点"
+	if enabled {
+		title = "停用订阅及其节点"
 	}
-	return item
+	toggle.SetAttribute("title", title)
 }
 
 // activeSubscriptionID finds the subscription whose node is currently
@@ -2618,31 +2959,53 @@ func timeAgo(stamp time.Time) string {
 	}
 }
 
-// subscriptionPlan describes the plan the server reported in its
-// Subscription-Userinfo header: how much of the quota is used and when the
-// plan expires. A server that says nothing gets a neutral label.
-func subscriptionPlan(sub core.Subscription) string {
-	used := "—"
-	if sub.TrafficTotal > 0 {
-		used = fmt.Sprintf("%s / %s", formatBytes(sub.Upload+sub.Download), formatBytes(sub.TrafficTotal))
-	} else if sub.Upload+sub.Download > 0 {
-		used = "已用 " + formatBytes(sub.Upload+sub.Download)
-	}
-	expiry := "—"
-	if !sub.ExpireAt.IsZero() {
-		if sub.ExpireAt.Before(time.Now()) {
-			expiry = "已过期"
-		} else {
-			expiry = sub.ExpireAt.Format("2006-01-02")
+func renderSubscriptionPlan(card module.HTMLNode, sub core.Subscription) {
+	quota, _ := card.FindByID("row-quota")
+	track, _ := card.FindByID("row-track")
+	fill, _ := card.FindByID("row-plan")
+	expiry, _ := card.FindByID("row-expiry")
+
+	used := sub.Upload + sub.Download
+	track.SetHidden(sub.TrafficTotal <= 0)
+	switch {
+	case sub.TrafficTotal > 0:
+		quota.SetText(formatBytes(used) + " / " + formatBytes(sub.TrafficTotal))
+		percent := int(max(0, min(100, 100*float64(used)/float64(sub.TrafficTotal))))
+		fill.SetAttribute("style", fmt.Sprintf("width:%d%%", percent))
+		if percent > 90 {
+			fill.SetAttribute("class", "dead")
+		} else if percent > 75 {
+			fill.SetAttribute("class", "warn")
 		}
+	case used > 0:
+		quota.SetText("已用 " + formatBytes(used))
+	default:
+		quota.SetText("未提供")
 	}
-	return "套餐流量 " + used + " · 到期 " + expiry
+
+	switch {
+	case sub.ExpireAt.IsZero():
+		expiry.SetText("到期日未提供")
+	case sub.ExpireAt.Before(time.Now()):
+		expiry.SetText(sub.ExpireAt.Format("2006-01-02") + " 已过期")
+		expiry.SetAttribute("class", "sub-expiry sub-alert")
+	default:
+		expiry.SetText("到期日  " + sub.ExpireAt.Format("2006-01-02"))
+	}
+	releaseIDs(quota, track, fill, expiry)
 }
 
-func delayText(delay int) string {
+func (m *Mod) nodeTestValue(node core.Node) int64 {
+	if m.downloadTest {
+		return node.DownloadRate
+	}
+	return int64(node.Delay)
+}
+
+func delayText(delay int, untested string) string {
 	switch {
 	case delay == 0:
-		return "-"
+		return untested
 	case delay < 0:
 		return "超时"
 	default:
@@ -2650,15 +3013,31 @@ func delayText(delay int) string {
 	}
 }
 
+func downloadText(rate int64, untested string) string {
+	switch {
+	case rate == 0:
+		return untested
+	case rate < 0:
+		return "失败"
+	default:
+		return formatBytes(rate) + "/s"
+	}
+}
+
+const (
+	fastDelayLimit = 200
+	slowDelayLimit = 500
+)
+
 func delayClass(delay int) string {
 	switch {
 	case delay < 0:
 		return "delay dead"
 	case delay == 0:
 		return "delay"
-	case delay < 200:
+	case delay < fastDelayLimit:
 		return "delay fast"
-	case delay < 500:
+	case delay < slowDelayLimit:
 		return "delay"
 	default:
 		return "delay slow"
@@ -2765,11 +3144,15 @@ func (m *Mod) refreshStatus() {
 		node.SetAttribute("class", dotClass)
 	}
 	set("status-text", text)
-	if status.Error == "" {
+	m.renderSwitch("toggle-sysproxy", status.SystemProxy)
+	m.renderSwitch("toggle-tun", status.Tun)
+	switch {
+	case status.Tun:
+		set("tun-hint", "已开启")
+	case m.settings.Tun && status.Running:
+		set("tun-hint", "未生效，请检查权限和日志")
+	default:
 		set("tun-hint", "需要管理员权限")
-	}
-	if stack, ok := m.document.FindByID("tun-stack"); ok {
-		stack.SetAttribute("value", m.settings.TunStackOrDefault())
 	}
 	if status.Error != "" {
 		set("sysproxy-hint", status.Error)
@@ -2790,11 +3173,6 @@ func (m *Mod) refreshStatus() {
 		set("core-hint", "内核未运行："+status.Binary)
 	default:
 		set("core-hint", "未找到 mihomo 可执行文件，请在下方指定路径")
-	}
-	// The label follows the same selector as the overview cards: GLOBAL in
-	// global mode, DIRECT in direct mode, and the chosen rule group otherwise.
-	if active := m.activeProxy(); active != "" {
-		set("active-proxy", active)
 	}
 }
 
@@ -2830,20 +3208,23 @@ func (m *Mod) ruleSource(index int) (core.RuleSubscription, bool) {
 	return sources[index], true
 }
 
-func (m *Mod) toggleRuleSource(index int) {
-	source, ok := m.ruleSource(index)
+func (m *Mod) toggleRuleSource(id string) {
+	source, ok := m.ruleSource(indexSuffix(id, "rule-source-toggle-"))
 	if !ok {
 		return
 	}
-	if err := m.store.SetRuleSourceEnabled(source.ID, !source.Enabled); err != nil {
+	enabled := !source.Enabled
+	if err := m.store.SetRuleSourceEnabled(source.ID, enabled); err != nil {
 		m.setRuleSourceStatus(err.Error())
 		return
 	}
+	m.renderRuleViews()
+	m.renderSwitch(id, enabled)
 	if err := m.engine.Apply(); err != nil {
 		m.setRuleSourceStatus("状态已保存，应用失败：" + err.Error())
 		return
 	}
-	m.setRuleSourceStatus("规则集已" + onOff(!source.Enabled))
+	m.setRuleSourceStatus("规则集已" + onOff(enabled))
 }
 
 func (m *Mod) deleteRuleSource(index int) {
@@ -2855,6 +3236,7 @@ func (m *Mod) deleteRuleSource(index int) {
 		m.setRuleSourceStatus(err.Error())
 		return
 	}
+	m.renderRuleViews()
 	if err := m.engine.Apply(); err != nil {
 		m.setRuleSourceStatus("已删除，应用失败：" + err.Error())
 		return
@@ -2906,9 +3288,7 @@ func (m *Mod) renderRuleSources() {
 		}
 		toggle, _ := item.FindByID("source-toggle")
 		toggle.SetAttribute("id", "rule-source-toggle-"+strconv.Itoa(index))
-		if source.Enabled {
-			toggle.SetAttribute("class", "switch on")
-		}
+		setSwitch(toggle, source.Enabled)
 		refresh, _ := item.FindByID("source-refresh")
 		refresh.SetAttribute("id", "rule-source-refresh-"+strconv.Itoa(index))
 		remove, _ := item.FindByID("source-delete")
@@ -2937,7 +3317,7 @@ func (m *Mod) renderRuleProviderStatus() {
 			total += provider.RuleCount
 		}
 		sort.Strings(names)
-		node.SetText(fmt.Sprintf("内核规则提供者 %d 个 · 共 %d 条规则：%s", len(providers), total, strings.Join(names, "、")))
+		node.SetText(fmt.Sprintf("内核规则提供者 %d 个 · 共 %d 条规则：%s", len(providers), total, strings.Join(names, "、 ")))
 	}
 }
 
@@ -3166,7 +3546,20 @@ type ruleRowHandle struct {
 }
 
 // ruleRowAt returns the visible rule row under the HTML-surface point, or -1.
-func (m *Mod) ruleRowAt(x, y float32) int {
+func (m *Mod) ruleRowAt(content *module.Content, x, y float32) int {
+	pane, ok := content.HTMLNode(content.Root(), "rule-scroll")
+	if !ok {
+		return -1
+	}
+	viewport, ok := pane.Bounds()
+	if !ok || x < viewport.X || x >= viewport.X+viewport.Width || y < viewport.Y || y >= viewport.Y+viewport.Height {
+		return -1
+	}
+	// Row bounds use layout coordinates even after the body has scrolled.
+	if area, ok := pane.ScrollContainer(); ok {
+		offset, _ := content.ScrollOffset(area)
+		y += offset.Y()
+	}
 	for index := len(m.ruleRows) - 1; index >= 0; index-- {
 		rect, ok := m.ruleRows[index].root.Bounds()
 		if !ok {
@@ -3213,9 +3606,7 @@ func (m *Mod) openRuleMenu(index int, x, y float32) {
 	if hint, ok := m.document.FindByID("rule-menu-hint"); ok {
 		hint.SetHidden(extra >= 0)
 	}
-	// Keep the popup inside the fixed 1100×720 surface.
-	menu.SetAttribute("style", fmt.Sprintf("position:absolute;left:%gpx;top:%gpx",
-		clampFloat(float64(x), 0, 1100-152), clampFloat(float64(y), 0, 720-64)))
+	m.positionContextMenu(menu, x, y, 42)
 	menu.SetHidden(false)
 }
 
@@ -3232,18 +3623,34 @@ func (m *Mod) closeRuleMenu() {
 	m.selectRule(-1)
 }
 
-// clampFloat limits value to the inclusive range.
-func clampFloat(value, low, high float64) float64 {
-	if high < low {
-		high = low
+func (m *Mod) positionContextMenu(menu module.HTMLNode, x, y, height float32) {
+	if root, ok := m.document.FindByID("app"); ok {
+		if box, ok := root.Bounds(); ok {
+			x = max(0, min(x-box.X, box.Width-150))
+			y = max(0, min(y-box.Y, box.Height-height))
+		}
 	}
-	if value < low {
-		return low
+	menu.SetAttribute("style", fmt.Sprintf("left:%gpx;top:%gpx", x, y))
+}
+
+func (m *Mod) updateWindowLayout(c *module.Context) {
+	content := c.Content()
+	if viewport, ok := content.Resource[scene.ViewportSize](); ok && viewport != m.viewport {
+		if m.viewport.Width > 0 {
+			m.closeNodeMenu()
+			m.closeRuleMenu()
+		}
+		m.viewport = viewport
 	}
-	if value > high {
-		return high
+	if m.currentView == "overview" && len(m.overviewLatency.options) > 0 {
+		if node, ok := m.document.FindByID("overview-node"); ok {
+			if box, ok := node.Bounds(); ok && box.Width > 0 && box.Width != m.overviewNodeWidth {
+				state := m.store.Snapshot()
+				group := m.overviewSelector
+				m.renderOverviewSelect("overview-node", group.All, group.Now, "无可用节点", state.Nodes)
+			}
+		}
 	}
-	return value
 }
 
 // pollRulePointer maps left and right mouse presses to rule rows: a left
@@ -3263,7 +3670,7 @@ func (m *Mod) pollRulePointer(c *module.Context) {
 	}
 	pointer := in.Pointer()
 	if in.MousePressed(input.MouseRight) {
-		if row := m.ruleRowAt(pointer.X, pointer.Y); row >= 0 {
+		if row := m.ruleRowAt(c.Content(), pointer.X, pointer.Y); row >= 0 {
 			m.openRuleMenu(row, pointer.X, pointer.Y)
 		} else {
 			m.closeRuleMenu()
@@ -3282,7 +3689,7 @@ func (m *Mod) pollRulePointer(c *module.Context) {
 			}
 			m.closeRuleMenu()
 		}
-		if row := m.ruleRowAt(pointer.X, pointer.Y); row >= 0 {
+		if row := m.ruleRowAt(c.Content(), pointer.X, pointer.Y); row >= 0 {
 			m.selectRule(row)
 		} else {
 			m.selectRule(-1)
