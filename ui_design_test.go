@@ -2,21 +2,24 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"math"
+	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"gclash/core"
-	"gclash/internal/overview"
 
 	"github.com/onix-engine/onix/ecs"
 	"github.com/onix-engine/onix/font"
+	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/project"
 	"github.com/onix-engine/onix/scene"
-	"github.com/onix-engine/onix/ui"
 	htmlui "github.com/onix-engine/onix/ui/html"
+	"github.com/onix-engine/onix/window"
 	windowsvg "github.com/onix-engine/onix/window/codec/svg"
 )
 
@@ -35,7 +38,7 @@ func TestWindowUsesSystemFont(t *testing.T) {
 	}
 	for _, row := range world.Query2[htmlui.ControlText, scene.Text2D]().All {
 		control := world.GetRef[htmlui.Control](row.A.Ref().Control)
-		if control != nil && control.ID == "overview-node" {
+		if control != nil && control.ID == "overview-group" {
 			if row.B.Ref().Font != surface.Font {
 				t.Fatal("the native overview select does not use the window font")
 			}
@@ -45,9 +48,59 @@ func TestWindowUsesSystemFont(t *testing.T) {
 	t.Fatal("the native overview select has no rendered text")
 }
 
+func TestWindowTitlebar(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	plan, err := project.CompileProject(os.DirFS("."), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := plan.Spec.Window
+	bar, ok := boundsOf(world, page, "titlebar")
+	if !ok || config.Decorations != window.DecorationNone || config.TitleBarHeight != float64(bar.Height) || bar.Y != 0 {
+		t.Fatalf("custom titlebar %+v does not match window %+v", bar, config)
+	}
+	titlebar, _ := htmlui.NodeByID(world, page, "titlebar")
+	if _, native := titlebar.Attribute("data-native-buttons"); native != (runtime.GOOS == "darwin") {
+		t.Fatalf("unexpected native button mode on %s", runtime.GOOS)
+	}
+	// Exercise both layouts on every build, including the compact navigation.
+	for _, width := range []float32{1100, 480} {
+		world.InsertResource(scene.ViewportSize{Width: width, Height: 380})
+		titlebar.RemoveAttribute("data-native-buttons")
+		settleUI(t, rt, world, 2)
+		drag, ok := boundsOf(world, page, "titlebar-drag")
+		if !ok || drag.X != 0 || drag.Width < width/2 || drag.Height > bar.Height {
+			t.Fatalf("invalid titlebar drag area at width %g: %+v", width, drag)
+		}
+		right := drag.X + drag.Width
+		for _, id := range []string{"window-minimize", "window-maximize", "window-close"} {
+			button, ok := boundsOf(world, page, id)
+			if !ok || button.X != right || button.Y != 0 || button.Height > bar.Height {
+				t.Fatalf("%s does not follow the drag area at width %g: %+v", id, width, button)
+			}
+			right += button.Width
+		}
+		if right != width {
+			t.Fatalf("window buttons end at %g, want %g", right, width)
+		}
+		titlebar.SetAttribute("data-native-buttons", "true")
+		settleUI(t, rt, world, 2)
+		drag, ok = boundsOf(world, page, "titlebar-drag")
+		if !ok || drag.X < 82 || drag.X+drag.Width != width {
+			t.Fatalf("drag area must extend from the native buttons to the right edge: %+v", drag)
+		}
+		if _, visible := boundsOf(world, page, "window-close"); visible {
+			t.Fatal("custom controls overlap the native window controls")
+		}
+	}
+}
+
 func TestWindowLayoutFollowsViewport(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
+	seedGroupedNodes(t)
 	world, page, rt := openUI(t)
 	bounds := func(id string) htmlui.Rect {
 		t.Helper()
@@ -76,29 +129,53 @@ func TestWindowLayoutFollowsViewport(t *testing.T) {
 		settleUI(t, rt, world, 2)
 	}
 
+	checkGrid := func(wide bool) {
+		t.Helper()
+		left := bounds("overview-nodes-label")
+		for _, id := range []string{"overview-sort", "overview-ping", "overview-download", "overview-group"} {
+			right := bounds(id)
+			if left.X+left.Width > right.X || right.Y >= left.Y+left.Height || left.Y >= right.Y+right.Height {
+				t.Fatalf("overview toolbar overlaps or wraps at %s: %+v, %+v", id, left, right)
+			}
+			left = right
+		}
+		first, second := bounds(overviewPickID("手动")), bounds(overviewPickID("日本"))
+		if wide {
+			third, fourth := bounds(overviewPickID("美国")), bounds(overviewPickID("香港"))
+			if first.Y != second.Y || second.Y != third.Y || first.X+first.Width > second.X || second.X+second.Width > third.X ||
+				fourth.X != first.X || fourth.Y < first.Y+first.Height {
+				t.Fatalf("expected three overview nodes per row: %+v, %+v, %+v, %+v", first, second, third, fourth)
+			}
+		} else if first.X != second.X || first.Y+first.Height > second.Y {
+			t.Fatalf("expected one overview node per row: %+v, %+v", first, second)
+		}
+		pane, card := bounds("overview-nodes"), bounds("proxy-takeover")
+		if pane.Y < left.Y+left.Height || pane.Y+pane.Height > card.Y+card.Height || pane.X+pane.Width > card.X+card.Width {
+			t.Fatalf("node viewport lies outside the panel or overlaps the toolbar: pane %+v, card %+v", pane, card)
+		}
+	}
+	resize(1100, 720)
+	checkGrid(true)
 	resize(1440, 850)
-	group, node := bounds("overview-group"), bounds("overview-node")
-	if group.Y != node.Y || group.X >= node.X {
-		t.Fatalf("wide overview selectors are misaligned: group %+v, node %+v", group, node)
-	}
+	checkGrid(true)
 	resize(480, 380)
-	group, node = bounds("overview-group"), bounds("overview-node")
-	if group.X != node.X || group.Y+group.Height > node.Y {
-		t.Fatalf("narrow overview selectors do not stack: group %+v, node %+v", group, node)
-	}
+	checkGrid(false)
 	if settings := bounds("nav-settings"); settings.Y+settings.Height > 380 {
 		t.Fatalf("settings navigation is outside the short window: %+v", settings)
 	}
 
 	click("nav-nodes")
 	previousRight := float32(0)
-	for _, id := range []string{"node-expand-all", "node-collapse-all", "node-test", "node-import-open"} {
+	for _, id := range []string{"node-toggle-all", "node-test", "node-import-open"} {
 		box := bounds(id)
 		if box.X < previousRight || box.X+box.Width > 480 || box.Height != 34 ||
 			(id != "node-import-open" && box.Width != box.Height) {
 			t.Fatalf("node toolbar button %s is misaligned: %+v", id, box)
 		}
 		previousRight = box.X + box.Width
+	}
+	if filter := bounds("node-hide-unavailable"); previousRight != filter.X+filter.Width {
+		t.Fatalf("node toolbar ends at %.1f, search row ends at %.1f", previousRight, filter.X+filter.Width)
 	}
 	control, ok := htmlui.ControlByID(world, page, "node-test")
 	if !ok || !htmlui.SetControlHover(world, control, true) {
@@ -119,6 +196,329 @@ func TestWindowLayoutFollowsViewport(t *testing.T) {
 		}
 		if field := bounds("node-input"); field.X < 0 || field.X+field.Width > size[0] || field.Y+field.Height > size[1] {
 			t.Fatalf("node import field is clipped: %+v", field)
+		}
+	}
+	click("node-import-close")
+	add, filter := bounds("node-import-open"), bounds("node-hide-unavailable")
+	if add.X+add.Width != filter.X+filter.Width {
+		t.Fatalf("wide node toolbar and search row have different right edges: %+v, %+v", add, filter)
+	}
+}
+
+func TestOverviewNodeListScrollsWithinWindow(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *core.State) error {
+		for i := range 45 {
+			name := fmt.Sprintf("节点%02d", i)
+			state.Nodes = append(state.Nodes, core.Node{ID: name, Name: name, Type: "ss", Server: "127.0.0.1", Port: 1})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	list, _ := htmlui.NodeByID(world, page, "overview-nodes")
+	overview, _ := htmlui.NodeByID(world, page, "view-overview")
+	for _, size := range [][2]float32{{1100, 720}, {1100, 900}, {620, 720}} {
+		world.InsertResource(scene.ViewportSize{Width: size[0], Height: size[1]})
+		settleUI(t, rt, world, 2)
+		view, _ := overview.Bounds()
+		card, _ := boundsOf(world, page, "proxy-takeover")
+		pane, _ := list.Bounds()
+		group, _ := boundsOf(world, page, "overview-group")
+		last, _ := boundsOf(world, page, overviewPickID("DIRECT"))
+		if math.Abs(float64(card.Y+card.Height-view.Y-view.Height)) > 1 || pane.Height < 36 || pane.Y < group.Y+group.Height || pane.Y+pane.Height > card.Y+card.Height {
+			t.Fatalf("at %v: overview %+v, card %+v, list %+v, group %+v", size, view, card, pane, group)
+		}
+		area, ok := list.ScrollContainer()
+		if !ok || last.Y+last.Height <= pane.Y+pane.Height {
+			t.Fatalf("expected an overflowing node list at %v: pane %+v, last node %+v", size, pane, last)
+		}
+		if err := scene.SyncUIGlobalTransformSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		in, _ := world.GetResource[*input.State]()
+		in.MoveMouse(float64(pane.X+20), float64(pane.Y+18))
+		in.ScrollMouse(0, -100)
+		if err := scene.UIScrollSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		in.EndFrame()
+		offset, _ := scene.GetUIScrollOffset(world, area)
+		if y := last.Y + offset.Y(); y < pane.Y-1 || y+last.Height > pane.Y+pane.Height+1 {
+			t.Fatalf("wheel could not reveal the last node at %v: offset %v, list %+v, last %+v", size, offset, pane, last)
+		}
+		if outer, ok := overview.ScrollContainer(); ok {
+			scroll := world.GetRef[scene.UIScroll](outer)
+			if scroll.ContentSize.Y() > scroll.ViewportSize.Y()+1 {
+				t.Fatalf("node rows made the overview scroll at %v: content %v, viewport %v", size, scroll.ContentSize, scroll.ViewportSize)
+			}
+		}
+	}
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "mode-direct", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+	pane, _ := list.Bounds()
+	direct, ok := boundsOf(world, page, overviewPickID("DIRECT"))
+	if !ok || direct.Y != pane.Y {
+		t.Fatalf("the single direct-mode row should start at the top: node %+v, list %+v", direct, pane)
+	}
+	if area, ok := list.ScrollContainer(); ok {
+		scroll := world.GetRef[scene.UIScroll](area)
+		if scroll.ContentSize.Y() > scroll.ViewportSize.Y() {
+			t.Fatalf("the single direct-mode row still scrolls: content %v, viewport %v", scroll.ContentSize, scroll.ViewportSize)
+		}
+	}
+}
+
+func TestLargeListsMountOnlyNearbyRows(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(s *core.State) error {
+		for i := range 300 {
+			id := fmt.Sprintf("n%03d", i)
+			s.Nodes = append(s.Nodes, core.Node{ID: id, Name: id, Type: "ss", Server: "127.0.0.1", Port: 1})
+			s.Settings.ExtraRules = append(s.Settings.ExtraRules, "DOMAIN-SUFFIX,"+id+".example,DIRECT")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	update := func() {
+		t.Helper()
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(event htmlui.Event) {
+		t.Helper()
+		event.Entity = page
+		if err := rt.HandleHTMLEvent(event); err != nil {
+			t.Fatal(err)
+		}
+		update()
+		update()
+	}
+	checkScroll := func(id, first, last string) {
+		t.Helper()
+		pane, _ := htmlui.NodeByID(world, page, id)
+		box, _ := pane.Bounds()
+		area, ok := pane.ScrollContainer()
+		if !ok {
+			t.Fatalf("%s is not scrollable", id)
+		}
+		if _, found := htmlui.NodeByID(world, page, last); found {
+			t.Fatalf("%s mounted the last row on the first screen", id)
+		}
+		if err := scene.SyncUIGlobalTransformSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		in, _ := world.GetResource[*input.State]()
+		in.MoveMouse(float64(box.X+20), float64(box.Y+18))
+		in.ScrollMouse(0, -10000)
+		if err := scene.UIScrollSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		in.EndFrame()
+		update()
+		update()
+		if _, found := htmlui.NodeByID(world, page, first); found {
+			t.Errorf("%s retained the first row after scrolling", id)
+		}
+		offset, _ := scene.GetUIScrollOffset(world, area)
+		row, found := boundsOf(world, page, last)
+		if y := row.Y + offset.Y(); !found || y < box.Y-1 || y+row.Height > box.Y+box.Height+1 {
+			t.Errorf("%s did not reveal %s: pane %+v, offset %v, row %+v", id, last, box, offset, row)
+		}
+	}
+	update()
+	checkScroll("overview-nodes", overviewPickID("n000"), overviewPickID("DIRECT"))
+	send(htmlui.Event{ID: "nav-nodes", Kind: htmlui.EventClick})
+	checkScroll("group-scroll-未分组-0", "pick-GCLASH|n000", "pick-GCLASH|n299")
+	send(htmlui.Event{ID: "nav-rules", Kind: htmlui.EventClick})
+	send(htmlui.Event{ID: "rule-search", Kind: htmlui.EventChange, Value: ".example"})
+	checkScroll("rule-scroll", "extrarule-del-0", "extrarule-del-299")
+	send(htmlui.Event{ID: "extrarule-del-299", Kind: htmlui.EventClick})
+	if rules := readState(t).Settings.ExtraRules; len(rules) != 299 || rules[298] != "DOMAIN-SUFFIX,n298.example,DIRECT" {
+		t.Fatal("deleting the last visible rule changed the wrong rule")
+	}
+	send(htmlui.Event{ID: "rule-search", Kind: htmlui.EventChange, Value: "n003.example"})
+	if _, ok := boundsOf(world, page, "extrarule-del-3"); !ok {
+		t.Fatal("search missed a rule outside the mounted rows")
+	}
+}
+
+func TestNodeGroupsReleaseOffscreenCards(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(s *core.State) error {
+		var names []string
+		for i := range 120 {
+			name := fmt.Sprintf("n%03d", i)
+			names = append(names, name)
+			s.Nodes = append(s.Nodes, core.Node{ID: name, Name: name, Type: "ss", Server: "127.0.0.1", Port: 1})
+		}
+		sub := core.Subscription{ID: "sub", Enabled: true}
+		for i := range 8 {
+			sub.Groups = append(sub.Groups, core.Group{Name: fmt.Sprintf("g%d", i), Type: "select", Proxies: names})
+		}
+		s.Subscriptions = append(s.Subscriptions, sub)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+	scroll := func(id string, y float32) float32 {
+		t.Helper()
+		pane, _ := htmlui.NodeByID(world, page, id)
+		area, ok := pane.ScrollContainer()
+		if !ok {
+			t.Fatalf("cannot scroll %s", id)
+		}
+		state := world.GetMut[scene.UIScroll](area)
+		state.Position[1] = -min(y, state.ContentSize.Y()-state.ViewportSize.Y())
+		settleUI(t, rt, world, 2)
+		return world.GetRef[scene.UIScroll](area).ContentSize.Y()
+	}
+	check := func(present, absent string) {
+		t.Helper()
+		if _, ok := htmlui.NodeByID(world, page, present); !ok {
+			t.Errorf("missing visible card %s", present)
+		}
+		if _, ok := htmlui.NodeByID(world, page, absent); ok {
+			t.Errorf("retained offscreen card %s", absent)
+		}
+	}
+	check("pick-g0|n000", "pick-g7|n000")
+	scroll("group-scroll-g0-0", 10000)
+	check("pick-g0|n119", "pick-g0|n000")
+	height := scroll("node-groups", 10000)
+	check("pick-g7|n000", "pick-g0|n119")
+	if got := scroll("node-groups", 0); got != height {
+		t.Errorf("outer scroll height changed from %g to %g", height, got)
+	}
+	check("pick-g0|n119", "pick-g7|n000")
+}
+
+func TestTrafficTableLayoutAndScrolling(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-traffic", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+	list, _ := htmlui.NodeByID(world, page, "traffic-list")
+	template, _ := htmlui.NodeByID(world, page, "traffic-row-template")
+	for _, status := range []string{"active", "closed"} {
+		row := template.Clone()
+		row.SetAttribute("id", "test-"+status)
+		info, _ := row.FindByID("traffic-info")
+		info.SetAttribute("id", "test-info-"+status)
+		closeButton, _ := row.FindByID("traffic-close")
+		closeButton.SetAttribute("id", "test-close-"+status)
+		closeButton.SetHidden(status == "closed")
+		if !list.Append(row) {
+			t.Fatalf("could not add %s traffic row", status)
+		}
+	}
+	row := template.Clone()
+	for _, id := range []string{"traffic-row-template", "traffic-state", "traffic-host", "traffic-chain", "traffic-rule", "traffic-upload", "traffic-download", "traffic-start", "traffic-info", "traffic-close"} {
+		cell, _ := row.FindByID(id)
+		cell.RemoveAttribute("id")
+	}
+	for range 20 {
+		if !list.Append(row.Clone()) {
+			t.Fatal("could not fill the traffic list")
+		}
+	}
+	scroll, _ := htmlui.NodeByID(world, page, "traffic-scroll")
+	for _, width := range []float32{1100, 480} {
+		world.InsertResource(scene.ViewportSize{Width: width, Height: 720})
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		info, infoVisible := boundsOf(world, page, "test-info-active")
+		closeButton, closeVisible := boundsOf(world, page, "test-close-active")
+		if !infoVisible || !closeVisible || info.Width != 24 || closeButton.Width != 24 || info.Y != closeButton.Y || info.X+info.Width > closeButton.X {
+			t.Fatalf("active connection buttons at width %g are misaligned: %+v, %+v", width, info, closeButton)
+		}
+		closedInfo, visible := boundsOf(world, page, "test-info-closed")
+		if !visible || closedInfo.X != info.X || closedInfo.Y <= info.Y {
+			t.Fatalf("closed connection detail button at width %g is misaligned: %+v, active %+v", width, closedInfo, info)
+		}
+		pane, _ := scroll.Bounds()
+		area, ok := scroll.ScrollContainer()
+		bar := world.GetRef[scene.UIScroll](area)
+		if !ok || bar == nil || !bar.Vertical || bar.ContentSize.Y() <= bar.ViewportSize.Y() {
+			t.Fatalf("the traffic list at width %g has no vertical scroll range", width)
+		}
+		for _, column := range []string{"host", "chain", "rule"} {
+			header, headerVisible := boundsOf(world, page, "traffic-head-"+column)
+			cell, cellVisible := boundsOf(world, page, "traffic-"+column)
+			if !headerVisible || !cellVisible || header.X != cell.X || header.Width != cell.Width {
+				t.Fatalf("%s at width %g: header %+v, body cell %+v", column, width, header, cell)
+			}
+		}
+		for _, column := range []string{"upload", "download"} {
+			button, buttonVisible := boundsOf(world, page, "traffic-sort-"+column)
+			cell, cellVisible := boundsOf(world, page, "traffic-"+column)
+			headerGap := math.Abs(float64(button.Y + button.Height - pane.Y))
+			if !buttonVisible || !cellVisible || button.X != cell.X || button.Width != cell.Width || headerGap > .01 || button.Height != 30 {
+				t.Fatalf("%s sort button at width %g does not cover its header cell: button %+v, body cell %+v, pane %+v", column, width, button, cell, pane)
+			}
+		}
+		if err := scene.SyncUIGlobalTransformSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		header, _ := htmlui.ControlByID(world, page, "traffic-sort-upload")
+		headerBefore, _ := world.Get[scene.UIGlobalTransform](header)
+		offsetBefore, _ := scene.GetUIScrollOffset(world, area)
+		in, _ := world.GetResource[*input.State]()
+		in.MoveMouse(float64(pane.X+20), float64(pane.Y+20))
+		in.ScrollMouse(0, -1)
+		if err := scene.UIScrollSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		in.EndFrame()
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		if err := scene.SyncUIGlobalTransformSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		headerAfter, _ := world.Get[scene.UIGlobalTransform](header)
+		offsetAfter, _ := scene.GetUIScrollOffset(world, area)
+		if headerBefore.Matrix[13] <= 0 || headerAfter.Matrix != headerBefore.Matrix || offsetAfter.Y() >= offsetBefore.Y() {
+			t.Fatalf("wheel at width %g: scroll offset %v to %v, header Y %g to %g", width, offsetBefore, offsetAfter, headerBefore.Matrix[13], headerAfter.Matrix[13])
 		}
 	}
 }
@@ -170,7 +570,7 @@ func TestOverviewProxyControlsStayInsideCard(t *testing.T) {
 	if !ok {
 		t.Fatal("proxy card has no bounds")
 	}
-	for _, id := range []string{"toggle-sysproxy", "sysproxy-hint", "open-sysproxy-settings", "toggle-tun", "tun-hint", "tun-stack", "open-tun-settings", "overview-group", "overview-node"} {
+	for _, id := range []string{"toggle-sysproxy", "sysproxy-hint", "open-sysproxy-settings", "toggle-tun", "tun-hint", "tun-stack", "open-tun-settings", "overview-group", "overview-nodes", overviewPickID("DIRECT")} {
 		box, ok := boundsOf(world, page, id)
 		if !ok || box.Width <= 0 || box.Height <= 0 {
 			t.Fatalf("%s is not visible: %+v", id, box)
@@ -185,9 +585,9 @@ func TestOverviewProxyControlsStayInsideCard(t *testing.T) {
 		t.Fatalf("proxy controls overlap or do not align: system %+v, TUN %+v", system, tun)
 	}
 	group, _ := boundsOf(world, page, "overview-group")
-	node, _ := boundsOf(world, page, "overview-node")
+	node, _ := boundsOf(world, page, overviewPickID("DIRECT"))
 	stack, _ := boundsOf(world, page, "tun-stack")
-	if group.Y != node.Y || group.X+group.Width >= node.X || group.Y < stack.Y+stack.Height {
+	if node.Y < group.Y+group.Height || group.Y < stack.Y+stack.Height {
 		t.Fatalf("selectors do not fit below proxy controls: group %+v, node %+v, stack %+v", group, node, stack)
 	}
 }
@@ -282,89 +682,26 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	world, page, rt := openUI(t)
-	options := make(map[string]string)
-	var nodeControl ecs.Entity
-	for entity := range world.Query[htmlui.Control]().All {
-		control, _ := world.Get[htmlui.Control](entity)
-		if control.ID == "overview-node" {
-			nodeControl = entity
-			for _, option := range control.Options {
-				options[option.Value] = strings.Join(strings.Fields(option.Label), " ")
-			}
-		}
-	}
-	for value, want := range map[string]string{
-		"香港": "香港 42 ms ↓ 2.5 MB/s", "日本": "日本 超时 ↓ 失败",
-		"美国": "美国 未测 ↓ 900.0 kB/s", "手动": "手动 未测 ↓ 未测",
-		"DIRECT": "DIRECT", "海外AI": "海外AI",
+	card, _ := htmlui.NodeByID(world, page, "proxy-takeover")
+	for name, readings := range map[string][]string{
+		"香港": {"42 ms", "delay fast", "↓ 2.5 MB/s"}, "日本": {"超时", "delay dead", "↓ 失败"},
+		"美国": {"未测", "↓ 900.0 kB/s"}, "手动": {"未测", "↓ 未测"},
+		"DIRECT": nil, "海外AI": nil, "国内网站": nil,
 	} {
-		if got := options[value]; got != want {
-			t.Errorf("overview option %q displays %q, want %q", value, got, want)
+		button, found := card.FindByID(overviewPickID(name))
+		if !found {
+			t.Fatalf("%q is missing from the proxy panel", name)
 		}
-	}
-	if err := ui.SyncHTML(world); err != nil {
-		t.Fatal(err)
-	}
-	rt.SyncScopes()
-	ui.SetHTMLSelectOpen(world, nodeControl, true)
-	if err := overview.OverviewLatencySystem().Run(world); err != nil {
-		t.Fatal(err)
-	}
-	checkSpan := func(text scene.Text2D, want string) scene.TextSpan2D {
-		t.Helper()
-		if len(text.Spans) != 1 {
-			t.Fatalf("expected one colored reading in %q, got %v", text.Value, text.Spans)
+		if box, ok := button.Bounds(); !ok || box.Width <= 0 || box.Height <= 0 {
+			t.Errorf("node %q is not expanded: %+v", name, box)
 		}
-		span := text.Spans[0]
-		if got := text.Value[span.Start:span.End]; got != want {
-			t.Errorf("colored %q in %q, want %q", got, text.Value, want)
-		}
-		return span
-	}
-	rightEdges := func(text scene.Text2D, span scene.TextSpan2D) [2]float32 {
-		t.Helper()
-		var edges [2]float32
-		for i, end := range []int{span.End, len(text.Value)} {
-			x, _, _, _, ok := scene.TextCaretRect2D(&text, text.Value, utf8.RuneCountInString(text.Value[:end]))
-			if !ok {
-				t.Fatalf("cannot measure the readings in %q", text.Value)
-			}
-			edges[i] = x
-		}
-		return edges
-	}
-	selectedLabelFound := false
-	var selectedEdges [2]float32
-	for _, row := range world.Query2[htmlui.ControlText, scene.Text2D]().All {
-		if row.A.Ref().Control == nodeControl {
-			text := row.B.Get()
-			selectedEdges = rightEdges(text, checkSpan(text, "未测"))
-			selectedLabelFound = true
-		}
-	}
-	if !selectedLabelFound {
-		t.Fatal("selected node label is missing")
-	}
-	readings := map[string]string{"香港": "42 ms", "日本": "超时", "美国": "未测"}
-	colors := make(map[int]bool)
-	for _, row := range world.Query2[scene.Parent, scene.Text2D]().All {
-		item, ok := world.Get[ui.SelectorItem](row.A.Ref().Entity)
-		if ok && item.Owner == nodeControl {
-			control := world.GetRef[htmlui.Control](nodeControl)
-			if reading, ok := readings[control.Options[item.Index].Value]; ok {
-				text := row.B.Get()
-				span := checkSpan(text, reading)
-				colors[span.Color.Int32()] = true
-				if edges := rightEdges(text, span); edges != selectedEdges {
-					t.Errorf("readings in %q end at %v, want %v", text.Value, edges, selectedEdges)
-				}
+		markup := serialize(t, world, page, overviewPickID(name))
+		for _, want := range append(readings, name) {
+			if !strings.Contains(markup, want) {
+				t.Errorf("node %q is missing %q: %s", name, want, markup)
 			}
 		}
 	}
-	if len(colors) != len(readings) {
-		t.Fatalf("dropdown uses %d distinct colors for %d latency states", len(colors), len(readings))
-	}
-	ui.SetHTMLSelectOpen(world, nodeControl, false)
 	event := func(id string, kind htmlui.EventKind, value string) {
 		t.Helper()
 		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: kind, Value: value}); err != nil {
@@ -382,27 +719,45 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 		if value := overviewControlValue(t, world, "overview-group"); value != group {
 			t.Fatalf("overview group = %q, want %q", value, group)
 		}
-		if value := overviewControlValue(t, world, "overview-node"); value != node {
-			t.Fatalf("overview node = %q, want %q", value, node)
+		list := serialize(t, world, page, "overview-nodes")
+		button := serialize(t, world, page, overviewPickID(node))
+		if strings.Count(list, `aria-pressed="true"`) != 1 || !strings.Contains(button, `aria-pressed="true"`) {
+			t.Fatalf("expected only %q to be selected in %s", node, list)
 		}
 	}
 	event("overview-group", htmlui.EventChange, "国内网站")
-	event("overview-node", htmlui.EventChange, "美国")
+	for _, first := range []string{"DIRECT", "香港", "香港"} {
+		event("overview-sort", htmlui.EventClick, "")
+		list := serialize(t, world, page, "overview-nodes")
+		if strings.Index(list, `id="`+overviewPickID(first)+`"`) != strings.Index(list, `id="overview-pick-`) {
+			t.Fatalf("expected %q first after sorting: %s", first, list)
+		}
+		check("国内网站", "香港")
+	}
+	if _, ok := htmlui.ControlByID(world, page, overviewPickID("美国")); ok {
+		t.Fatal("a node from the previous group is still displayed")
+	}
+	event(overviewPickID("美国"), htmlui.EventClick, "")
 	check("国内网站", "香港")
-	event("overview-node", htmlui.EventChange, "DIRECT")
+	event(overviewPickID("DIRECT"), htmlui.EventClick, "")
 	event("overview-group", htmlui.EventChange, "海外AI")
-	event("overview-node", htmlui.EventChange, "美国")
+	event(overviewPickID("美国"), htmlui.EventClick, "")
 	check("海外AI", "美国")
 	event("mode-global", htmlui.EventClick, "")
-	event("overview-node", htmlui.EventChange, "日本")
+	event(overviewPickID("日本"), htmlui.EventClick, "")
 	check(core.GlobalModeGroup, "日本")
 	event("mode-direct", htmlui.EventClick, "")
 	check("直连模式", "DIRECT")
+	for _, id := range []string{"overview-sort", "overview-ping", "overview-download"} {
+		if button := serialize(t, world, page, id); !strings.Contains(button, "disabled") {
+			t.Errorf("%s is enabled in direct mode", id)
+		}
+	}
 	event("mode-rule", htmlui.EventClick, "")
 	check("海外AI", "美国")
 	event("overview-group", htmlui.EventChange, "国内网站")
 	check("国内网站", "DIRECT")
-	world, _, _ = openUI(t)
+	world, page, _ = openUI(t)
 	check("国内网站", "DIRECT")
 
 	settings := readState(t).Settings
@@ -410,6 +765,10 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 		settings.GroupSelections[core.GlobalModeGroup] != "日本" || settings.Selected != core.GroupName {
 		t.Fatalf("overview changed the wrong group: %+v", settings.GroupSelections)
 	}
+}
+
+func overviewPickID(name string) string {
+	return "overview-pick-" + url.PathEscape(name)
 }
 
 func overviewControlValue(t *testing.T, world *ecs.World, id string) string {
@@ -431,6 +790,13 @@ func TestLogoLoadsInNativeSidebarAndWindow(t *testing.T) {
 	box, ok := boundsOf(world, page, "brand-logo")
 	if !ok || box.Width <= 0 || box.Width != box.Height {
 		t.Fatalf("logo is not a visible square: %+v", box)
+	}
+	bar, _ := boundsOf(world, page, "titlebar")
+	nav, _ := boundsOf(world, page, "nav-overview")
+	version, ok := boundsOf(world, page, "core-version")
+	if !ok || box.Y < bar.Y+bar.Height || box.Y+box.Height > nav.Y ||
+		version.X < box.X+box.Width || version.X+version.Width > nav.X+nav.Width || version.Y+version.Height > nav.Y {
+		t.Fatalf("sidebar branding must fit between the titlebar and navigation: logo %+v, version %+v", box, version)
 	}
 	surface, _ := world.Get[htmlui.Surface](page)
 	if surface.Images == nil || surface.Images.Provider == nil {

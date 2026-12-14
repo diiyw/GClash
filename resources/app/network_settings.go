@@ -27,7 +27,7 @@ type networkSettingsDraft struct {
 }
 
 func (m *Mod) openNetworkSettings(dialog string) {
-	settings := m.store.Snapshot().Settings
+	settings := m.store.SettingsSnapshot()
 	draft := networkSettingsDraft{dialog: dialog}
 	if dialog == "sysproxy" {
 		draft.allowLan = settings.AllowLan

@@ -279,14 +279,41 @@ type RuleEntry struct {
 // the evaluation order: public sources, subscription rules, hand-written rules,
 // the local-network fallback and finally the terminal MATCH.
 func RuleEntries(state State) []RuleEntry {
-	return ruleEntries(state, publicRuleProviders(state))
+	entries := make([]RuleEntry, 0, ruleCapacity(state))
+	forEachRule(state, publicRuleProviders(state), func(entry RuleEntry) {
+		entries = append(entries, entry)
+	})
+	return entries
 }
 
-func ruleEntries(state State, publicProviders map[string]ruleProvider) []RuleEntry {
-	entries := make([]RuleEntry, 0, 32)
+// RuleEntries builds the table without first cloning every node and rule.
+func (s *Store) RuleEntries() []RuleEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return RuleEntries(s.state)
+}
+
+func ruleCapacity(state State) int {
+	n := 1 + len(state.Settings.ExtraRules) + max(len(state.Settings.RuleSet), len(DefaultRules))
+	for _, source := range state.RuleSources {
+		if source.Enabled {
+			n += max(1, len(source.Rules))
+		}
+	}
+	for _, sub := range state.Subscriptions {
+		if sub.Enabled {
+			n += len(sub.Rules)
+		}
+	}
+	return n
+}
+
+// The config only needs rule strings. Share the ordering with the UI without
+// allocating a second table of source labels and indices for the YAML encoder.
+func forEachRule(state State, publicProviders map[string]ruleProvider, emit func(RuleEntry)) {
 	add := func(origin, source string, rules []string) {
 		for _, rule := range rules {
-			entries = append(entries, RuleEntry{Rule: rule, Source: source, Origin: origin, Index: -1})
+			emit(RuleEntry{Rule: rule, Source: source, Origin: origin, Index: -1})
 		}
 	}
 	for _, source := range state.RuleSources {
@@ -316,7 +343,7 @@ func ruleEntries(state State, publicProviders map[string]ruleProvider) []RuleEnt
 		if rule == "" {
 			continue
 		}
-		entries = append(entries, RuleEntry{
+		emit(RuleEntry{
 			Rule: rule, Source: "新增", Origin: RuleOriginExtra, Index: index,
 		})
 	}
@@ -325,7 +352,7 @@ func ruleEntries(state State, publicProviders map[string]ruleProvider) []RuleEnt
 		builtin = "规则集"
 	}
 	add(RuleOriginBuiltin, builtin, trimmedRules(rulesFor(state.Settings)))
-	return append(entries, RuleEntry{
+	emit(RuleEntry{
 		Rule: "MATCH," + GroupName, Source: "GClash", Origin: RuleOriginMatch, Index: -1,
 	})
 }
@@ -356,7 +383,8 @@ func trimmedRules(rules []string) []string {
 	out := make([]string, 0, len(rules))
 	for _, rule := range rules {
 		rule = strings.TrimSpace(rule)
-		if rule == "" || strings.HasPrefix(strings.ToUpper(rule), "MATCH,") || strings.HasPrefix(strings.ToUpper(rule), "FINAL,") {
+		kind, _, hasArgs := strings.Cut(rule, ",")
+		if rule == "" || hasArgs && (strings.EqualFold(kind, "MATCH") || strings.EqualFold(kind, "FINAL")) {
 			continue
 		}
 		out = append(out, rule)

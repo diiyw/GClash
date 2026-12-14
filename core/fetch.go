@@ -6,14 +6,16 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// fetchClient downloads subscriptions. It never uses the mihomo dialer so the
-// download keeps working while the tunnel is switching modes.
-var fetchClient = &http.Client{Timeout: 30 * time.Second}
+const subscriptionFetchTimeout = 30 * time.Second
+
+// The first request uses the normal HTTP transport even if the core is offline.
+var fetchClient = &http.Client{Timeout: subscriptionFetchTimeout}
 
 // FetchSubscription downloads and parses a subscription URL into nodes.
 func FetchSubscription(ctx context.Context, sub Subscription) ([]Node, error) {
@@ -33,19 +35,19 @@ type SubscriptionUserInfo struct {
 // FetchSubscriptionDocument also returns the proxy-groups the document shipped,
 // which nodes may reference through dialer-proxy.
 func FetchSubscriptionDocument(ctx context.Context, sub Subscription) ([]Node, []Group, error) {
-	document, _, _, err := downloadSubscription(ctx, sub)
+	document, _, _, err := downloadSubscription(ctx, fetchClient, sub)
 	return document.nodes, document.groups, err
 }
 
 // downloadSubscription fetches the document and reports the file name the
 // server gave it, which is what the subscription is labelled with.
-func downloadSubscription(ctx context.Context, sub Subscription) (parsedSubscription, string, SubscriptionUserInfo, error) {
+func downloadSubscription(ctx context.Context, client *http.Client, sub Subscription) (parsedSubscription, string, SubscriptionUserInfo, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sub.URL, nil)
 	if err != nil {
 		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
 	}
 	request.Header.Set("User-Agent", "GClash/1.0 (mihomo)")
-	response, err := fetchClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
 	}
@@ -79,6 +81,31 @@ func downloadSubscription(ctx context.Context, sub Subscription) (parsedSubscrip
 	}
 	info := parseSubscriptionUserinfo(response.Header.Get("Subscription-Userinfo"))
 	return document, documentName(response, sub), info, nil
+}
+
+func (e *Engine) downloadSubscription(ctx context.Context, sub Subscription) (parsedSubscription, string, SubscriptionUserInfo, error) {
+	document, file, info, err := downloadSubscription(ctx, fetchClient, sub)
+	if err == nil || ctx.Err() != nil || !e.ProcessAlive() {
+		return document, file, info, err
+	}
+	e.mu.RLock()
+	port := e.appliedPort
+	e.mu.RUnlock()
+	if port <= 0 {
+		return document, file, info, err
+	}
+
+	e.Log("info", "订阅 %s 首次拉取失败，正在通过当前代理重试", sub.Name)
+	proxy := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(port)}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = http.ProxyURL(proxy)
+	client := &http.Client{Transport: transport, Timeout: subscriptionFetchTimeout}
+	defer client.CloseIdleConnections()
+	document, file, info, retryErr := downloadSubscription(ctx, client, sub)
+	if retryErr != nil {
+		retryErr = fmt.Errorf("首次请求失败（%w），当前代理重试失败（%w）", err, retryErr)
+	}
+	return document, file, info, retryErr
 }
 
 // parseSubscriptionUserinfo reads the quota header most subscription servers
@@ -202,7 +229,7 @@ func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, er
 		}
 	}()
 
-	document, file, info, err := downloadSubscription(ctx, target)
+	document, file, info, err := e.downloadSubscription(ctx, target)
 	if err != nil {
 		e.setError(err)
 		_ = e.store.SetSubscriptionError(id, err)

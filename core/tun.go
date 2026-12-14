@@ -135,7 +135,7 @@ func (e *Engine) updateTun(needsCore bool, update func(*Settings) error) error {
 	if err := e.lifecycle.Err(); err != nil {
 		return err
 	}
-	previous := e.store.Snapshot().Settings
+	previous := e.store.SettingsSnapshot()
 	settings := previous
 	if err := update(&settings); err != nil {
 		return err

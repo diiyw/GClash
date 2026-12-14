@@ -4,9 +4,11 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -316,47 +318,62 @@ func Open(directory string) (*Store, error) {
 		if err := json.Unmarshal(data, &store.state); err != nil {
 			return nil, fmt.Errorf("gclash: read %s: %w", store.path, err)
 		}
-		store.hasRecordTraffic = strings.Contains(string(data), `"recordTraffic"`)
+		store.hasRecordTraffic = bytes.Contains(data, []byte(`"recordTraffic"`))
 	case errors.Is(err, os.ErrNotExist):
 	default:
 		return nil, err
 	}
-	store.normalize()
-	if err := store.save(); err != nil {
-		return nil, err
+	changed := store.normalize()
+	if changed || errors.Is(err, os.ErrNotExist) {
+		if err := store.save(); err != nil {
+			return nil, err
+		}
 	}
 	return store, nil
 }
 
-func (s *Store) normalize() {
+func (s *Store) normalize() bool {
+	changed := false
 	defaults := DefaultSettings()
 	if s.state.Settings.MixedPort <= 0 {
+		changed = true
 		s.state.Settings.MixedPort = defaults.MixedPort
 	}
 	if s.state.Settings.Controller == "" {
+		changed = true
 		s.state.Settings.Controller = defaults.Controller
 	}
 	if s.state.Settings.TestURL == "" {
+		changed = true
 		s.state.Settings.TestURL = defaults.TestURL
 	}
 	if s.state.Settings.TestTimeout <= 0 {
+		changed = true
 		s.state.Settings.TestTimeout = defaults.TestTimeout
 	}
 	if s.state.Settings.LogLevel == "" {
+		changed = true
 		s.state.Settings.LogLevel = defaults.LogLevel
 	}
-	s.state.Settings.TunStack = s.state.Settings.TunStackOrDefault()
+	if stack := s.state.Settings.TunStackOrDefault(); s.state.Settings.TunStack != stack {
+		s.state.Settings.TunStack = stack
+		changed = true
+	}
 	switch s.state.Settings.Mode {
 	case ModeRule, ModeGlobal, ModeDirect:
 	default:
+		changed = true
 		s.state.Settings.Mode = ModeRule
 	}
 	if s.state.Settings.Selected == "" {
+		changed = true
 		s.state.Settings.Selected = GroupName
 	}
 	// Documents written before the switch existed carry no recordTraffic key.
 	// Recording is the default, so only an explicit false turns it off.
 	if !s.hasRecordTraffic {
+		changed = true
+		s.hasRecordTraffic = true
 		s.state.Settings.RecordTraffic = true
 	}
 	// Older builds prefixed every node name with its subscription label
@@ -371,30 +388,38 @@ func (s *Store) normalize() {
 	for index := range s.state.Nodes {
 		node := &s.state.Nodes[index]
 		if node.ID == "" {
+			changed = true
 			node.ID = newID()
 		}
+		originalName := node.Name
 		if label := subNames[node.SubID]; label != "" {
 			node.Name = strings.TrimPrefix(node.Name, label+" · ")
 		}
 		node.Name = uniqueName(names, node.Name, node.Type)
+		changed = changed || node.Name != originalName
 		if node.Created.IsZero() {
+			changed = true
 			node.Created = time.Now()
 		}
 	}
 	for index := range s.state.RuleSources {
 		source := &s.state.RuleSources[index]
 		if source.ID == "" {
+			changed = true
 			source.ID = newID()
 		}
 		if source.Name == "" {
+			changed = true
 			source.Name = SubscriptionName(source.URL)
 		}
 		if source.Interval < 0 {
+			changed = true
 			source.Interval = 0
 		}
 	}
 	for index := range s.state.Subscriptions {
 		if s.state.Subscriptions[index].ID == "" {
+			changed = true
 			s.state.Subscriptions[index].ID = newID()
 		}
 		// Older builds stored the whole URL, or its host, as the label, which
@@ -403,9 +428,12 @@ func (s *Store) normalize() {
 		sub := &s.state.Subscriptions[index]
 		label := strings.TrimSpace(sub.Name)
 		if label == "" || strings.Contains(label, "://") || label == urlHost(sub.URL) {
-			sub.Name = SubscriptionName(sub.URL)
+			name := SubscriptionName(sub.URL)
+			changed = changed || name != sub.Name
+			sub.Name = name
 		}
 	}
+	return changed
 }
 
 func uniqueName(used map[string]bool, name, kind string) string {
@@ -432,13 +460,76 @@ func (s *Store) Snapshot() State {
 	return s.state.clone()
 }
 
+// Counts returns the sidebar totals without copying subscription data.
+func (s *Store) Counts() (nodes, subscriptions int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.state.Nodes), len(s.state.Subscriptions)
+}
+
+// NodeSnapshot returns the fields used by node lists and selectors. Cards
+// can outlive a refresh, so omit proxy credentials and routing payloads.
+func (s *Store) NodeSnapshot() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	groups := func(src []Group) []Group {
+		out := slices.Clone(src)
+		for i := range out {
+			out[i].Config = nil
+			out[i].Proxies = slices.Clone(out[i].Proxies)
+		}
+		return out
+	}
+	settings := s.state.Settings
+	out := State{
+		Settings:      Settings{Mode: settings.Mode, Selected: settings.Selected, GroupSelections: maps.Clone(settings.GroupSelections)},
+		Nodes:         slices.Clone(s.state.Nodes),
+		Groups:        groups(s.state.Groups),
+		Subscriptions: slices.Clone(s.state.Subscriptions),
+	}
+	for i := range out.Nodes {
+		out.Nodes[i].Config = nil
+	}
+	for i := range out.Subscriptions {
+		sub := &out.Subscriptions[i]
+		sub.Groups = groups(sub.Groups)
+		sub.Rules, sub.RuleProviders, sub.Renames = nil, nil, nil
+	}
+	return out
+}
+
+// statusSettings reads the fields needed for status updates without copying
+// nodes, subscriptions or rules on every tick.
+func (s *Store) statusSettings() (mode Mode, mixedPort int, tun bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings := &s.state.Settings
+	return settings.Mode, settings.MixedPort, settings.Tun
+}
+
+// SettingsSnapshot reads the editable settings without cloning subscription payloads.
+func (s *Store) SettingsSnapshot() Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Settings.clone()
+}
+
+func (s Settings) clone() Settings {
+	s.SystemProxyBypassList = slices.Clone(s.SystemProxyBypassList)
+	if s.TunOptions != nil {
+		options := s.EffectiveTunOptions()
+		s.TunOptions = &options
+	}
+	s.RuleSet = slices.Clone(s.RuleSet)
+	s.ExtraRules = slices.Clone(s.ExtraRules)
+	s.GroupSelections = maps.Clone(s.GroupSelections)
+	s.UIState = maps.Clone(s.UIState)
+	return s
+}
+
 func (s State) clone() State {
 	copyState := s
-	copyState.Settings.SystemProxyBypassList = slices.Clone(s.Settings.SystemProxyBypassList)
-	if s.Settings.TunOptions != nil {
-		options := s.Settings.EffectiveTunOptions()
-		copyState.Settings.TunOptions = &options
-	}
+	copyState.Settings = s.Settings.clone()
 	copyState.Nodes = make([]Node, len(s.Nodes))
 	for index, node := range s.Nodes {
 		copyState.Nodes[index] = node.clone()
@@ -448,18 +539,6 @@ func (s State) clone() State {
 	for index, source := range s.RuleSources {
 		copyState.RuleSources[index] = source
 		copyState.RuleSources[index].Rules = append([]string(nil), source.Rules...)
-	}
-	if s.Settings.RuleSet != nil {
-		copyState.Settings.RuleSet = append([]string(nil), s.Settings.RuleSet...)
-	}
-	if s.Settings.ExtraRules != nil {
-		copyState.Settings.ExtraRules = append([]string(nil), s.Settings.ExtraRules...)
-	}
-	if s.Settings.GroupSelections != nil {
-		copyState.Settings.GroupSelections = make(map[string]string, len(s.Settings.GroupSelections))
-		for group, selected := range s.Settings.GroupSelections {
-			copyState.Settings.GroupSelections[group] = selected
-		}
 	}
 	for index, sub := range s.Subscriptions {
 		if sub.Rules != nil {

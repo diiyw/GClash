@@ -15,7 +15,8 @@ from fontTools.ttLib.tables.sbixStrike import Strike
 from PIL import Image
 
 
-def build(font_path, emoji_path, output):
+def build(font_path, emoji_path, project):
+    output = project / "resources/app/fonts"
     font = TTFont(font_path, recalcTimestamp=False)
     cmap = font.getBestCmap()
     bitmaps = font["CBDT"].strikeData[0]
@@ -87,13 +88,12 @@ def build(font_path, emoji_path, output):
             names.setName(license_text, 13, record.platformID, record.platEncID, record.langID)
     font.save(output / "emoji.ttf")
 
-    # The replacer must encounter a complete sequence before its prefixes.
     sequences = sorted(replacements, key=lambda text: (-len(text), text))
-    (output / "emoji.tsv").write_text(
+    (project / "internal/emoji/emoji.tsv").write_text(
         "".join(f"{sequence}\t{chr(aliases[replacements[sequence]])}\n" for sequence in sequences),
         encoding="utf-8",
     )
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]), Path(sys.argv[2]), Path(__file__).resolve().parents[1] / "resources/app/fonts")
+    build(Path(sys.argv[1]), Path(sys.argv[2]), Path(__file__).resolve().parents[1])

@@ -3,7 +3,7 @@ module gclash
 go 1.27.0
 
 require (
-	github.com/onix-engine/onix v0.4.0
+	github.com/onix-engine/onix v0.10.1
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/mod v0.43.0
 	golang.org/x/net v0.61.0

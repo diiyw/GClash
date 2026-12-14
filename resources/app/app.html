@@ -16,15 +16,31 @@ html, body { margin: 0; width: 100vw; height: 100vh; background: #f2f5f9; color:
 button, input, textarea, select { font-family: inherit; font-size: 13px; color: #17273e; }
 button { border: 0; background: transparent; cursor: pointer; padding: 0; color: inherit; }
 [hidden] { display: none; }
-.app { position: relative; display: flex; width: 100%; height: 100%; overflow: hidden; }
+.app { position: relative; display: flex; width: 100%; height: 100%; padding-top: 40px; overflow: hidden; }
+
+/* Match window.titleBarHeight so AppKit centers its buttons in this row. */
+.titlebar { position: absolute; top: 0; left: 0; width: 100%; height: 40px; z-index: 70; display: flex; background: #f9fbfd; border-bottom: 1px solid #d8e2ee; user-select: none; }
+.titlebar[data-native-buttons] { padding-left: 88px; }
+.titlebar[data-native-buttons] .window-controls { display: none; }
+#titlebar-drag { flex: 1; }
+.window-controls { display: flex; flex-shrink: 0; }
+.window-controls button { display: flex; align-items: center; justify-content: center; width: 46px; height: 100%; cursor: default; }
+.window-controls button:focus-visible { outline-offset: -3px; }
+.window-controls button:hover { background: #e3eaf2; }
+.window-controls button:active { background: #d5e0ee; }
+#window-close:hover { background: #ffe0dd; }
+#window-close:active { background: #ffc7c3; }
+.window-controls img { width: 18px; height: 18px; pointer-events: none; }
+#window-maximize img { width: 14px; height: 14px; }
 
 /* Sidebar */
 .sidebar { flex: 0 0 216px; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 28px 16px 16px; background: #19263c; color: #f2f6ff; display: flex; flex-direction: column; }
 .sidebar > * { flex-shrink: 0; }
 .brand { display: flex; align-items: center; gap: 12px; padding: 0 6px 26px; }
 .mark { display: block; flex: 0 0 42px; width: 42px; height: 42px; object-fit: contain; }
+.brand > div { min-width: 0; }
 .brand b { display: block; font-size: 23px; line-height: 28px; font-weight: 700; }
-.brand span { display: block; font-size: 10px; color: #b3c3da; margin-top: 3px; }
+.brand span { display: block; font-size: 10px; color: #b3c3da; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 nav { display: flex; flex-direction: column; gap: 4px; }
 .nav { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 14px; border-radius: 7px; text-align: left; color: #c4d0e1; font-size: 14px; }
 .nav:hover { background: #23354e; color: #ffffff; }
@@ -45,11 +61,8 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .view > * { flex-shrink: 0; }
 /* the log page fills the content column so its pane can scroll on its own */
 #view-logs { flex: 1; min-height: 0; }
-/* The overview scrolls as a whole instead of
-   letting the layout engine shrink the top cards when the core is running
-   (same failure mode as the settings/rules pages). */
-#view-overview { flex: 1; min-height: 0; overflow: auto; align-content: start; gap: 14px; }
-/* the node grid does the same, so it can scroll instead of pushing the cards */
+#view-overview { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; gap: 14px; }
+/* Keep the node toolbar and search above the groups. */
 #view-nodes { flex: 1; min-height: 0; }
 /* Subscription cards share a two-column grid. */
 .sub-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; align-content: start; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
@@ -60,9 +73,8 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .rule-controls { display: flex; align-items: center; gap: 5px; }
 .rule-interval { padding: 3px 5px; border-radius: 5px; font-size: 10px; color: #2459b1; white-space: nowrap; }
 .rule-interval:hover { background: #e9f1ff; }
-/* The dialog covers the whole window (.app is the positioning root), so the
-   card lands on the true window centre, not the centre of the content pane. */
-.dialog-wrap { position: absolute; left: 0; top: 0; width: 100%; height: 100%; padding: 12px; background: rgba(8,10,14,.55); display: flex; align-items: center; justify-content: center; z-index: 50; }
+/* Center dialogs across both panes, below the window controls. */
+.dialog-wrap { position: absolute; left: 0; top: 0; width: 100%; height: 100%; padding: 52px 12px 12px; background: rgba(8,10,14,.55); display: flex; align-items: center; justify-content: center; z-index: 50; }
 .dialog { width: 420px; min-width: 0; max-width: 100%; max-height: 100%; overflow: auto; background: #ffffff; border: 1px solid #b7c7db; border-radius: 12px; padding: 18px 20px; box-shadow: 0 18px 48px rgba(20,38,60,.18); }
 .dialog > * { flex-shrink: 0; }
 .rules-text { max-height: 220px; overflow: auto; font-size: 11px; line-height: 17px; color: #394b62; background: #f6f8fb; border: 1px solid #e4eaf1; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
@@ -166,28 +178,26 @@ h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
 
 /* lists */
 .list { display: flex; flex-direction: column; gap: 6px; max-height: 336px; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
-/* node cards: 2-3 per row depending on the window width */
-.node-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-content: start; }
-.group-list { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
-/* groups scroll instead of shrinking: without flex-shrink: 0 the column packs
-   expanded groups into the remaining space and the stacked cards overlap */
-.node-group { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
+.node-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; align-content: start; }
+.group-list { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+.node-group { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; max-height: 100%; }
 .group-head { display: flex; align-items: center; gap: 3px; flex-shrink: 0; width: 100%; height: 34px; padding: 0 4px; border-radius: 8px; background: #eaf0f6; border: 1px solid #e4eaf1; }
+.group-scroll { min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 .group-toggle { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 28px; padding: 0 6px; border-radius: 6px; background: transparent; text-align: left; }
 .group-action { display: flex; align-items: center; justify-content: center; flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border-radius: 6px; background: transparent; }
 .group-action img { display: block; width: 16px; height: 16px; }
 .group-action:enabled:hover { background: #dae5f1; }
 .group-action:disabled { opacity: 0.45; }
-.ghost.node-action { position: relative; display: flex; align-items: center; justify-content: center; flex: 0 0 34px; width: 34px; padding: 0; }
+.node-action-wrap { position: relative; flex: 0 0 34px; width: 34px; }
+.ghost.node-action { display: flex; align-items: center; justify-content: center; width: 34px; padding: 0; }
+.ghost.node-action:disabled { cursor: default; opacity: .45; }
 .node-action img { display: block; width: 18px; height: 18px; }
-.node-action-hint { display: none; position: absolute; top: 100%; right: 0; z-index: 10; margin-top: 5px; padding: 4px 8px; border-radius: 5px; background: #19263c; color: #f2f6ff; font-size: 12px; white-space: nowrap; pointer-events: none; }
-.node-action:hover .node-action-hint, .node-action:focus-visible .node-action-hint { display: block; }
+.node-action-hint { display: none; position: absolute; top: 39px; right: 0; z-index: 10; padding: 4px 8px; border-radius: 5px; background: #19263c; color: #f2f6ff; font-size: 12px; white-space: nowrap; pointer-events: none; }
+.node-action:enabled:hover + .node-action-hint, .node-action:focus-visible + .node-action-hint { display: block; }
 .group-caret { flex: 0 0 auto; width: 12px; height: 12px; display: block; }
 .group-name { font-size: 12px; font-weight: 600; color: #17273e; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .group-count { flex: 0 0 auto; font-size: 11px; color: #53657d; padding: 2px 7px; border-radius: 5px; background: #dae5f1; }
-.group-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-content: start; }
-.node-group.collapsed .group-grid { display: none; }
-.node-card { display: flex; flex-direction: row; align-items: center; gap: 8px; height: 78px; padding: 10px 12px; border-radius: 10px; background: #ffffff; border: 1px solid #d8e0ea; }
+.node-card { display: flex; align-items: center; gap: 6px; min-width: 0; height: 62px; padding: 8px 10px; border-radius: 10px; background: #ffffff; border: 1px solid #d8e0ea; }
 .node-card.active { border-color: #80a6dd; background: #e9f1ff; }
 .node-name { flex: 1; min-width: 0; font-size: 12px; color: #17273e; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .node-card.active .node-name { color: #2459a0; }
@@ -196,10 +206,25 @@ h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
 .item.active { border-color: #2459b1; background: #e9f1ff; }
 .name { flex: 1; font-size: 13px; overflow: hidden; white-space: nowrap; }
 .tag { font-size: 10px; color: #4a607d; background: #e8eef5; border-radius: 5px; padding: 3px 7px; }
-.node-card-side { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; align-self: stretch; flex: 0 0 auto; }
-.delay { width: 44px; background: transparent; text-align: right; font-size: 12px; color: #53657d; }
-.delay.download { width: 83px; white-space: nowrap; }
+.tag[data-protocol="VLESS"] { background: #ede4fc; color: #64349b; }
+.tag[data-protocol="VMESS"] { background: #dde9ff; color: #244a8e; }
+.tag[data-protocol="SS"] { background: #d9f2ee; color: #136457; }
+.tag[data-protocol="SSR"] { background: #dcefe1; color: #286140; }
+.tag[data-protocol="TROJAN"] { background: #fbe1ed; color: #8b3059; }
+.tag[data-protocol="HYSTERIA"] { background: #f8edc9; color: #6f510e; }
+.tag[data-protocol="HYSTERIA2"], .tag[data-protocol="HY2"] { background: #ffe5cd; color: #85440f; }
+.tag[data-protocol="TUIC"] { background: #e3e3fc; color: #494389; }
+.tag[data-protocol="WIREGUARD"] { background: #e8efce; color: #4d621e; }
+.tag[data-protocol="SOCKS5"], .tag[data-protocol="SOCKS"] { background: #e0eaf2; color: #3a596f; }
+.tag[data-protocol="HTTP"], .tag[data-protocol="HTTPS"] { background: #d8eff8; color: #175c77; }
+.tag[data-protocol="DIRECT"] { background: #e0f3dc; color: #2d6531; }
+.tag[data-protocol="REJECT"], .tag[data-protocol="REJECT-DROP"] { background: #fce3df; color: #923f38; }
+.delay { flex: 0 0 auto; align-self: flex-start; margin-top: 3px; white-space: nowrap; font-size: 12px; color: #53657d; }
+.node-card button.delay { appearance: none; min-width: 24px; height: 24px; margin: -2px -4px 0 0; padding: 0 4px; border-radius: 5px; }
+.node-card button.delay:enabled:hover { background: #dae5f1; }
+.node-card button.delay:disabled { opacity: 1; }
 .delay.fast { color: #08765b; }
+.delay.medium { color: #1463c5; }
 .delay.slow { color: #925918; }
 .delay.dead { color: #af3d37; }
 .delay.testing { color: #496da7; }
@@ -219,8 +244,8 @@ h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
 /* onix delivers clicks only to control elements (button/input/select/textarea).
    The card body is one button; right-click deletion is handled by pointer
    hit-testing on the surrounding card. */
-.node-card-hit { display: flex; flex-direction: column; justify-content: center; gap: 6px; flex: 1 1 0px; min-width: 0; padding: 0; appearance: none; background: transparent; border: 0; text-align: left; cursor: pointer; }
-.node-card-line { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.node-card-hit { display: flex; flex-direction: column; justify-content: center; align-self: stretch; gap: 4px; flex: 1 1 0px; min-width: 0; padding: 0; appearance: none; background: transparent; border: 0; text-align: left; cursor: pointer; }
+.node-card-line { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
 .empty { padding: 26px; text-align: center; font-size: 12px; color: #53657d; }
 
 /* forms */
@@ -253,21 +278,33 @@ textarea { height: 74px; resize: none; line-height: 18px; }
 #view-settings { flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 #view-settings > * { flex-shrink: 0; }
 /* traffic */
-#view-traffic { flex: 1; min-height: 0; }
+#view-traffic { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 
 .traffic-card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.traffic-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid #e4eaf1; border-radius: 8px; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
-.traffic-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
+.traffic-table-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; border: 1px solid #e4eaf1; border-radius: 8px; }
+.traffic-table-header { flex-shrink: 0; padding-right: 8px; background: #eef3f8; }
+.traffic-table-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
+.traffic-table-scroll[data-rows-fit="true"] { padding-right: 8px; }
+.traffic-table { width: 100%; border-collapse: collapse; border-spacing: 0; table-layout: fixed; font-size: 11px; }
 .traffic-table th { height: 30px; padding: 0 10px; background: #eef3f8; color: #53657d; font-size: 10px; font-weight: 600; line-height: 30px; text-align: left; white-space: nowrap; }
-.traffic-table th > button { display: block; width: 100%; height: 30px; padding: 0; line-height: 30px; text-align: inherit; font-size: inherit; font-weight: inherit; color: inherit; }
-.traffic-table th > button:hover, .traffic-table th > button.active { color: #2459b1; background: #e1eaf7; }
-.traffic-table td { padding: 8px 10px; border-top: 1px solid #e4eaf1; color: #435873; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.traffic-table th.traffic-number { padding: 0; }
+.traffic-table th > button { appearance: none; display: block; width: 100%; height: 30px; padding: 0 10px; border-radius: 0; background: transparent; line-height: 30px; text-align: inherit; font-size: inherit; font-weight: inherit; color: inherit; }
+.traffic-table th > button:hover, .traffic-table th > button.active { color: #2459b1; }
+.traffic-table th > button:focus-visible { outline-offset: -2px; }
+/* An empty tbody can retain its previous row bounds in the native layout. */
+#traffic-list:empty { display: none; }
+.traffic-table tbody tr { height: 33px; }
+.traffic-table td { line-height: 16px; padding: 8px 10px; border-top: 1px solid #e4eaf1; color: #435873; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .traffic-table tr.closed td { opacity: .58; }
 .traffic-table .traffic-host { color: #17273e; }
 .traffic-table .traffic-number { width: 82px; text-align: right; }
 .traffic-table .traffic-state { width: 62px; }
 .traffic-table .traffic-time { width: 76px; }
 .traffic-table .traffic-rule { width: 100px; }
+.traffic-table .traffic-actions { width: 66px; }
+.traffic-table td.traffic-actions { padding: 4px 6px; }
+.traffic-row-actions { display: flex; align-items: center; gap: 4px; }
+.traffic-row-actions .icon-btn { width: 24px; height: 24px; padding: 0; line-height: 24px; transition: none; }
 .tag.live { color: #08765b; }
 
 /* logs */
@@ -298,7 +335,8 @@ button:disabled, select:disabled { opacity: .5; cursor: default; }
 input[type=text]:focus, input[type=password]:focus, textarea:focus, select:focus { border-color: #3166b9; }
 input::placeholder, textarea::placeholder { color: #677a91; }
 .status-line, .delay, .stats, .side-mem, .rate-card { font-variant-numeric: tabular-nums; }
-.takeover-card { padding: 16px 20px; }
+.takeover-card { display: flex; flex-direction: column; flex: 1 0 auto; padding: 16px 20px; }
+.takeover-card > * { flex-shrink: 0; }
 .takeover-grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 58px; gap: 22px; height: 58px; }
 .takeover-option { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .takeover-option + .takeover-option { border-left: 1px solid #e4eaf1; padding-left: 22px; }
@@ -340,10 +378,18 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 @media (max-height: 414px) {
   #sysproxy-settings-dialog .network-dialog { height: 90vh; }
 }
-.takeover-selectors { display: grid; grid-template-columns: 4fr 6fr; grid-template-rows: 32px; gap: 22px; height: 45px; border-top: 1px solid #e4eaf1; padding-top: 12px; }
-.takeover-selectors > .row + .row { padding-left: 22px; }
-.takeover-selectors label { flex-shrink: 0; }
-.takeover-selectors select { flex: 1; width: auto; min-width: 0; max-width: 100%; height: 32px; }
+.takeover-selectors { border-top: 1px solid #e4eaf1; padding-top: 12px; }
+.takeover-selectors .switch-label { flex-shrink: 0; }
+.overview-group-actions { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+#overview-test-status { display: block; margin-top: 6px; white-space: normal; }
+#overview-test-status[hidden] { display: none; }
+#overview-group { width: 200px; max-width: 50%; min-width: 0; height: 32px; }
+/* Reserve one node row even when the window is too short for all the controls. */
+#overview-nodes { margin-top: 10px; height: 36px; flex: 1 0 auto; overflow-y: auto; overflow-x: hidden; }
+#overview-grid { display: grid; grid-template-columns: repeat(3, 1fr); align-content: start; gap: 6px; }
+.overview-choice { appearance: none; text-align: left; height: 36px; min-width: 0; padding: 0 10px; border-radius: 7px; }
+.overview-choice .delay { align-self: center; margin: 0; }
+.overview-choice .status-line { flex: 0 0 80px; text-align: right; }
 #overview-proxy-error { display: block; margin-top: 8px; white-space: normal; }
 #overview-proxy-error[hidden] { display: none; }
 .overview-head { min-height: 48px; }
@@ -386,7 +432,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 #traffic-down-rate { color: #08765b; }
 .rule-head th { padding: 10px; color: #53657d; letter-spacing: .2px; }
 .log-view { font-size: 12px; line-height: 20px; padding: 12px 14px; }
-#log-list { background: #1c293e; color: #deebf7; border-color: #2c405c; }
+/* The native textarea scrolls its text. Clip the CSS box to keep that frame fixed. */
+#log-list { overflow: hidden; background: #1c293e; color: #deebf7; border-color: #2c405c; }
 .core-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .core-actions > .status-line { flex: 0 0 100%; margin-bottom: 4px; }
 .core-actions > .spacer { display: none; }
@@ -394,7 +441,6 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .settings-storage-row .spacer { display: none; }
 #config-path { white-space: normal; overflow-wrap: anywhere; }
 .list-empty { padding: 24px 16px; text-align: center; color: #53657d; background: #f6f8fb; border: 1px dashed #bacadb; border-radius: 8px; }
-.node-grid > .list-empty { grid-column: 1 / 4; }
 .sub-grid > .list-empty { grid-column: 1 / 3; }
 
 .theme-setting { display: flex; align-items: center; justify-content: space-between; }
@@ -429,7 +475,14 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .theme-light .trend-graph, .theme-light .chart-area { border-color: #c9d8e0; }
 .theme-light .chart-midline { background: #dce6eb; }
 
-.theme-dark { background: #111925; color: #e6edf6; color-scheme: dark; }
+.theme-dark { color: #e6edf6; color-scheme: dark; }
+.theme-dark .titlebar { background: #152033; border-color: #35455b; }
+.theme-dark .window-controls button:hover { background: #2a3c54; }
+.theme-dark .window-controls button:active { background: #354a64; }
+.theme-dark #window-close:hover { background: #562d39; }
+.theme-dark #window-close:active { background: #6b3340; }
+/* Keep the dark content background beneath the window-sized dialog overlay. */
+.theme-dark .content { background: #111925; }
 .theme-dark .sidebar { background: #152033; }
 .theme-dark .card, .theme-dark .stat, .theme-dark .node-card,
 .theme-dark .sub-card, .theme-dark .item, .theme-dark .dialog, .theme-dark .context-menu {
@@ -461,15 +514,31 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .theme-dark .pill { color: #b8c8dc; }
 .theme-dark .pill:hover, .theme-dark .item:hover { background: #28384d; }
 .theme-dark .pill.active { background: #344b6e; color: #ecf3ff; }
-.theme-dark .group-head, .theme-dark .rule-table-header, .theme-dark .rule-head th, .theme-dark .traffic-table th { background: #26364c; color: #c6d5e7; border-color: #35455b; }
+.theme-dark .group-head, .theme-dark .rule-table-header, .theme-dark .rule-head th,
+.theme-dark .traffic-table-header, .theme-dark .traffic-table th { background: #26364c; color: #c6d5e7; border-color: #35455b; }
 .theme-dark .group-action:enabled:hover { background: #344b6e; }
 .theme-dark .tag, .theme-dark .group-count { background: #304158; color: #c6d5e7; }
+.theme-dark .tag[data-protocol="VLESS"] { background: #493662; color: #e7cfff; }
+.theme-dark .tag[data-protocol="VMESS"] { background: #2b4670; color: #c2d9ff; }
+.theme-dark .tag[data-protocol="SS"] { background: #214e4a; color: #a6eee0; }
+.theme-dark .tag[data-protocol="SSR"] { background: #285040; color: #b7eed1; }
+.theme-dark .tag[data-protocol="TROJAN"] { background: #5a304b; color: #ffc9e2; }
+.theme-dark .tag[data-protocol="HYSTERIA"] { background: #504421; color: #f8dfa1; }
+.theme-dark .tag[data-protocol="HYSTERIA2"], .theme-dark .tag[data-protocol="HY2"] { background: #5c3d27; color: #ffdab8; }
+.theme-dark .tag[data-protocol="TUIC"] { background: #3b3b6c; color: #d6d3ff; }
+.theme-dark .tag[data-protocol="WIREGUARD"] { background: #3d4c27; color: #deedb0; }
+.theme-dark .tag[data-protocol="SOCKS5"], .theme-dark .tag[data-protocol="SOCKS"] { background: #354b60; color: #cce4f6; }
+.theme-dark .tag[data-protocol="HTTP"], .theme-dark .tag[data-protocol="HTTPS"] { background: #254d60; color: #ace6ff; }
+.theme-dark .tag[data-protocol="DIRECT"] { background: #345236; color: #c5f0bb; }
+.theme-dark .tag[data-protocol="REJECT"], .theme-dark .tag[data-protocol="REJECT-DROP"] { background: #603936; color: #ffc9c2; }
 .theme-dark .node-card.active, .theme-dark .sub-card.active, .theme-dark .item.active { background: #243c5d; border-color: #6089bf; }
 .theme-dark .link, .theme-dark .rule-interval, .theme-dark .icon-btn, .theme-dark .status-line strong,
 .theme-dark .node-card.active .node-name, .theme-dark .sub-card.active .sub-name,
 .theme-dark #traffic-up-rate, .theme-dark .testing { color: #a6c9ff; }
-.theme-dark .link:hover, .theme-dark .icon-btn:hover, .theme-dark .rule-interval:hover,
-.theme-dark .traffic-table th > button:hover, .theme-dark .traffic-table th > button.active { background: #314764; color: #c1daff; }
+.theme-dark .link:hover, .theme-dark .icon-btn:hover, .theme-dark .rule-interval:hover {
+  background: #2a3c54; color: #c1daff;
+}
+.theme-dark .traffic-table th > button:hover, .theme-dark .traffic-table th > button.active { color: #c1daff; }
 .theme-dark .rule-table-wrap, .theme-dark .list-empty { background: #172334; color: #afc0d6; border-color: #3c4f66; }
 .theme-dark .traffic-table-wrap, .theme-dark .takeover-option + .takeover-option, .theme-dark .takeover-selectors { border-color: #35455b; }
 .theme-dark .traffic-table td, .theme-dark .rule-table tbody td { color: #c6d5e7; border-color: #334257; }
@@ -477,6 +546,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .theme-dark .rule-table tbody tr.rule-selected td { background: #30496c !important; color: #e8f1ff; }
 .theme-dark .delay.fast, .theme-dark .tag.live, .theme-dark #traffic-down-rate,
 .theme-dark .rule-table .rule-member { color: #73dec5; }
+.theme-dark .delay.medium { color: #50adff; }
+.theme-dark .node-card button.delay:enabled:hover { background: #344d6c; }
 .theme-dark .rule-table .rule-match, .theme-dark .delay.slow { color: #eeb869; }
 .theme-dark .delay.dead, .theme-dark .link.danger { color: #ffaaa6; }
 .theme-dark .context-menu button:hover { background: #304158; color: #e6edf6; }
@@ -501,17 +572,19 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 
 @media (max-width: 1050px) {
   .sidebar { flex-basis: 180px; padding-right: 12px; padding-left: 12px; }
+  .brand { gap: 8px; padding-right: 0; padding-left: 0; }
   .content { padding: 20px; }
-  .node-grid, .group-grid { grid-template-columns: repeat(2, 1fr); }
-  .node-grid > .list-empty { grid-column: 1 / 3; }
+  .node-grid { grid-template-columns: repeat(3, 1fr); }
 }
 
 @media (max-width: 850px) {
+  .node-grid { grid-template-columns: repeat(2, 1fr); }
   .view-head, .view-head > .row, .log-toolbar, .notice { flex-wrap: wrap; }
   .view-head { gap: 10px; }
   .view-head > .row { flex-shrink: 1; }
   .traffic-stats { grid-template-columns: repeat(2, 1fr); }
-  .traffic-table { min-width: 620px; }
+  .traffic-table-wrap { overflow-x: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
+  .traffic-table-header, .traffic-table-scroll { min-width: 628px; }
   .rule-type-filter, #traffic-status-filter, #dns-type { min-width: 104px; }
   .rule-table .rule-kind, .rule-table .rule-origin { width: 90px; }
 }
@@ -531,13 +604,12 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 }
 
 @media (max-width: 650px) {
-  .node-grid, .group-grid, .sub-grid { grid-template-columns: 1fr; }
-  .node-grid > .list-empty, .sub-grid > .list-empty { grid-column: 1; }
+  .sub-grid { grid-template-columns: 1fr; }
+  .sub-grid > .list-empty { grid-column: 1; }
   .trend-card { flex-direction: column; gap: 16px; padding: 16px; }
   .trend-summary { flex: 0 0 auto; }
   .trend-graph { border-left: 0; border-top: 1px solid #4e6d85; padding: 12px 0 0; }
-  .takeover-selectors { grid-template-columns: 1fr; grid-template-rows: 32px 32px; gap: 8px; height: 85px; }
-  .takeover-selectors > .row + .row { padding-left: 0; }
+  #overview-grid { grid-template-columns: 1fr; }
   .grid2 { flex-direction: column; gap: 8px; }
   .grid2 > * { flex: 0 0 auto; }
   .rules-card > .row { display: grid; grid-template-columns: 1fr auto auto; grid-template-rows: 32px 34px; height: 76px; }
@@ -546,6 +618,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 }
 
 @media (max-width: 500px) {
+  .node-grid { grid-template-columns: 1fr; }
   .takeover-grid { grid-template-columns: 1fr; grid-template-rows: 58px 58px; gap: 8px; height: 124px; }
   .takeover-option + .takeover-option { border-left: 0; padding-left: 0; }
   .rule-table .rule-kind { width: 75px; }
@@ -553,8 +626,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 }
 
 @media (max-height: 600px), (max-width: 850px) {
-  #view-nodes, #view-subs, #view-rules, #view-traffic, #view-logs { overflow-y: auto; overflow-x: hidden; }
-  .group-list, .sub-grid, .rules-card, .log-card, .traffic-card { min-height: 200px; }
+  #view-subs, #view-rules, #view-logs { overflow-y: auto; overflow-x: hidden; }
+  .sub-grid, .rules-card, .log-card, .traffic-card { min-height: 200px; }
 }
 
 @media (max-height: 520px) {
@@ -568,8 +641,19 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 </head>
 <body>
 <div id="app" class="app theme-light">
+  <header id="titlebar" class="titlebar">
+    <div id="titlebar-drag"></div>
+    <div class="window-controls">
+      <button id="window-minimize" aria-label="最小化" title="最小化"><img src="icons/window-minimize.svg" alt=""></button>
+      <button id="window-maximize" aria-label="最大化或还原" title="最大化或还原"><img src="icons/window-maximize.svg" alt=""></button>
+      <button id="window-close" aria-label="关闭窗口" title="关闭窗口"><img src="icons/window-close.svg" alt=""></button>
+    </div>
+  </header>
   <aside class="sidebar">
-    <div class="brand"><img id="brand-logo" class="mark" src="logo.svg" alt="GClash 标志"><div><b>GClash</b><span id="core-version">MIHOMO 内核 未运行</span></div></div>
+    <div class="brand">
+      <img id="brand-logo" class="mark" src="logo.svg" alt="GClash 标志">
+      <div><b>GClash</b><span id="core-version">MIHOMO 内核 未运行</span></div>
+    </div>
     <nav aria-label="主导航">
       <button id="nav-overview" class="nav active"><img id="nav-overview-icon" class="nav-icon" alt="" src="icons/nav-overview-active-light.svg"><span class="nav-label">总览</span></button>
       <button id="nav-subs" class="nav"><img id="nav-subs-icon" class="nav-icon" alt="" src="icons/nav-subs.svg"><span class="nav-label">订阅</span></button>
@@ -661,10 +745,18 @@ input::placeholder, textarea::placeholder { color: #677a91; }
             <div class="row tun-options"><span id="tun-hint" class="status-line">需要管理员权限</span><span class="spacer"></span><select id="tun-stack" aria-label="TUN 栈"><option value="mixed">Mixed 栈</option><option value="system">System 栈</option><option value="gvisor">gVisor 栈</option><option value="mips">MIPS 栈</option></select></div>
           </div>
         </div>
-        <div class="takeover-selectors">
-          <div class="row"><label class="switch-label" for="overview-group">代理分组</label><select id="overview-group" aria-label="代理分组"></select></div>
-          <div class="row"><label class="switch-label" for="overview-node">使用节点</label><select id="overview-node" aria-label="使用节点"></select></div>
+        <div class="row takeover-selectors">
+          <span id="overview-nodes-label" class="switch-label">使用节点</span>
+          <span class="spacer"></span>
+          <div class="overview-group-actions">
+            <button class="group-action" id="overview-sort" aria-label="默认排序" title="默认排序"><img id="overview-sort-icon" src="icons/group-sort-default.svg" alt=""></button>
+            <button class="group-action" id="overview-ping" aria-label="测试 Ping 延迟" title="测试 Ping 延迟"><img src="icons/group-ping.svg" alt=""></button>
+            <button class="group-action" id="overview-download" aria-label="测试下载速度" title="测试下载速度"><img id="overview-download-icon" src="icons/group-download.svg" alt=""></button>
+          </div>
+          <select id="overview-group" aria-label="代理分组"></select>
         </div>
+        <span id="overview-test-status" class="status-line" role="status" hidden></span>
+        <div id="overview-nodes" role="group" aria-labelledby="overview-nodes-label"><div id="overview-grid"></div></div>
         <span id="overview-proxy-error" class="status-line" role="status" hidden></span>
       </div>
     </section>
@@ -677,15 +769,18 @@ input::placeholder, textarea::placeholder { color: #677a91; }
           <div class="row sub"><span id="node-count">0 个节点</span><span id="node-status" role="status"></span></div>
         </div>
         <div class="row">
-          <button id="node-expand-all" class="ghost node-action" aria-label="全部展开">
-            <img src="icons/node-expand-all.svg" alt=""><span class="node-action-hint" aria-hidden="true">全部展开</span>
-          </button>
-          <button id="node-collapse-all" class="ghost node-action" aria-label="全部折叠">
-            <img src="icons/node-collapse-all.svg" alt=""><span class="node-action-hint" aria-hidden="true">全部折叠</span>
-          </button>
-          <button id="node-test" class="ghost node-action" aria-label="测试全部延迟">
-            <img id="node-test-icon" src="icons/group-ping.svg" alt=""><span id="node-test-hint" class="node-action-hint" aria-hidden="true">测试全部延迟</span>
-          </button>
+          <div class="node-action-wrap">
+            <button id="node-toggle-all" class="ghost node-action" aria-label="全部折叠" aria-controls="node-groups" disabled>
+              <img id="node-toggle-all-icon" src="icons/node-collapse-all.svg" alt="">
+            </button>
+            <span id="node-toggle-all-hint" class="node-action-hint" aria-hidden="true">全部折叠</span>
+          </div>
+          <div class="node-action-wrap">
+            <button id="node-test" class="ghost node-action" aria-label="测试全部延迟">
+              <img id="node-test-icon" src="icons/group-ping.svg" alt="">
+            </button>
+            <span id="node-test-hint" class="node-action-hint" aria-hidden="true">测试全部延迟</span>
+          </div>
           <button id="node-import-open" class="primary" aria-haspopup="dialog">添加节点</button>
         </div>
       </div>
@@ -694,7 +789,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
         <button id="node-hide-unavailable" class="ghost">隐藏不可用</button>
       </div>
       <div id="node-groups" class="group-list"></div>
-      <div id="node-list" class="node-grid" hidden></div>
+      <div id="node-list" hidden></div>
     </section>
 
     <!-- subscriptions -->
@@ -740,7 +835,9 @@ input::placeholder, textarea::placeholder { color: #677a91; }
             <table class="rule-table"><thead class="rule-head"><tr><th class="rule-order">#</th><th class="rule-kind">类型</th><th>内容与策略</th><th class="rule-origin">来源</th><th class="rule-actions"></th></tr></thead></table>
           </div>
           <div class="rule-table-scroll" id="rule-scroll">
+            <div id="rule-before" aria-hidden="true"></div>
             <table class="rule-table" aria-label="规则列表"><tbody id="rule-list"></tbody></table>
+            <div id="rule-after" aria-hidden="true"></div>
           </div>
         </div>
         <div id="rule-empty" class="empty">还没有规则</div>
@@ -762,10 +859,27 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       </div>
       <div class="card tight traffic-card">
         <div class="traffic-table-wrap">
-          <table class="traffic-table">
-            <thead><tr><th class="traffic-state">状态</th><th>目标地址</th><th>代理链路</th><th class="traffic-rule">规则</th><th class="traffic-number"><button id="traffic-sort-upload" title="按上传速度排序">上传 ↕</button></th><th class="traffic-number"><button id="traffic-sort-download" title="按下载速度排序">下载 ↕</button></th><th class="traffic-time">开始时间</th><th style="width:42px"></th></tr></thead>
-            <tbody id="traffic-list"></tbody>
-          </table>
+          <div class="traffic-table-header">
+            <table class="traffic-table">
+              <thead>
+                <tr>
+                  <th class="traffic-state">状态</th>
+                  <th id="traffic-head-host">目标地址</th>
+                  <th id="traffic-head-chain">代理链路</th>
+                  <th id="traffic-head-rule" class="traffic-rule">规则</th>
+                  <th class="traffic-number"><button id="traffic-sort-upload" title="按上传速度排序">上传 ↕</button></th>
+                  <th class="traffic-number"><button id="traffic-sort-download" title="按下载速度排序">下载 ↕</button></th>
+                  <th class="traffic-time">开始时间</th>
+                  <th class="traffic-actions" aria-label="连接操作"></th>
+                </tr>
+              </thead>
+            </table>
+          </div>
+          <div id="traffic-scroll" class="traffic-table-scroll">
+            <div id="traffic-before" aria-hidden="true"></div>
+            <table class="traffic-table" aria-label="网络连接列表"><tbody id="traffic-list"></tbody></table>
+            <div id="traffic-after" aria-hidden="true"></div>
+          </div>
         </div>
         <div class="row" style="margin-top:8px">
           <span id="traffic-hint" class="status-line">历史保存在内存中，可在设置中关闭记录</span>
@@ -1047,6 +1161,11 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <td class="rule-origin" id="rule-origin">内置</td>
     <td class="rule-actions"><button class="rule-del" id="rule-delete" title="删除规则">×</button></td>
   </tr></tbody></table>
+  <button id="overview-choice-template" class="node-card overview-choice">
+    <span id="choice-name" class="node-name"></span>
+    <span id="choice-delay" class="delay"></span>
+    <span id="choice-download" class="status-line"></span>
+  </button>
   <div id="group-template" class="node-group">
     <div class="group-head" id="group-head">
       <button class="group-toggle" id="group-toggle">
@@ -1059,7 +1178,9 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       <button class="group-action" id="group-ping" aria-label="测试 Ping 延迟" title="测试 Ping 延迟"><img src="icons/group-ping.svg" alt=""></button>
       <button class="group-action" id="group-download" aria-label="测试下载速度" title="测试下载速度"><img id="group-download-icon" src="icons/group-download.svg" alt=""></button>
     </div>
-    <div class="node-grid" id="group-grid"></div>
+    <div class="group-scroll" id="group-scroll">
+      <div class="node-grid" id="group-grid"></div>
+    </div>
   </div>
   <div id="row-template" class="node-card">
     <button class="node-card-hit" id="row-pick" title="切换到此节点">
@@ -1069,7 +1190,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       </span>
       <span class="node-card-line"><span class="tag" id="row-type">type</span></span>
     </button>
-    <div class="node-card-side"><span class="delay" id="row-delay">-</span></div>
+    <button class="delay" id="row-delay" disabled>-</button>
   </div>
   <div id="sub-template" class="sub-card">
     <div class="sub-card-top">
@@ -1088,14 +1209,19 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     </div>
   </div>
   <table><tbody><tr id="traffic-row-template">
-    <td id="traffic-state"><span class="tag live">活动</span></td>
+    <td class="traffic-state" id="traffic-state">活动</td>
     <td class="traffic-host" id="traffic-host">example.com:443</td>
     <td id="traffic-chain">节点</td>
-    <td id="traffic-rule">MATCH</td>
+    <td class="traffic-rule" id="traffic-rule">MATCH</td>
     <td class="traffic-number" id="traffic-upload">0.0 kB/s</td>
     <td class="traffic-number" id="traffic-download">0.0 kB/s</td>
     <td class="traffic-time" id="traffic-start">00:00:00</td>
-    <td><button class="icon-btn" id="traffic-info" title="连接详情">ⓘ</button><button class="rule-del" id="traffic-close" title="关闭连接">×</button></td>
+    <td class="traffic-actions">
+      <div class="traffic-row-actions">
+        <button class="icon-btn" id="traffic-info" aria-label="连接详情" title="连接详情">ⓘ</button>
+        <button class="icon-btn danger" id="traffic-close" aria-label="关闭连接" title="关闭连接">×</button>
+      </div>
+    </td>
   </tr></tbody></table>
   <i id="chart-column-template"><span id="bar-up" class="bar upload"></span><span id="bar-down" class="bar download"></span></i>
 </div>

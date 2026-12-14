@@ -26,8 +26,8 @@ github.com/mewkiz/pkg v0.0.0-20260703220044-4fb89b18cc87 h1:fpWNLIg7nX2f+D+6ZveQ
 github.com/mewkiz/pkg v0.0.0-20260703220044-4fb89b18cc87/go.mod h1:wohiqwTwXA5twjDES74xIJLGjAxo3/0pHSbTXLbSDW8=
 github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985 h1:h8O1byDZ1uk6RUXMhj1QJU3VXFKXHDZxr4TXRPGeBa8=
 github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985/go.mod h1:uiPmbdUbdt1NkGApKl7htQjZ8S7XaGUAVulJUJ9v6q4=
-github.com/onix-engine/onix v0.4.0 h1:YHv7k0TqC0t/+wb4AnhXGWgDojRRoOPxpsvUor2daCA=
-github.com/onix-engine/onix v0.4.0/go.mod h1:oI/ecqeku7w2vWSPk40l+OLV/aiLYDzbdm6ampI3F+A=
+github.com/onix-engine/onix v0.10.1 h1:i2SMJbN0oXR4/03T/UOVy0IyXAkzIM6rIgXcO0iSMUw=
+github.com/onix-engine/onix v0.10.1/go.mod h1:yz9pXYfzUWU14Yc1capCDvigBWkkbyhV4kAUQ7F5atQ=
 github.com/oov/psd v0.0.0-20160830175917-fe6d1f744881/go.mod h1:GHI1bnmAcbp96z6LNfBJvtrjxhaXGkbsk967utPlvL8=
 github.com/qmuntal/gltf v0.21.0/go.mod h1:7FR0CRHoOehIgKTBVq/QVyvPn0i6tzp2AdIghb2bPg4=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=

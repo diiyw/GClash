@@ -2,6 +2,7 @@ package core
 
 import (
 	"net"
+	"slices"
 	"sync"
 	"time"
 )
@@ -44,17 +45,24 @@ const trafficCapacity = 500
 // connections are merged in place by their id; a connection that disappears
 // from the core snapshot moves to the history ring.
 type TrafficStore struct {
-	mu      sync.Mutex
-	enabled bool
-	seen    bool
-	active  map[string]*ConnectionRecord
-	order   []string
-	history []ConnectionRecord
+	mu          sync.Mutex
+	enabled     bool
+	seen        bool
+	active      map[string]*activeConnection
+	order       []string
+	history     []ConnectionRecord
+	historyNext int
+}
+
+type activeConnection struct {
+	ConnectionRecord
+	present bool
+	keep    bool
 }
 
 // NewTrafficStore builds an enabled store.
 func NewTrafficStore() *TrafficStore {
-	return &TrafficStore{enabled: true, active: map[string]*ConnectionRecord{}}
+	return &TrafficStore{enabled: true, active: map[string]*activeConnection{}}
 }
 
 // SetEnabled switches recording on and off from the settings page. Turning it
@@ -65,9 +73,10 @@ func (s *TrafficStore) SetEnabled(on bool) {
 	defer s.mu.Unlock()
 	s.enabled = on
 	if !on {
-		s.active = map[string]*ConnectionRecord{}
+		s.active = map[string]*activeConnection{}
 		s.order = nil
 		s.history = nil
+		s.historyNext = 0
 		s.seen = false
 	}
 }
@@ -88,15 +97,34 @@ func (s *TrafficStore) Update(now time.Time, conns []Connection) {
 	if !s.enabled {
 		return
 	}
-	seen := make(map[string]bool, len(conns))
-	for _, conn := range conns {
-		seen[conn.ID] = true
-		record, ok := s.active[conn.ID]
-		if !ok {
-			if len(s.order) >= trafficCapacity {
-				s.closeLocked(s.order[0], now)
-			}
-			record = &ConnectionRecord{ID: conn.ID}
+	// Retain the last window of the snapshot. Distinguish a connection that
+	// dropped out of the window from one that actually closed.
+	first := max(0, len(conns)-trafficCapacity)
+	for i := range conns {
+		if record := s.active[conns[i].ID]; record != nil {
+			record.present = true
+			record.keep = i >= first
+		}
+	}
+	kept := s.order[:0]
+	for _, id := range s.order {
+		record := s.active[id]
+		switch {
+		case !record.present:
+			s.closeLocked(id, now)
+		case !record.keep:
+			delete(s.active, id)
+		default:
+			record.present = false
+			kept = append(kept, id)
+		}
+	}
+	clear(s.order[len(kept):])
+	s.order = kept
+	for _, conn := range conns[first:] {
+		record := s.active[conn.ID]
+		if record == nil {
+			record = &activeConnection{ConnectionRecord: ConnectionRecord{ID: conn.ID}}
 			if !conn.Start.IsZero() {
 				record.Start = conn.Start.Local()
 			} else if s.seen {
@@ -119,7 +147,10 @@ func (s *TrafficStore) Update(now time.Time, conns []Connection) {
 		record.End = now
 		record.Upload = conn.Upload
 		record.Download = conn.Download
-		record.Chains = append([]string(nil), conn.Chains...)
+		// Published snapshots share immutable chain slices.
+		if !slices.Equal(record.Chains, conn.Chains) {
+			record.Chains = slices.Clone(conn.Chains)
+		}
 		record.Rule = conn.Rule
 		record.RulePayload = conn.RulePayload
 		record.Network = conn.Meta.Network
@@ -129,16 +160,6 @@ func (s *TrafficStore) Update(now time.Time, conns []Connection) {
 		record.Address = conn.Meta.Address()
 	}
 	s.seen = true
-	// Whatever vanished from the snapshot has been closed by the core.
-	kept := s.order[:0]
-	for _, id := range s.order {
-		if seen[id] {
-			kept = append(kept, id)
-			continue
-		}
-		s.closeLocked(id, now)
-	}
-	s.order = kept
 }
 
 // closeLocked moves one active connection into the history ring.
@@ -154,10 +175,12 @@ func (s *TrafficStore) closeLocked(id string, now time.Time) {
 	if record.End.IsZero() {
 		record.End = now
 	}
-	if len(s.history) >= trafficCapacity {
-		s.history = s.history[1:]
+	if len(s.history) < trafficCapacity {
+		s.history = append(s.history, record.ConnectionRecord)
+	} else {
+		s.history[s.historyNext] = record.ConnectionRecord
 	}
-	s.history = append(s.history, *record)
+	s.historyNext = (s.historyNext + 1) % trafficCapacity
 }
 
 // Snapshot copies the current view: active connections newest first, then the
@@ -166,15 +189,18 @@ func (s *TrafficStore) Snapshot(stats CoreStats, upRate, downRate int64) Traffic
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := TrafficStats{
+		Active:        make([]ConnectionRecord, 0, len(s.order)),
+		History:       make([]ConnectionRecord, 0, len(s.history)),
 		UploadRate:    upRate,
 		DownloadRate:  downRate,
 		UploadTotal:   stats.UploadTotal,
 		DownloadTotal: stats.DownloadTotal,
 	}
 	for index := len(s.order) - 1; index >= 0; index-- {
-		out.Active = append(out.Active, *s.active[s.order[index]])
+		out.Active = append(out.Active, s.active[s.order[index]].ConnectionRecord)
 	}
-	for index := len(s.history) - 1; index >= 0; index-- {
+	for i := range s.history {
+		index := (s.historyNext - 1 - i + len(s.history)) % len(s.history)
 		out.History = append(out.History, s.history[index])
 	}
 	return out
@@ -185,4 +211,5 @@ func (s *TrafficStore) ClearHistory() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.history = nil
+	s.historyNext = 0
 }

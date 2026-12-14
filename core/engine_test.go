@@ -36,6 +36,47 @@ func TestStreamFailureKeepsRESTFallback(t *testing.T) {
 	}
 }
 
+func TestRefreshStatsAvoidsDuplicateConnectionPoll(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/configs":
+			fmt.Fprint(w, `{"mode":"global"}`)
+		case "/connections":
+			polls.Add(1)
+			fmt.Fprint(w, `{"uploadTotal":200,"connections":[{"id":"polled"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{
+		Enabled: true, client: client, proc: &process{exited: make(chan struct{})},
+		traffic: NewTrafficStore(), memoryStream: true,
+	}
+	engine.applyTrafficSample(TrafficValue{Up: 10})
+	engine.applyConnections(CoreStats{UploadTotal: 100, Connections: []Connection{{ID: "live"}}})
+	engine.RefreshStats()
+	if polls.Load() != 0 || engine.status.Mode != ModeGlobal || engine.status.lastUpload != 100 {
+		t.Fatalf("live streams: polls=%d status=%+v", polls.Load(), engine.status)
+	}
+	engine.connectionStream = false
+	engine.RefreshStats()
+	stats := engine.Traffic()
+	if polls.Load() != 1 || len(stats.Active) != 1 || stats.Active[0].ID != "polled" || len(engine.history) != 1 {
+		t.Fatalf("missing connections stream: polls=%d stats=%+v history=%v", polls.Load(), stats, engine.history)
+	}
+	engine.trafficStream = false
+	engine.RefreshStats()
+	if polls.Load() != 2 || len(engine.history) != 2 {
+		t.Fatal("missing traffic stream did not restore the REST rate samples")
+	}
+}
+
 // streamTestServer upgrades one WebSocket request, sends the given JSON frames
 // and keeps the request open until the client cancels it.
 func streamTestServer(t *testing.T, frames []string, check func(*http.Request)) *httptest.Server {

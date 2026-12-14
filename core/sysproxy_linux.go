@@ -7,7 +7,7 @@ import (
 )
 
 // setSystemProxy writes the desktop proxy configuration through GSettings.
-func setSystemProxy(host string, port int, enable bool, bypass []string) error {
+func (*sysProxyState) setSystemProxy(host string, port int, enable bool, bypass []string) error {
 	if !enable {
 		return clearGNOMEProxy()
 	}

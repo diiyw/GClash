@@ -21,15 +21,19 @@ type sysProxyState struct {
 	mu      sync.Mutex
 	path    string
 	current bool
+	// installed tracks cleanup across restarts, including the macOS services
+	// that may no longer be the primary route. Accessed under the engine lifecycle lock.
+	installed sysProxyRecord
 }
 
 type sysProxyRecord struct {
-	Enabled    bool   `json:"enabled"`
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	Bypass     string `json:"bypass"`
-	Platform   string `json:"platform"`
-	AutoConfig string `json:"autoConfig,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	Host        string   `json:"host"`
+	Port        int      `json:"port"`
+	Bypass      string   `json:"bypass"`
+	Platform    string   `json:"platform"`
+	AutoConfig  string   `json:"autoConfig,omitempty"`
+	MacServices []string `json:"macServices,omitempty"`
 }
 
 func newSysProxyState(storePath string) *sysProxyState {
@@ -47,8 +51,10 @@ func (s *sysProxyState) sync(enabled bool) {
 	if json.Unmarshal(data, &record) != nil || !record.Enabled {
 		return
 	}
-	s.mark(true)
-	if !enabled && setSystemProxy("", 0, false, nil) == nil {
+	s.installed = record
+	// macOS verifies the effective endpoint when Apply restores the proxy.
+	s.mark(runtime.GOOS != "darwin")
+	if !enabled && s.setSystemProxy("", 0, false, nil) == nil {
 		_ = s.record(false, "", 0, "")
 	}
 }
@@ -72,7 +78,7 @@ func (e *Engine) applySystemProxy(settings Settings) error {
 		e.proxy.mark(settings.SystemProxy)
 		return nil
 	}
-	if !settings.SystemProxy && !e.proxy.enabled() {
+	if !settings.SystemProxy && !e.proxy.enabled() && !e.proxy.installed.Enabled && len(e.proxy.installed.MacServices) == 0 {
 		return nil
 	}
 	host, port := "", 0
@@ -81,10 +87,17 @@ func (e *Engine) applySystemProxy(settings Settings) error {
 		host, port = "127.0.0.1", settings.MixedPort
 		entries = systemProxyBypassForOS(runtime.GOOS, settings.ProxyBypassEntries())
 	}
-	if err := setSystemProxy(host, port, settings.SystemProxy, entries); err != nil {
+	if err := e.proxy.setSystemProxy(host, port, settings.SystemProxy, entries); err != nil {
 		// Enabling may have updated some settings before the OS reported an error.
-		if settings.SystemProxy && !e.proxy.enabled() {
-			err = errors.Join(err, setSystemProxy("", 0, false, nil))
+		if settings.SystemProxy && (runtime.GOOS == "darwin" || !e.proxy.enabled()) {
+			clearErr := e.proxy.setSystemProxy("", 0, false, nil)
+			if runtime.GOOS == "darwin" {
+				e.proxy.mark(false)
+				if clearErr == nil && e.proxy.installed.Enabled {
+					clearErr = e.proxy.record(false, "", 0, "")
+				}
+			}
+			err = errors.Join(err, clearErr)
 		}
 		return err
 	}
@@ -137,7 +150,8 @@ func systemProxyBypassForOS(goos string, entries []string) []string {
 
 func (s *sysProxyState) record(enabled bool, host string, port int, bypass string) error {
 	s.mark(enabled)
-	record := sysProxyRecord{Enabled: enabled, Host: host, Port: port, Bypass: bypass, Platform: runtime.GOOS}
+	record := sysProxyRecord{Enabled: enabled, Host: host, Port: port, Bypass: bypass, Platform: runtime.GOOS, MacServices: s.installed.MacServices}
+	s.installed = record
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
@@ -172,7 +186,7 @@ func (e *Engine) SetSystemProxy(enabled bool) error {
 	if enabled && e.Enabled && !e.ProcessAlive() {
 		return errors.New("内核未运行，无法开启系统代理")
 	}
-	settings := e.store.Snapshot().Settings
+	settings := e.store.SettingsSnapshot()
 	previousChoice := settings.SystemProxy
 	previous := settings
 	previous.SystemProxy = e.proxy.enabled()
@@ -207,7 +221,7 @@ func (e *Engine) SetSystemProxyOptions(port int, allowLan bool, bypass string) e
 	if err := e.lifecycle.Err(); err != nil {
 		return err
 	}
-	previous := e.store.Snapshot().Settings
+	previous := e.store.SettingsSnapshot()
 	settings := previous
 	settings.MixedPort = port
 	settings.AllowLan = allowLan

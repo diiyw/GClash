@@ -27,6 +27,7 @@ import (
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
 	"github.com/onix-engine/onix/scene"
+	"github.com/onix-engine/onix/ui"
 	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
@@ -584,8 +585,17 @@ func TestUIWithRealCore(t *testing.T) {
 	if err := store.SetSettings(settings); err != nil {
 		t.Fatal(err)
 	}
+	// A local proxy rejects probes immediately so both measurements are deterministic.
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
 	if err := store.Update(func(state *core.State) error {
-		state.Groups = []core.Group{{Name: "手动分组", Type: "select", Proxies: []string{"DIRECT", "REJECT"}}}
+		for _, name := range []string{"组内节点", "组外节点"} {
+			state.Nodes = append(state.Nodes, core.Node{ID: name, Name: name, Type: "http", Server: "127.0.0.1", Port: proxy.Listener.Addr().(*net.TCPAddr).Port})
+		}
+		state.Nodes[0].Delay = 316
+		state.Groups = []core.Group{{Name: "手动分组", Type: "select", Proxies: []string{"DIRECT", "REJECT", "组内节点"}}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -638,10 +648,10 @@ func TestUIWithRealCore(t *testing.T) {
 		}
 	}
 	event("overview-group", htmlui.EventChange, "手动分组")
-	event("overview-node", htmlui.EventChange, "REJECT")
+	event(overviewPickID("REJECT"), htmlui.EventClick, "")
 	checkSelection("手动分组", "REJECT")
 	event("mode-global", htmlui.EventClick, "")
-	event("overview-node", htmlui.EventChange, core.GroupName)
+	event(overviewPickID(core.GroupName), htmlui.EventClick, "")
 	checkSelection(core.GlobalModeGroup, core.GroupName)
 	// The mode pill has to reach the core process through the API.
 	event("mode-direct", htmlui.EventClick, "")
@@ -651,6 +661,42 @@ func TestUIWithRealCore(t *testing.T) {
 	}
 	if live.Mode != string(core.ModeDirect) {
 		t.Fatalf("core mode = %q, want direct", live.Mode)
+	}
+	event("mode-rule", htmlui.EventClick, "")
+	event("nav-nodes", htmlui.EventClick, "")
+	event("pick-GCLASH|组外节点", htmlui.EventClick, "")
+	event("node-ping-GCLASH|组内节点", htmlui.EventClick, "")
+	if cells := delayCellsOf(t, world, page); len(cells) != 2 || !containsSpinner(cells[:1]) || cells[1] != "-" {
+		t.Fatalf("expected only the clicked node to be testing: %q", cells)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && containsSpinner(delayCellsOf(t, world, page)) {
+		settleUI(t, runtime, world, 1)
+	}
+	if cells := delayCellsOf(t, world, page); !slices.Equal(cells, []string{"超时", "-"}) {
+		t.Fatalf("unexpected results after clicking a delay: %q", cells)
+	}
+	checkSelection(core.GroupName, "组外节点")
+	event("nav-overview", htmlui.EventClick, "")
+	for _, action := range []string{"overview-ping", "overview-download"} {
+		event(action, htmlui.EventClick, "")
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			settleUI(t, runtime, world, 1)
+			status := serialize(t, world, page, "overview-test-status")
+			if strings.Contains(status, "完成") && strings.Contains(status, "共 1 个") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not finish for the selected group: %s", action, status)
+			}
+		}
+	}
+	for _, node := range readState(t).Nodes {
+		if node.Name == "组内节点" && (node.Delay != -1 || node.DownloadRate != -1) ||
+			node.Name == "组外节点" && (node.Delay != 0 || node.DownloadRate != 0) {
+			t.Errorf("unexpected group test results for %s: delay %d, download %d", node.Name, node.Delay, node.DownloadRate)
+		}
 	}
 }
 
@@ -1051,6 +1097,85 @@ func TestLogViewShowsBothSources(t *testing.T) {
 	}
 }
 
+func TestLogScrollStaysInsideTextarea(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	ui.RegisterRuntimeFeature[ui.HTMLRenderer](world)
+	viewport, _ := world.GetResource[scene.ViewportSize]()
+	camera := scene.SpawnCamera2D(world)
+	world.GetMut[scene.Camera](camera).UpdateViewport(int(viewport.Width), int(viewport.Height))
+	if err := scene.SyncGlobalTransformSystem("").Run(world); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-logs", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Dispatch(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ui.SyncHTML(world); err != nil {
+		t.Fatal(err)
+	}
+	pane, ok := htmlui.NodeByID(world, page, "log-list")
+	if !ok {
+		t.Fatal("missing log pane")
+	}
+	pane.SetText(strings.Repeat(strings.Repeat("Long log entry ", 15)+"\n", 40) + "Last log entry")
+	sync := func() {
+		t.Helper()
+		rt.SyncScopes()
+		if err := ui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		rt.SyncScopes()
+		if err := ui.SyncAfterLayout(world); err != nil {
+			t.Fatal(err)
+		}
+		if err := scene.SyncUIGlobalTransformSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync()
+
+	if _, ok := pane.ScrollContainer(); ok {
+		t.Error("the log pane has a second scroll container outside the native textarea")
+	}
+	control, ok := htmlui.ControlByID(world, page, "log-list")
+	if !ok {
+		t.Fatal("missing native log textarea")
+	}
+	paneBounds, _ := pane.Bounds()
+	in, _ := world.GetResource[*input.State]()
+	in.MoveMouse(float64(paneBounds.X+20), float64(paneBounds.Y+20))
+	in.ScrollMouse(-100, -100)
+	if err := scene.DispatchInputEvents2DSystem("").Run(world); err != nil {
+		t.Fatal(err)
+	}
+	if err := ui.UpdateSystem("").Run(world); err != nil {
+		t.Fatal(err)
+	}
+	if err := scene.UIScrollSystem("").Run(world); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	textarea, _ := world.Get[ui.Textarea](control)
+	textEntity, ok := ui.FindPart[ui.ValuePart, scene.Text2D](world, control)
+	if !ok {
+		t.Fatal("missing rendered log text")
+	}
+	contentBox, _ := world.Get[htmlui.ControlText](textEntity)
+	_, textHeight, measured := scene.MeasureText2D(world.GetMut[scene.Text2D](textEntity))
+	wantY := textHeight - contentBox.Content.Height
+	if !measured || wantY <= 0 || textarea.ScrollX != 0 || math.Abs(float64(textarea.ScrollY-wantY)) > 0.1 {
+		t.Fatalf("textarea scroll = (%g, %g), want (0, %g)", textarea.ScrollX, textarea.ScrollY, wantY)
+	}
+	global, _ := world.Get[scene.UIGlobalTransform](control)
+	if y := global.Matrix.Col(3).Y(); math.Abs(float64(y-paneBounds.Y)) > 0.1 {
+		t.Fatalf("scroll moved the textarea frame: got y=%g, want %g", y, paneBounds.Y)
+	}
+}
+
 // TestLogToolbarKeepsControlsReadable pins the two-row log toolbar. With every
 // filter and action beside the title, the flex row shrank the search box to a
 // 24px sliver and squeezed the action labels.
@@ -1210,8 +1335,8 @@ func TestLogViewShowsCoreStream(t *testing.T) {
 	}
 }
 
-// TestNodeCardsRendersGrid checks the node list is a card grid: several cards
-// per row, one row of metadata, and the card shows the node name.
+// TestNodeCardsRendersGrid checks the default window fits four node cards per
+// row and shows the node name and delay.
 func TestNodeCardsRendersGrid(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
@@ -1219,11 +1344,11 @@ func TestNodeCardsRendersGrid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"香港-直连", "日本-经香港", "美国-洛杉矶", "Socks5-OpenAI"}
+	names := []string{"香港-直连", "日本-经香港", "美国-洛杉矶", "Socks5-OpenAI", "荷兰-阿姆斯特丹"}
 	_ = store.Update(func(state *core.State) error {
 		for index, name := range names {
 			state.Nodes = append(state.Nodes, core.Node{
-				Name: name, Type: "ss", Server: "172.18.90.102", Port: 65002 + index,
+				Name: name, Type: "ss", Server: "172.18.90.102", Port: 65002 + index, Delay: 1677 + index,
 			})
 		}
 		return nil
@@ -1269,37 +1394,34 @@ func TestNodeCardsRendersGrid(t *testing.T) {
 	if strings.Contains(markup, "172.18.90.102") {
 		t.Fatalf("a server address leaked into the card title: %s", markup)
 	}
-	// Cards sit side by side: the first two share a row and differ in x. The
-	// grid is addressed by node id now that groups reorder the page.
-	ids := nodeIDsOf(t)
-	first, ok := boundsOf(world, page, "pick-GCLASH|"+ids[0])
-	if !ok {
-		t.Fatalf("card %q has no button", ids[0])
+	var cards []htmlui.Rect
+	for _, id := range nodeIDsOf(t) {
+		box, ok := boundsOf(world, page, "pick-GCLASH|"+id)
+		if !ok {
+			t.Fatalf("card %q has no button", id)
+		}
+		pingID := "node-ping-GCLASH|" + id
+		delay, ok := boundsOf(world, page, pingID)
+		if !ok || delay.X < box.X+box.Width || delay.Width < 24 || delay.Height < 24 {
+			t.Fatalf("delay needs its own click target: pick %+v, delay %+v", box, delay)
+		}
+		if _, ok := htmlui.ControlByID(world, page, pingID); !ok || strings.Contains(serialize(t, world, page, pingID), "disabled") {
+			t.Fatalf("delay on %q is not clickable", id)
+		}
+		cards = append(cards, box)
 	}
-	second, ok := boundsOf(world, page, "pick-GCLASH|"+ids[1])
-	if !ok {
-		t.Fatalf("card %q has no button", ids[1])
+	for index := 1; index < 4; index++ {
+		previous, current := cards[index-1], cards[index]
+		if current.Y != previous.Y || current.X <= previous.X+previous.Width {
+			t.Fatalf("card %d does not fit beside the previous card: %+v vs %+v", index+1, current, previous)
+		}
 	}
-	third, ok := boundsOf(world, page, "pick-GCLASH|"+ids[2])
-	if !ok {
-		t.Fatalf("card %q has no button", ids[2])
+	first, fifth := cards[0], cards[4]
+	if fifth.X != first.X || fifth.Y <= first.Y+first.Height {
+		t.Fatalf("the fifth card did not start the next row: %+v vs %+v", fifth, first)
 	}
-	if first.Y != second.Y || first.Y != third.Y {
-		t.Fatalf("cards are not on one row: %+v %+v %+v", first, second, third)
-	}
-	if !(first.X < second.X && second.X < third.X) {
-		t.Fatalf("cards do not advance in x: %+v %+v %+v", first, second, third)
-	}
-	// The fourth wraps onto a new row without overlapping the first.
-	fourth, ok := boundsOf(world, page, "pick-GCLASH|"+ids[3])
-	if !ok {
-		t.Fatalf("card %q has no button", ids[3])
-	}
-	if fourth.Y <= first.Y {
-		t.Fatalf("the fourth card did not wrap: %+v vs %+v", fourth, first)
-	}
-	if fourth.Y-first.Y < 40 {
-		t.Fatalf("rows overlap: %+v vs %+v", fourth, first)
+	if !slices.Contains(delayCellsOf(t, world, page), "1679 ms") {
+		t.Fatal("the card did not show the four-digit ping and its unit")
 	}
 }
 
@@ -1477,10 +1599,14 @@ func TestSubscriptionCardsRenderGrid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"机场甲", "机场乙"} {
-		if _, err := seed.AddSubscription(core.Subscription{
-			Name: name, URL: "https://" + name + ".example.com/sub", Enabled: true, NodeCount: 9,
-		}); err != nil {
+	for _, sub := range []core.Subscription{
+		{Name: "机场甲", Upload: 1 << 30, Download: 7 << 30, TrafficTotal: 128 << 30},
+		{Name: "机场乙", Download: 512 << 20},
+	} {
+		sub.URL = "https://" + sub.Name + ".example.com/sub"
+		sub.Enabled = true
+		sub.NodeCount = 9
+		if _, err := seed.AddSubscription(sub); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1510,6 +1636,11 @@ func TestSubscriptionCardsRenderGrid(t *testing.T) {
 	// of the raw URL, which reads like a subscription address.
 	if !strings.Contains(markup, "sub-card-plan") || !strings.Contains(markup, "套餐流量") {
 		t.Fatalf("the plan line is missing: %s", markup)
+	}
+	for _, quota := range []string{"8.0 GiB / 128.0 GiB", "已用 512.0 MiB"} {
+		if !strings.Contains(markup, quota) {
+			t.Errorf("missing subscription quota %q", quota)
+		}
 	}
 	// Relabelling nodes from the subscription page was removed, so the card
 	// only offers refresh and delete.
@@ -1723,7 +1854,7 @@ func TestAddingSubscriptionUsesHostName(t *testing.T) {
 	}
 }
 
-// TestNodeCardClickSwitchesNode checks the whole card is the switch target and
+// TestNodeCardClickSwitchesNode checks the card body is the switch target and
 // the 「使用」 button is gone.
 func TestNodeCardClickSwitchesNode(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
@@ -1822,6 +1953,9 @@ func TestLogLinesBreakInsteadOfConcatenating(t *testing.T) {
 	content := serialize(t, world, page, "log-list")
 	if !strings.Contains(content, "\n") {
 		t.Fatalf("the pane holds no line breaks: %q", content)
+	}
+	if strings.HasSuffix(content, "\n</textarea>") {
+		t.Fatalf("the pane has a blank line after the last entry: %q", content)
 	}
 	// Two separate actions must not end up glued into one line.
 	for _, line := range strings.Split(content, "\n") {
@@ -2240,6 +2374,9 @@ func TestNodeGroupCollapseAndExpand(t *testing.T) {
 	seedGroupedNodes(t)
 	world, page, rt := openUI(t)
 	settleUI(t, rt, world, 3)
+	if _, ok := htmlui.NodeByID(world, page, "pick-国内网站|n1"); ok {
+		t.Fatal("the overview allocated a card for the hidden nodes page")
+	}
 	click := func(id string) {
 		t.Helper()
 		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
@@ -2255,6 +2392,17 @@ func TestNodeGroupCollapseAndExpand(t *testing.T) {
 	}
 	click("nav-nodes")
 
+	checkToggle := func(label, icon string) {
+		t.Helper()
+		button := serialize(t, world, page, "node-toggle-all")
+		if !strings.Contains(button, `aria-label="`+label+`"`) || !strings.Contains(button, icon) {
+			t.Fatalf("group toggle should offer %q with %s: %s", label, icon, button)
+		}
+		if hint := serialize(t, world, page, "node-toggle-all-hint"); !strings.Contains(hint, label) {
+			t.Fatalf("group toggle hint should show %q: %s", label, hint)
+		}
+	}
+	checkToggle("全部折叠", "node-collapse-all.svg")
 	markup := serialize(t, world, page, "node-groups")
 	if !strings.Contains(markup, "caret-down.svg") || strings.Contains(markup, "collapsed") {
 		t.Fatalf("groups do not start expanded: %s", markup)
@@ -2274,24 +2422,33 @@ func TestNodeGroupCollapseAndExpand(t *testing.T) {
 	if !strings.Contains(markup, "caret-right.svg") {
 		t.Fatalf("the caret did not flip: %s", markup)
 	}
+	if _, ok := htmlui.NodeByID(world, page, "pick-国内网站|n1"); ok {
+		t.Fatal("the collapsed group still retains its cards")
+	}
 	// The other groups stay open.
 	if !strings.Contains(markup, "美国") || !strings.Contains(markup, "手动") {
 		t.Fatalf("collapsing one group hid the others: %s", markup)
 	}
-	// Folded and unfolded again restores the state.
-	click("group-toggle-国内网站")
+	// From a mixed state the toolbar reopens all groups.
+	checkToggle("全部展开", "node-expand-all.svg")
+	click("node-toggle-all")
 	if markup = serialize(t, world, page, "node-groups"); strings.Contains(markup, "collapsed") {
 		t.Fatalf("the group did not reopen: %s", markup)
 	}
-	// 全部折叠 then 全部展开 has to work from the toolbar.
-	click("node-collapse-all")
+	if _, ok := htmlui.NodeByID(world, page, "pick-国内网站|n1"); !ok {
+		t.Fatal("reopening the group did not restore its cards")
+	}
+	checkToggle("全部折叠", "node-collapse-all.svg")
+	click("node-toggle-all")
 	if got := strings.Count(serialize(t, world, page, "node-groups"), "collapsed"); got != 3 {
 		t.Fatalf("全部折叠 left %d collapsed, want 3", got)
 	}
-	click("node-expand-all")
+	checkToggle("全部展开", "node-expand-all.svg")
+	click("node-toggle-all")
 	if got := strings.Count(serialize(t, world, page, "node-groups"), "collapsed"); got != 0 {
 		t.Fatalf("全部展开 left %d collapsed", got)
 	}
+	checkToggle("全部折叠", "node-collapse-all.svg")
 }
 
 // TestGroupedNodeActionsUseNodeID makes sure switching and deleting still work
@@ -2453,7 +2610,6 @@ func TestNodeGroupsDoNotOverlapWhenExpanded(t *testing.T) {
 		settleUI(t, rt, world, 2)
 	}
 	click("nav-nodes")
-	click("node-expand-all")
 
 	labels := []string{"国内网站", "海外AI", "大组一", "大组二", "未分组"}
 	previousBottom := float32(0)
@@ -2504,27 +2660,40 @@ func themeColor(hex string) graphics.ColorRGBA {
 	}
 }
 
-// TestNodeListScrollbarMatchesTheme pins the node list's scrollbar styling so
-// a long expanded list keeps the slim, theme-tinted bar instead of falling
-// back to the default chunky one.
-func TestNodeListScrollbarMatchesTheme(t *testing.T) {
+// TestNodeGroupScrollbar checks that a long group's cards scroll independently
+// and that pointer actions follow the visible cards.
+func TestNodeGroupScrollbar(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
-	seedGroupedNodes(t)
+	store, err := core.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(state *core.State) error {
+		for index := range 33 {
+			name := fmt.Sprintf("节点%d", index)
+			state.Nodes = append(state.Nodes, core.Node{ID: name, Name: name, Type: "vless", Server: "1.1.1.1", Port: 1})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	world, page, rt := openUI(t)
-	settleUI(t, rt, world, 3)
-	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
-		t.Fatal(err)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
 	}
-	if err := rt.Dispatch(); err != nil {
-		t.Fatal(err)
-	}
-	if err := htmlui.Sync(world); err != nil {
-		t.Fatal(err)
-	}
-	settleUI(t, rt, world, 2)
+	click("nav-nodes")
 
-	style, ok := htmlui.NodeScrollStyle(world, page, "node-groups")
+	const paneID = "group-scroll-未分组-0"
+	outerStyle, ok := htmlui.NodeScrollStyle(world, page, "node-groups")
+	if !ok || !outerStyle.Hidden {
+		t.Fatal("the group list must hide its outer scrollbar")
+	}
+	style, ok := htmlui.NodeScrollStyle(world, page, paneID)
 	if !ok {
 		t.Fatal("the node list has no scrollbar style")
 	}
@@ -2543,5 +2712,59 @@ func TestNodeListScrollbarMatchesTheme(t *testing.T) {
 	// A transparent track keeps the bar sitting directly on the page.
 	if got := style.TrackColor; got != themeColor("transparent") {
 		t.Fatalf("track color = %v, want transparent", got)
+	}
+	pane, ok := htmlui.NodeByID(world, page, paneID)
+	if !ok {
+		t.Fatal("missing group scroll pane")
+	}
+	area, ok := pane.ScrollContainer()
+	if !ok {
+		t.Fatal("the pane does not scroll")
+	}
+	header, _ := boundsOf(world, page, "group-head-未分组")
+	viewport, _ := pane.Bounds()
+	lastCard, _ := boundsOf(world, page, "pick-GCLASH|节点32")
+	if viewport.Y < header.Y+header.Height || lastCard.Y < viewport.Y+viewport.Height {
+		t.Fatalf("the scrollbar must start below the header and clip the long list: header %+v, pane %+v, last card %+v", header, viewport, lastCard)
+	}
+	if err := scene.SyncUIGlobalTransformSystem("").Run(world); err != nil {
+		t.Fatal(err)
+	}
+	in, _ := world.GetResource[*input.State]()
+	in.MoveMouse(float64(viewport.X+20), float64(viewport.Y+20))
+	in.ScrollMouse(0, -100)
+	if err := scene.UIScrollSystem("").Run(world); err != nil {
+		t.Fatal(err)
+	}
+	offset, _ := scene.GetUIScrollOffset(world, area)
+	if offset.Y() >= 0 {
+		t.Fatal("the wheel did not scroll the cards")
+	}
+	outer, _ := htmlui.NodeByID(world, page, "node-groups")
+	outerArea, _ := outer.ScrollContainer()
+	if offset, _ := scene.GetUIScrollOffset(world, outerArea); offset.Y() != 0 {
+		t.Fatal("scrolling the cards moved the group header")
+	}
+	x := lastCard.X + lastCard.Width/2
+	y := lastCard.Y + lastCard.Height/2 + offset.Y()
+	if y < viewport.Y || y >= viewport.Y+viewport.Height {
+		t.Fatalf("the last card could not be scrolled into view: card %g, pane %+v", y, viewport)
+	}
+	click("pick-GCLASH|节点32")
+	if got, _ := scene.GetUIScrollOffset(world, area); got != offset {
+		t.Fatalf("selecting the node reset its group's scroll position: got %v, want %v", got, offset)
+	}
+	lastCard, _ = boundsOf(world, page, "pick-GCLASH|节点32")
+	x = lastCard.X + lastCard.Width/2
+	y = lastCard.Y + lastCard.Height/2 + offset.Y()
+	in.PressMouse(input.MouseRight, float64(x), float64(y))
+	if err := rt.Update(1.0 / 60); err != nil {
+		t.Fatal(err)
+	}
+	in.EndFrame()
+	click("node-menu-delete")
+	nodes := readState(t).Nodes
+	if len(nodes) != 32 || slices.ContainsFunc(nodes, func(node core.Node) bool { return node.ID == "节点32" }) {
+		t.Fatal("the context menu did not delete the visible card")
 	}
 }

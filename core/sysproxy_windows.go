@@ -18,7 +18,7 @@ const (
 var wininet = windows.NewLazySystemDLL("wininet.dll")
 
 // setSystemProxy writes the WinINet proxy settings used by most browsers.
-func setSystemProxy(host string, port int, enable bool, bypass []string) error {
+func (*sysProxyState) setSystemProxy(host string, port int, enable bool, bypass []string) error {
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE)
 	if err != nil {
 		return fmt.Errorf("gclash: open internet settings: %w", err)

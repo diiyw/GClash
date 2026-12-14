@@ -2,6 +2,29 @@ package core
 
 import "testing"
 
+func TestNodeSnapshotOmitsPayloadsAndIsolatesSelections(t *testing.T) {
+	store := &Store{state: State{
+		Settings: Settings{GroupSelections: map[string]string{"group": "node"}, ExtraRules: []string{"MATCH,DIRECT"}},
+		Nodes:    []Node{{Name: "node", Config: map[string]any{"password": "secret"}}},
+		Subscriptions: []Subscription{{
+			Enabled: true,
+			Rules:   []string{"DOMAIN,example.com,DIRECT"},
+			Groups:  []Group{{Name: "group", Proxies: []string{"node"}}},
+		}},
+	}}
+	view := store.NodeSnapshot()
+	if view.Nodes[0].Config != nil || view.Subscriptions[0].Rules != nil || view.Settings.ExtraRules != nil {
+		t.Fatal("node snapshot retained proxy configuration or routing rules")
+	}
+	view.Nodes[0].Name = "edited"
+	view.Settings.GroupSelections["group"] = "edited"
+	view.Subscriptions[0].Groups[0].Proxies[0] = "edited"
+	state := store.Snapshot()
+	if state.Nodes[0].Name != "node" || state.Settings.GroupSelections["group"] != "node" || state.Subscriptions[0].Groups[0].Proxies[0] != "node" {
+		t.Fatal("editing the node snapshot changed stored nodes or selectors")
+	}
+}
+
 func TestStoreBackupRoundTrip(t *testing.T) {
 	store, err := Open(t.TempDir())
 	if err != nil {

@@ -5,13 +5,15 @@ import (
 	"errors"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 
-	"gclash/internal/overview"
+	"gclash/internal/emoji"
 
 	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
+	"github.com/onix-engine/onix/scene"
 	windowsvg "github.com/onix-engine/onix/window/codec/svg"
 )
 
@@ -40,7 +42,8 @@ func main() {
 	if err := OnixInstallSystems(app); err != nil {
 		panic(err)
 	}
-	if err := app.AddSystem(onix.StageRender, overview.OverviewLatencySystem()); err != nil {
+	scene.RegisterSpriteLayersRenderer2D(app.World)
+	if err := app.AddSystem(onix.StagePostUpdate, emoji.FieldSystem()); err != nil {
 		panic(err)
 	}
 	if err := app.OpenModuleWindow(plan.Spec, source, windowsvg.Decoder[windowsvg.Size128]{}); err != nil {
@@ -57,6 +60,9 @@ func main() {
 		app.Destroy()
 		panic(err)
 	}
+	// Drop temporary config and module-loading buffers before the on-demand
+	// render loop goes idle. Steady-state collection stays with the runtime.
+	debug.FreeOSMemory()
 	stopWake := context.AfterFunc(ctx, app.RequestRender)
 	defer stopWake()
 	if err := application.Run(); err != nil && !errors.Is(err, context.Canceled) {

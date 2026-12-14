@@ -9,6 +9,8 @@
     "height": 720,
     "title": "GClash",
     "icon": "app/logo.svg",
+    "decorations": "none",
+    "titleBarHeight": 40,
     "vsync": null,
     "fps": null,
     "tps": null

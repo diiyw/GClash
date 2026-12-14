@@ -57,6 +57,11 @@ func TestLogStoreCapsHistory(t *testing.T) {
 	if got := len(store.Lines("core")); got != logCapacity {
 		t.Fatalf("kept %d lines, want %d", got, logCapacity)
 	}
+	_, _, revision := store.Stats()
+	store.AddCore("info", "latest")
+	if lines, gui, next := store.Stats(); lines != logCapacity || gui != 0 || next == revision {
+		t.Fatalf("full buffer update: core=%d gui=%d revision=%d -> %d", lines, gui, revision, next)
+	}
 	store.Clear()
 	if got := len(store.Lines("all")); got != 0 {
 		t.Fatalf("clear left %d lines", got)

@@ -133,7 +133,9 @@ func trimHistoryAt(samples []HistorySample, now time.Time) []HistorySample {
 	if keep == 0 {
 		return samples
 	}
-	return append([]HistorySample(nil), samples[keep:]...)
+	length := copy(samples, samples[keep:])
+	clear(samples[length:])
+	return samples[:length]
 }
 
 // trimHistory keeps the chart window after the current wall-clock time.
@@ -175,11 +177,12 @@ func NewEngine(store *Store) *Engine {
 	engine.install = NewInstaller(store.Dir())
 	engine.logs = NewLogStore(store.Dir())
 	engine.traffic = NewTrafficStore()
-	engine.traffic.SetEnabled(store.Snapshot().Settings.RecordTraffic)
+	settings := store.SettingsSnapshot()
+	engine.traffic.SetEnabled(settings.RecordTraffic)
 	if engine.Enabled {
-		engine.proxy.sync(store.Snapshot().Settings.SystemProxy)
+		engine.proxy.sync(settings.SystemProxy)
 	} else {
-		engine.proxy.mark(store.Snapshot().Settings.SystemProxy)
+		engine.proxy.mark(settings.SystemProxy)
 	}
 	if engine.Enabled {
 		engine.ReapStale()
@@ -224,7 +227,7 @@ func (e *Engine) Installer() *Installer { return e.install }
 // MissingCore reports whether no mihomo executable could be found, which is the
 // trigger for the automatic install.
 func (e *Engine) MissingCore() bool {
-	_, err := ResolveBinary(e.store.Snapshot().Settings.CoreBinary, e.store.Dir())
+	_, err := ResolveBinary(e.store.SettingsSnapshot().CoreBinary, e.store.Dir())
 	return err != nil
 }
 
@@ -252,7 +255,7 @@ func (e *Engine) InstallCore(ctx context.Context) error {
 // It runs `mihomo -v`, which is the only way to learn the version before the
 // process is up; once it answers, RuntimeVersion takes over.
 func (e *Engine) DetectVersion() (string, error) {
-	binary, err := ResolveBinary(e.store.Snapshot().Settings.CoreBinary, e.store.Dir())
+	binary, err := ResolveBinary(e.store.SettingsSnapshot().CoreBinary, e.store.Dir())
 	if err != nil {
 		return "", err
 	}
@@ -333,7 +336,7 @@ func BuildConfig(state State) (string, error) {
 		names[group.Name] = true
 	}
 	if len(nodes) > 0 {
-		proxies := make([]*yaml.Node, 0, len(nodes))
+		proxies := make([]proxyConfig, 0, len(nodes))
 		for _, node := range nodes {
 			proxies = append(proxies, proxyYAML(node, names))
 		}
@@ -354,10 +357,10 @@ func BuildConfig(state State) (string, error) {
 	routing := struct {
 		Providers map[string]ruleProvider `yaml:"rule-providers,omitempty"`
 		Rules     []string                `yaml:"rules"`
-	}{Providers: providers}
-	for _, entry := range ruleEntries(state, providers) {
+	}{Providers: providers, Rules: make([]string, 0, ruleCapacity(state))}
+	forEachRule(state, providers, func(entry RuleEntry) {
 		routing.Rules = append(routing.Rules, entry.Rule)
-	}
+	})
 	for _, sub := range state.Subscriptions {
 		if !sub.Enabled {
 			continue
@@ -586,28 +589,17 @@ func inlineScalar(value any) string {
 	}
 }
 
-// proxyYAML encodes one proxy mapping with name and type first, so the
-// generated document stays readable when a node carries many options.
-func proxyYAML(node Node, names map[string]bool) *yaml.Node {
-	mapping := &yaml.Node{Kind: yaml.MappingNode}
-	add := func(key string, value any) {
-		if value == nil || key == "name" {
-			return
-		}
-		// A dialer-proxy that points at a node or group we did not keep would
-		// make mihomo abort, so the option is dropped instead.
-		if key == "dialer-proxy" {
-			if text, ok := value.(string); ok && !names[text] {
-				return
-			}
-		}
-		keyNode := &yaml.Node{Kind: yaml.ScalarNode, Value: key}
-		valueNode := &yaml.Node{Kind: yaml.ScalarNode}
-		if err := valueNode.Encode(value); err != nil {
-			valueNode.SetString(fmt.Sprint(value))
-		}
-		mapping.Content = append(mapping.Content, keyNode, valueNode)
-	}
+// proxyConfig keeps the required fields first and encodes optional fields
+// inline in the same YAML pass as the rest of the proxy list.
+type proxyConfig struct {
+	Name    string         `yaml:"name"`
+	Type    string         `yaml:"type"`
+	Server  string         `yaml:"server"`
+	Port    int            `yaml:"port"`
+	Options map[string]any `yaml:",inline"`
+}
+
+func proxyYAML(node Node, names map[string]bool) proxyConfig {
 	server := node.Server
 	if configured, ok := node.Config["server"].(string); ok && configured != "" {
 		server = configured
@@ -616,31 +608,27 @@ func proxyYAML(node Node, names map[string]bool) *yaml.Node {
 	if configured := intValue(node.Config["port"]); configured > 0 {
 		port = configured
 	}
-	mapping.Content = append(mapping.Content,
-		&yaml.Node{Kind: yaml.ScalarNode, Value: "name"},
-		&yaml.Node{Kind: yaml.ScalarNode, Value: node.Name},
-		&yaml.Node{Kind: yaml.ScalarNode, Value: "type"},
-		&yaml.Node{Kind: yaml.ScalarNode, Value: node.Type},
-		&yaml.Node{Kind: yaml.ScalarNode, Value: "server"},
-		&yaml.Node{Kind: yaml.ScalarNode, Value: server},
-		&yaml.Node{Kind: yaml.ScalarNode, Value: "port"},
-		&yaml.Node{Kind: yaml.ScalarNode, Value: strconv.Itoa(port)},
-	)
-	// name/type/server/port are written above, so a copy from the subscription
-	// would produce a duplicate mapping key and mihomo refuses to load it.
-	keys := make([]string, 0, len(node.Config))
-	for key := range node.Config {
-		switch key {
-		case "name", "type", "server", "port":
+	proxy := proxyConfig{Name: node.Name, Type: node.Type, Server: server, Port: port}
+	for key, value := range node.Config {
+		if value == nil {
 			continue
 		}
-		keys = append(keys, key)
+		switch key {
+		case "name", "type", "server", "port":
+			// These keys already have dedicated fields on proxyConfig.
+			continue
+		case "dialer-proxy":
+			// Mihomo rejects references to nodes or groups that were filtered out.
+			if name, ok := value.(string); ok && !names[name] {
+				continue
+			}
+		}
+		if proxy.Options == nil {
+			proxy.Options = make(map[string]any, len(node.Config))
+		}
+		proxy.Options[key] = value
 	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		add(key, node.Config[key])
-	}
-	return mapping
+	return proxy
 }
 
 func quoteIfNeeded(name string) string {
@@ -694,7 +682,7 @@ func (e *Engine) apply() error {
 	if err := e.lifecycle.Err(); err != nil {
 		return err
 	}
-	settings := e.store.Snapshot().Settings
+	settings := e.store.SettingsSnapshot()
 	client, err := e.clientFor(settings)
 	if err != nil {
 		e.setError(err)
@@ -787,7 +775,7 @@ func (e *Engine) reload(ctx context.Context, client *Client, path string, force 
 
 // start launches the core process with the configuration and waits for it.
 func (e *Engine) start(ctx context.Context, client *Client, path string) error {
-	binary, err := ResolveBinary(e.store.Snapshot().Settings.CoreBinary, e.store.Dir())
+	binary, err := ResolveBinary(e.store.SettingsSnapshot().CoreBinary, e.store.Dir())
 	if err != nil {
 		return err
 	}
@@ -839,7 +827,7 @@ func onOffText(enabled bool) string {
 // the new mode's node in effect as part of the same action.
 func (e *Engine) SetMode(mode Mode) error {
 	client := e.Client()
-	previous := e.store.Snapshot().Settings.Mode
+	previous := e.store.SettingsSnapshot().Mode
 	if err := e.store.SetMode(mode); err != nil {
 		return err
 	}
@@ -934,7 +922,7 @@ func (e *Engine) selectGroups(parent context.Context, client *Client) error {
 	if err != nil {
 		return err
 	}
-	settings := e.store.Snapshot().Settings
+	settings := e.store.SettingsSnapshot()
 	selections := make(map[string]string, len(settings.GroupSelections)+1)
 	for group, name := range settings.GroupSelections {
 		selections[group] = name
@@ -1025,7 +1013,7 @@ func (e *Engine) TestProxy(name string) map[string]int {
 	if !e.Enabled || client == nil || !e.ProcessAlive() || strings.TrimSpace(name) == "" {
 		return nil
 	}
-	settings := e.store.Snapshot().Settings
+	settings := e.store.SettingsSnapshot()
 	testURL := strings.TrimSpace(settings.TestURL)
 	if testURL == "" {
 		testURL = DefaultSettings().TestURL
@@ -1155,7 +1143,7 @@ func (e *Engine) TestNodeDelays(names []string) map[string]int {
 	if !e.Enabled || client == nil || !e.ProcessAlive() {
 		return nil
 	}
-	settings := e.store.Snapshot().Settings
+	settings := e.store.SettingsSnapshot()
 	testURL := strings.TrimSpace(settings.TestURL)
 	if testURL == "" {
 		testURL = DefaultSettings().TestURL
@@ -1223,7 +1211,7 @@ func testableType(kind string) bool {
 func (e *Engine) watchStreams(client *Client) {
 	e.stopStreams()
 	e.seedLogs()
-	level := e.store.Snapshot().Settings.LogLevel
+	level := e.store.SettingsSnapshot().LogLevel
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	e.mu.Lock()
@@ -1404,15 +1392,26 @@ func (e *Engine) RefreshStats() {
 	defer e.statsMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	stats, err := client.Stats(ctx)
-	if err != nil {
-		return
-	}
 	config, err := client.Configs(ctx)
 	if err != nil {
 		return
 	}
-	streaming := e.streamsActive()
+	// /connections can be several MiB. Don't request a second copy while
+	// the streams supply the counters and the complete connection list.
+	if e.streamsActive() {
+		e.mu.Lock()
+		e.status.Mode = Mode(config.Mode)
+		// Keep a baseline in case the traffic stream drops before the next tick.
+		e.status.at = time.Now()
+		e.status.lastUpload = e.status.UploadTotal
+		e.status.lastDownload = e.status.DownloadTotal
+		e.mu.Unlock()
+		return
+	}
+	stats, err := client.Stats(ctx)
+	if err != nil {
+		return
+	}
 	now := time.Now()
 	e.mu.RLock()
 	previous := e.status
@@ -1420,7 +1419,9 @@ func (e *Engine) RefreshStats() {
 	streamConnections := e.connectionStream
 	streamMemory := e.memoryStream
 	e.mu.RUnlock()
-	e.traffic.Update(now, stats.Connections)
+	if !streamConnections {
+		e.traffic.Update(now, stats.Connections)
+	}
 	e.mu.Lock()
 	e.status.Mode = Mode(config.Mode)
 	e.status.at = now
@@ -1431,7 +1432,7 @@ func (e *Engine) RefreshStats() {
 		e.status.DownloadTotal = stats.DownloadTotal
 		e.status.Connections = len(stats.Connections)
 	}
-	if !streaming {
+	if !streamTotals {
 		rate := func(current, last int64) int64 {
 			if previous.at.IsZero() {
 				return 0
@@ -1487,16 +1488,11 @@ func (e *Engine) refreshMemoryFallback() {
 // snapshot carries nothing but the totals.
 func (e *Engine) Traffic() TrafficStats {
 	e.mu.RLock()
+	// Both the connection stream and the REST fallback populate these counters
+	// in the background. Reading the traffic page must never wait on the core.
 	up, down := e.status.UploadRate, e.status.DownloadRate
+	stats := CoreStats{UploadTotal: e.status.UploadTotal, DownloadTotal: e.status.DownloadTotal}
 	e.mu.RUnlock()
-	stats := CoreStats{}
-	if client := e.Client(); client != nil && e.Enabled && e.ProcessAlive() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		if answer, err := client.Stats(ctx); err == nil {
-			stats = answer
-		}
-	}
 	return e.traffic.Snapshot(stats, up, down)
 }
 
@@ -1606,6 +1602,7 @@ func (e *Engine) ClearTrafficHistory() {
 // Snapshot reports the live status for the UI.
 func (e *Engine) Snapshot() Status {
 	alive := e.ProcessAlive()
+	now := time.Now()
 	e.mu.RLock()
 	status := Status{
 		Running:            alive,
@@ -1621,22 +1618,22 @@ func (e *Engine) Snapshot() Status {
 		Mode:               e.status.Mode,
 		SystemProxy:        e.proxy.enabled(),
 		Tun:                alive && e.tunActive,
-		MemoryHistory:      rateHistory(e.status.MemoryHistory, time.Now()),
-		ConnectionsHistory: rateHistory(e.status.ConnectionsHistory, time.Now()),
+		History:            rateHistory(e.history, now),
+		MemoryHistory:      rateHistory(e.status.MemoryHistory, now),
+		ConnectionsHistory: rateHistory(e.status.ConnectionsHistory, now),
 	}
-	status.History = rateHistory(e.history, time.Now())
 	e.mu.RUnlock()
 	if alive {
 		status.Error = ""
 	}
-	settings := e.store.Snapshot().Settings
+	mode, port, tun := e.store.statusSettings()
 	if status.Mode == "" {
-		status.Mode = settings.Mode
+		status.Mode = mode
 	}
 	if !e.Enabled {
-		status.Tun = settings.Tun
+		status.Tun = tun
 	}
-	status.MixedPort = settings.MixedPort
+	status.MixedPort = port
 	return status
 }
 

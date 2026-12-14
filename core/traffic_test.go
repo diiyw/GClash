@@ -1,9 +1,47 @@
 package core
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
+
+func TestTrafficStoreBoundsOverlappingWindows(t *testing.T) {
+	store := NewTrafficStore()
+	now := time.Now()
+	conns := make([]Connection, trafficCapacity*2)
+	for i := range conns {
+		conns[i].ID = strconv.Itoa(i)
+	}
+	for end := trafficCapacity; end <= len(conns); end += 100 {
+		store.Update(now, conns[:end])
+		if len(store.active) != trafficCapacity || len(store.order) != trafficCapacity {
+			t.Fatalf("after %d connections: active=%d order=%d", end, len(store.active), len(store.order))
+		}
+		stats := store.Snapshot(CoreStats{}, 0, 0)
+		if len(stats.History) != 0 {
+			t.Fatal("a live connection was reported as closed")
+		}
+		for i, conn := range stats.Active {
+			if conn.ID != conns[end-1-i].ID {
+				t.Fatalf("wrong connection at %d: %q", i, conn.ID)
+			}
+		}
+	}
+	store.Update(now, nil)
+	store.Update(now, conns[:2])
+	store.Update(now, nil)
+	history := store.Snapshot(CoreStats{}, 0, 0).History
+	if len(history) != trafficCapacity || history[0].ID != "1" || history[1].ID != "0" || history[2].ID != conns[len(conns)-1].ID {
+		t.Fatal("history did not retain the most recent closures in order")
+	}
+	store.ClearHistory()
+	store.Update(now, conns[:1])
+	store.Update(now, nil)
+	if history := store.Snapshot(CoreStats{}, 0, 0).History; len(history) != 1 || history[0].ID != "0" {
+		t.Fatal("history did not reset after clearing")
+	}
+}
 
 func TestTrafficStoreConnectionRates(t *testing.T) {
 	store := NewTrafficStore()

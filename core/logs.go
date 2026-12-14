@@ -44,12 +44,12 @@ func (e LogEntry) Line() string {
 // mihomo.log; the /logs subscription is what gives the UI structured lines with
 // levels, while the file is the fallback after a crash.
 type LogStore struct {
-	mu      sync.Mutex
-	gui     []LogEntry
-	core    []LogEntry
-	path    string
-	file    *os.File
-	dropped int
+	mu       sync.Mutex
+	gui      []LogEntry
+	core     []LogEntry
+	path     string
+	file     *os.File
+	revision uint64
 }
 
 // NewLogStore prepares a store that also appends GUI lines to gui.log.
@@ -99,12 +99,21 @@ func (s *LogStore) appendLog(sink *[]LogEntry, entry LogEntry) {
 	defer s.mu.Unlock()
 	*sink = append(*sink, entry)
 	if len(*sink) > logCapacity {
+		(*sink)[0] = LogEntry{}
 		*sink = (*sink)[len(*sink)-logCapacity:]
-		s.dropped++
 	}
+	s.revision++
 	if s.file != nil && entry.Source == "gui" {
 		fmt.Fprintf(s.file, "%s %-7s %s\n", entry.Time.Format("2006-01-02T15:04:05.000"), strings.ToUpper(entry.Level), entry.Message)
 	}
+}
+
+// Stats lets the UI detect new lines even when a full buffer replaces its
+// oldest entry, without copying and sorting the log on every frame.
+func (s *LogStore) Stats() (coreLines, guiLines int, revision uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.core), len(s.gui), s.revision
 }
 
 // Lines returns the recent lines of one source ("core", "gui" or "all").
@@ -132,7 +141,7 @@ func (s *LogStore) Lines(source string) []LogEntry {
 func (s *LogStore) Clear() {
 	s.mu.Lock()
 	s.gui, s.core = nil, nil
-	s.dropped = 0
+	s.revision++
 	s.mu.Unlock()
 }
 
