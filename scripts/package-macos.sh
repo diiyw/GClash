@@ -24,7 +24,9 @@ pkgbuild --analyze --root "$stage/image" "$stage/components.plist"
 /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$stage/components.plist"
 # Old DMGs advertised 1.0.0 even when the GClash release tag was 0.x.
 /usr/libexec/PlistBuddy -c 'Set :0:BundleIsVersionChecked false' "$stage/components.plist"
-pkgbuild --compression latest --root "$stage/image" --component-plist "$stage/components.plist" \
+# Match Go 1.27's deployment target when selecting the payload compression.
+pkgbuild --min-os-version 13.0 --compression latest \
+  --root "$stage/image" --component-plist "$stage/components.plist" \
   --identifier com.gclash.desktop --version "$version" --install-location /Applications \
   --scripts "$root/scripts/macos" "$out/GClash_${version}_${arch}.pkg"
 ln -s /Applications "$stage/image/Applications"
