@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -288,8 +289,10 @@ type CoreConfig struct {
 	Mode      string `json:"mode"`
 	MixedPort int    `json:"mixed-port"`
 	AllowLan  bool   `json:"allow-lan"`
+	Sniffing  bool   `json:"sniffing"`
 	Tun       struct {
-		Enable bool `json:"enable"`
+		Enable         bool `json:"enable"`
+		FileDescriptor int  `json:"file-descriptor"`
 	} `json:"tun"`
 }
 
@@ -316,6 +319,12 @@ func (c *Client) ReplaceConfigs(ctx context.Context, path string, force bool) er
 		endpoint += "?force=true"
 	}
 	_, err := c.do(ctx, http.MethodPut, endpoint, map[string]string{"path": path}, nil)
+	return err
+}
+
+// Apply a candidate configuration without overwriting the last saved file.
+func (c *Client) replaceConfigPayload(ctx context.Context, config string) error {
+	_, err := c.do(ctx, http.MethodPut, "/configs", map[string]string{"payload": config}, nil)
 	return err
 }
 
@@ -441,19 +450,24 @@ func (c *Client) Memory(ctx context.Context, report func(MemoryValue)) error {
 // ConnectionMeta is the metadata block of one connection.
 type ConnectionMeta struct {
 	Network         string `json:"network"`
+	Type            string `json:"type"`
+	InboundName     string `json:"inboundName"`
 	SourceIP        string `json:"sourceIP"`
 	SourcePort      string `json:"sourcePort"`
 	DestinationIP   string `json:"destinationIP"`
 	DestinationPort string `json:"destinationPort"`
 	Host            string `json:"host"`
+	SniffHost       string `json:"sniffHost"`
+}
+
+// Match mihomo's RuleHost even when sniffing did not replace the destination.
+func (m ConnectionMeta) hostname() string {
+	return cmp.Or(m.SniffHost, m.Host)
 }
 
 // Address renders the target as host:port, falling back to ip:port.
 func (m ConnectionMeta) Address() string {
-	host := m.Host
-	if host == "" {
-		host = m.DestinationIP
-	}
+	host := cmp.Or(m.hostname(), m.DestinationIP)
 	if m.DestinationPort == "" {
 		return host
 	}

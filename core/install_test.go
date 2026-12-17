@@ -584,14 +584,14 @@ func TestRefreshSubscriptionKeepsGroups(t *testing.T) {
 		}
 		t.Fatalf("the subscription group is missing from the core: %v", names)
 	}
-	// Every group offers every node plus DIRECT, so a selector never hides a
-	// node the subscription shipped.
-	if len(group.All) != 3 {
-		t.Fatalf("core sees %d members: %v", len(group.All), group.All)
+	// Preserve the provider's upstream selector. Adding Socks5-OpenAI to the
+	// group it dials through would let it select itself.
+	if !slices.Equal(group.All, stored[0].Proxies) {
+		t.Fatalf("upstream selector = %v, want %v", group.All, stored[0].Proxies)
 	}
 	for _, want := range []string{"Forward-香港", "Socks5-OpenAI", "DIRECT"} {
-		if !slices.Contains(group.All, want) {
-			t.Fatalf("group is missing %q: %v", want, group.All)
+		if members := proxies[GroupName].All; !slices.Contains(members, want) {
+			t.Fatalf("default group is missing %q: %v", want, members)
 		}
 	}
 	// Every dialer-proxy the core accepted has to resolve, which is exactly

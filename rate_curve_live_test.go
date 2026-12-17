@@ -137,6 +137,7 @@ func TestTrafficRowsStayMountedAcrossSamplesAndScrollWhilePaused(t *testing.T) {
 		id := fmt.Sprintf("conn-%03d", i)
 		connections[i] = core.Connection{ID: id, Meta: core.ConnectionMeta{Host: id + ".example", DestinationPort: "443"}}
 	}
+	connections[0].Meta = core.ConnectionMeta{Type: "Tun", SniffHost: "conn-000.example", DestinationIP: "203.0.113.45", DestinationPort: "443"}
 	world, page, rt := openRateUI(t, connections)
 	click := func(id string) {
 		t.Helper()
@@ -201,7 +202,7 @@ func TestTrafficRowsStayMountedAcrossSamplesAndScrollWhilePaused(t *testing.T) {
 		t.Fatal("the final connection is missing at the bottom of the paused list")
 	}
 	click(oldest)
-	if details := serialize(t, world, page, "traffic-details"); !strings.Contains(details, "conn-000.example:443") {
+	if details := serialize(t, world, page, "traffic-details"); !strings.Contains(details, "conn-000.example:443") || !strings.Contains(details, "203.0.113.45:443") {
 		t.Fatalf("wrong connection after scrolling: %s", details)
 	}
 	click("traffic-dialog-close")
@@ -216,7 +217,7 @@ func TestTrafficRowsStayMountedAcrossSamplesAndScrollWhilePaused(t *testing.T) {
 	for _, tc := range []struct {
 		query string
 		rows  int
-	}{{"gemini", 0}, {"conn-012", 1}} {
+	}{{"gemini", 0}, {"conn-012", 1}, {"conn-000.example", 1}, {"203.0.113.45", 1}} {
 		search(tc.query)
 		if rows := serialize(t, world, page, "traffic-list"); strings.Count(rows, "<tr") != tc.rows {
 			t.Fatalf("search %q: expected %d rows, got %s", tc.query, tc.rows, rows)

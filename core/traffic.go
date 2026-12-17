@@ -155,8 +155,10 @@ func (s *TrafficStore) Update(now time.Time, conns []Connection) {
 		record.RulePayload = conn.RulePayload
 		record.Network = conn.Meta.Network
 		record.Source = net.JoinHostPort(conn.Meta.SourceIP, conn.Meta.SourcePort)
-		record.Destination = net.JoinHostPort(conn.Meta.DestinationIP, conn.Meta.DestinationPort)
-		record.Host = conn.Meta.Host
+		if conn.Meta.DestinationIP != "" {
+			record.Destination = net.JoinHostPort(conn.Meta.DestinationIP, conn.Meta.DestinationPort)
+		}
+		record.Host = conn.Meta.hostname()
 		record.Address = conn.Meta.Address()
 	}
 	s.seen = true

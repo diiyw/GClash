@@ -224,6 +224,8 @@ type Settings struct {
 	TestURL     string `json:"testUrl"`
 	TestTimeout int    `json:"testTimeout"`
 	Selected    string `json:"selected"`
+	// TunGroup is the last explicit rule-mode selection for the TUN fallback.
+	TunGroup string `json:"tunGroup,omitempty"`
 	// GroupSelections remembers each proxy-group's own choice. Selected is kept
 	// as the GCLASH/default-selector choice for compatibility with old configs.
 	GroupSelections map[string]string `json:"groupSelections,omitempty"`
@@ -369,6 +371,11 @@ func (s *Store) normalize() bool {
 		changed = true
 		s.state.Settings.Selected = GroupName
 	}
+	// In older stores only the overview knew which selector the user chose.
+	if group := s.state.Settings.UIState["overviewGroup"]; s.state.Settings.TunGroup == "" && group != "" && group != GlobalModeGroup && s.state.Settings.GroupSelections[group] != "" {
+		s.state.Settings.TunGroup = group
+		changed = true
+	}
 	// Documents written before the switch existed carry no recordTraffic key.
 	// Recording is the default, so only an explicit false turns it off.
 	if !s.hasRecordTraffic {
@@ -482,7 +489,7 @@ func (s *Store) NodeSnapshot() State {
 	}
 	settings := s.state.Settings
 	out := State{
-		Settings:      Settings{Mode: settings.Mode, Selected: settings.Selected, GroupSelections: maps.Clone(settings.GroupSelections)},
+		Settings:      Settings{Mode: settings.Mode, Tun: settings.Tun, TunGroup: settings.TunGroup, Selected: settings.Selected, GroupSelections: maps.Clone(settings.GroupSelections)},
 		Nodes:         slices.Clone(s.state.Nodes),
 		Groups:        groups(s.state.Groups),
 		Subscriptions: slices.Clone(s.state.Subscriptions),

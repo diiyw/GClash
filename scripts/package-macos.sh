@@ -14,7 +14,11 @@ ditto "$out/GClash.app" "$app"
 numeric=${version%%-*}
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $numeric" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $numeric" "$app/Contents/Info.plist"
+mkdir -p "$app/Contents/Helpers"
+(cd "$root" && CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -o "$app/Contents/Helpers/gclash-tun" ./cmd/gclash-tun)
+codesign --force --sign - "$app/Contents/Helpers/gclash-tun"
 codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
 
 pkgbuild --analyze --root "$stage/image" "$stage/components.plist"
 /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$stage/components.plist"

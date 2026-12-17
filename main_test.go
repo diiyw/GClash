@@ -639,6 +639,8 @@ func TestUIWithRealCore(t *testing.T) {
 	}
 	checkSelection := func(group, name string) {
 		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
 		proxies, err := client.Proxies(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -678,25 +680,49 @@ func TestUIWithRealCore(t *testing.T) {
 	}
 	checkSelection(core.GroupName, "组外节点")
 	event("nav-overview", htmlui.EventClick, "")
-	for _, action := range []string{"overview-ping", "overview-download"} {
-		event(action, htmlui.EventClick, "")
+	waitForOne := func(label string) {
+		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			settleUI(t, runtime, world, 1)
 			status := serialize(t, world, page, "overview-test-status")
-			if strings.Contains(status, "完成") && strings.Contains(status, "共 1 个") {
-				break
+			if strings.Contains(status, label+"完成") && strings.Contains(status, "共 1 个") && !strings.Contains(status, "hidden") {
+				return
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%s did not finish for the selected group: %s", action, status)
+				t.Fatalf("%s did not finish for the selected group: %s", label, status)
 			}
 		}
 	}
+	event("overview-ping", htmlui.EventClick, "")
+	waitForOne("延迟测试")
+	event("overview-download", htmlui.EventClick, "")
+	waitForOne("下载测速")
 	for _, node := range readState(t).Nodes {
 		if node.Name == "组内节点" && (node.Delay != -1 || node.DownloadRate != -1) ||
 			node.Name == "组外节点" && (node.Delay != 0 || node.DownloadRate != 0) {
 			t.Errorf("unexpected group test results for %s: delay %d, download %d", node.Name, node.Delay, node.DownloadRate)
 		}
+	}
+	// Unlike the manual group, GCLASH contains two testable nodes.
+	event("overview-group", htmlui.EventChange, core.GroupName)
+	event(overviewPickID("组内节点"), htmlui.EventClick, "")
+	for _, probe := range []struct{ action, label, result string }{
+		{"ping", "延迟测试", "超时"}, {"download", "下载测速", "↓ 失败"},
+	} {
+		id := "node-" + probe.action + "-GCLASH|组外节点"
+		event(id, htmlui.EventClick, "")
+		if !containsSpinner([]string{serialize(t, world, page, id)}) || strings.Count(serialize(t, world, page, "overview-grid"), "testing") != 1 {
+			t.Fatalf("expected only %s to be testing", id)
+		}
+		waitForOne(probe.label)
+		if cell := serialize(t, world, page, id); !strings.Contains(cell, probe.result) || strings.Contains(cell, "disabled") {
+			t.Fatalf("%s did not show the result and allow retesting: %s", id, cell)
+		}
+		if toolbar := serialize(t, world, page, "node-test"); !strings.Contains(toolbar, "测试全部下载速度") {
+			t.Fatalf("%s changed the batch test mode: %s", id, toolbar)
+		}
+		checkSelection(core.GroupName, "组内节点")
 	}
 }
 
@@ -2225,6 +2251,9 @@ func TestNodeSpeedModes(t *testing.T) {
 	}
 	event("group-download-未分组", htmlui.EventClick, "")
 	check([]string{"9.0 MB/s", "2.0 MB/s", "失败"})
+	if button := serialize(t, world, page, "node-download-GCLASH|b"); strings.Contains(button, "disabled") || !strings.Contains(button, "9.0 MB/s") {
+		t.Fatalf("download value is not clickable: %s", button)
+	}
 	if button := serialize(t, world, page, "node-test"); !strings.Contains(button, "group-download.svg") ||
 		!strings.Contains(button, `aria-label="测试全部下载速度"`) {
 		t.Fatalf("toolbar button did not switch to download mode: %s", button)

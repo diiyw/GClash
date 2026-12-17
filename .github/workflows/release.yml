@@ -192,6 +192,8 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP 'msi-payload'
           Expand-Archive dist/windows/GClash-windows-amd64.zip $stage
           $payload = Join-Path $stage 'GClash'
+          go build -trimpath -tags with_gvisor -ldflags "-H=windowsgui" -o (Join-Path $payload 'gclash-tun.exe') ./cmd/gclash-tun
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $numeric = $env:VERSION.Split('-')[0]
           wix build -arch x64 -d "Version=$numeric" -d "Payload=$payload" -o "dist/windows/GClash_${env:VERSION}_x64.msi" scripts/gclash.wxs
 

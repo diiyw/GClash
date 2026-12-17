@@ -17,6 +17,7 @@ mkdir -p "$payload/usr/lib/gclash" \
 tar -xzf "$archive" -C "$payload" --strip-components=1 \
   GClash/GClash GClash/GClash.svg GClash/resources
 mv "$payload/GClash" "$payload/usr/lib/gclash/GClash"
+(cd "$root" && CGO_ENABLED=0 go build -trimpath -o "$payload/usr/lib/gclash/gclash-tun" ./cmd/gclash-tun)
 mv "$payload/GClash.svg" "$payload/usr/share/icons/hicolor/scalable/apps/gclash.svg"
 [ -e "$payload/usr/lib/gclash/resources" ] || mv "$payload/resources" "$payload/usr/lib/gclash/resources"
 cat >"$payload/usr/share/applications/gclash.desktop" <<'DESKTOP'
@@ -52,10 +53,24 @@ fi
 POSTINST
 cat >"$stage/preremove.sh" <<'PRERM'
 #!/bin/sh
+# Preserve the account-specific sockets on upgrades. On removal, do not
+# leave systemd trying to activate a program that will no longer exist.
+if [ "$1" = remove ]; then
+  for socket in /etc/systemd/system/gclash-tun-*.socket; do
+    [ -f "$socket" ] || continue
+    name=${socket##*/}
+    uid=${name#gclash-tun-}
+    uid=${uid%.socket}
+    case "$uid" in ''|*[!0-9]*) continue ;; esac
+    systemctl disable --now "$name" || true
+    rm -f "$socket" "/etc/systemd/system/gclash-tun-$uid@.service"
+  done
+  systemctl daemon-reload || true
+fi
 rm -f /usr/bin/gclash
 PRERM
 chmod 755 "$stage/postinstall.sh" "$stage/preremove.sh" \
-  "$payload/usr/lib/gclash/GClash"
+  "$payload/usr/lib/gclash/GClash" "$payload/usr/lib/gclash/gclash-tun"
 sed -e "s|__VERSION__|$version|g" \
     -e "s|__ARCH__|$deb_arch|g" \
     -e "s|__STAGE__|$payload|g" \

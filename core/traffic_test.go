@@ -1,10 +1,39 @@
 package core
 
 import (
+	"encoding/json"
 	"strconv"
 	"testing"
 	"time"
 )
+
+func TestTrafficSniffedHost(t *testing.T) {
+	var conn Connection
+	if err := json.Unmarshal([]byte(`{"id":"one","metadata":{"host":"","sniffHost":"site.example","destinationIP":"203.0.113.1","destinationPort":"443"}}`), &conn); err != nil {
+		t.Fatal(err)
+	}
+	store := NewTrafficStore()
+	now := time.Now()
+	store.Update(now, []Connection{conn})
+	active := store.Snapshot(CoreStats{}, 0, 0).Active[0]
+	if active.Address != "site.example:443" || active.Host != "site.example" || active.Destination != "203.0.113.1:443" {
+		t.Fatalf("active connection lost its name or IP: %+v", active)
+	}
+	store.Update(now.Add(time.Second), nil)
+	if got := store.Snapshot(CoreStats{}, 0, 0).History[0]; got.Address != active.Address || got.Host != active.Host {
+		t.Fatalf("history lost sniffed name: %+v", got)
+	}
+	conn.Meta.SniffHost = ""
+	conn.Meta.Host = "dns.example"
+	if got := conn.Meta.Address(); got != "dns.example:443" {
+		t.Fatalf("DNS name = %s", got)
+	}
+	conn.Meta.Host = ""
+	conn.Meta.DestinationIP = "2001:db8::1"
+	if got := conn.Meta.Address(); got != "[2001:db8::1]:443" {
+		t.Fatalf("IP fallback = %s", got)
+	}
+}
 
 func TestTrafficStoreBoundsOverlappingWindows(t *testing.T) {
 	store := NewTrafficStore()

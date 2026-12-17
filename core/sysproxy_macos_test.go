@@ -35,6 +35,8 @@ func TestMacProxyUsesPrimaryServiceAndRemembersItForCleanup(t *testing.T) {
 			return "<dictionary> {\n  UserDefinedName : " + active + "\n}", nil
 		case binary == "scutil" && slices.Equal(args, []string{"--proxy"}):
 			return effectiveMacProxy, nil
+		case binary == "networksetup" && strings.HasPrefix(args[0], "-get") && args[1] == "Office Wi-Fi":
+			return "Enabled: Yes\nServer: 127.0.0.1\nPort: 8123\n", nil
 		case binary == "networksetup" && strings.HasPrefix(args[0], "-set"):
 			writes = append(writes, strings.Join(args, "|"))
 			return "", nil
@@ -57,7 +59,7 @@ func TestMacProxyUsesPrimaryServiceAndRemembersItForCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	proxy = newSysProxyState(storePath)
-	proxy.sync(true)
+	proxy.load()
 	active, writes = "USB Ethernet", nil
 	if err := proxy.configureMacProxy(run, "", 0, false, nil); err != nil {
 		t.Fatal(err)
@@ -97,5 +99,31 @@ func TestMacProxyIPv6Only(t *testing.T) {
 	services, err := primaryMacServices(run)
 	if err != nil || !slices.Equal(services, []string{"Ethernet"}) {
 		t.Fatalf("primary services = %v, %v", services, err)
+	}
+}
+
+func TestMacProxyPreservesReplacementEndpoint(t *testing.T) {
+	proxy := sysProxyState{installed: sysProxyRecord{
+		Enabled: true, Host: "127.0.0.1", Port: 8123, MacServices: []string{"Wi-Fi"},
+	}}
+	var disabled []string
+	run := func(input, binary string, args ...string) (string, error) {
+		switch args[0] {
+		case "-listallnetworkservices":
+			return "Services\nWi-Fi\n", nil
+		case "-getwebproxy", "-getsecurewebproxy":
+			return "Enabled: Yes\nServer: 127.0.0.1\nPort: 8123\n", nil
+		case "-getsocksfirewallproxy":
+			return "Enabled: Yes\nServer: 127.0.0.1\nPort: 8124\n", nil
+		default:
+			disabled = append(disabled, args[0])
+			return "", nil
+		}
+	}
+	if err := proxy.configureMacProxy(run, "", 0, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(disabled, []string{"-setwebproxystate", "-setsecurewebproxystate"}) {
+		t.Fatalf("unexpected changes: %v", disabled)
 	}
 }

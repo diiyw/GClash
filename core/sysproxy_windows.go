@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -18,17 +19,27 @@ const (
 var wininet = windows.NewLazySystemDLL("wininet.dll")
 
 // setSystemProxy writes the WinINet proxy settings used by most browsers.
-func (*sysProxyState) setSystemProxy(host string, port int, enable bool, bypass []string) error {
-	key, _, err := registry.CreateKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE)
+func (s *sysProxyState) setSystemProxy(host string, port int, enable bool, bypass []string) error {
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE|registry.QUERY_VALUE)
 	if err != nil {
 		return fmt.Errorf("gclash: open internet settings: %w", err)
 	}
 	defer key.Close()
 	if !enable {
+		server, _, err := key.GetStringValue(proxyServerKey)
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if server != fmt.Sprintf("%s:%d", s.installed.Host, s.installed.Port) {
+			return nil
+		}
 		if err := key.SetDWordValue(proxyKey, 0); err != nil {
 			return err
 		}
-		return notifyProxyChanged()
+		return errors.Join(key.DeleteValue(proxyServerKey), notifyProxyChanged())
 	}
 	value := fmt.Sprintf("%s:%d", host, port)
 	if err := key.SetStringValue(proxyServerKey, value); err != nil {
@@ -53,9 +64,7 @@ func notifyProxyChanged() error {
 		optionSettingsChanged = 39
 		optionRefresh         = 37
 	)
-	if _, _, callErr := proc.Call(0, optionSettingsChanged, 0, 0); callErr != nil && callErr != windows.ERROR_SUCCESS {
-		return nil
-	}
+	proc.Call(0, optionSettingsChanged, 0, 0)
 	proc.Call(0, optionRefresh, 0, 0)
 	return nil
 }

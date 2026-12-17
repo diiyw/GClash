@@ -22,6 +22,13 @@ func (s *sysProxyState) configureMacProxy(run macProxyCommand, host string, port
 		var clearErr error
 		for _, name := range s.installed.MacServices {
 			for _, kind := range kinds {
+				if s.installed.Enabled {
+					owned, err := s.ownsMacProxy(run, name, kind)
+					if err != nil || !owned {
+						clearErr = errors.Join(clearErr, err)
+						continue
+					}
+				}
 				_, err := run("", "networksetup", "-set"+kind+"state", name, "off")
 				clearErr = errors.Join(clearErr, err)
 			}
@@ -81,6 +88,17 @@ func (s *sysProxyState) configureMacProxy(run macProxyCommand, host string, port
 	}
 }
 
+func (s *sysProxyState) ownsMacProxy(run macProxyCommand, name, kind string) (bool, error) {
+	info, err := run("", "networksetup", "-get"+kind, name)
+	if err != nil {
+		return false, err
+	}
+	fields := strings.Split(strings.TrimSpace(info), "\n")
+	return slices.Contains(fields, "Enabled: Yes") &&
+		slices.Contains(fields, "Server: "+s.installed.Host) &&
+		slices.Contains(fields, "Port: "+strconv.Itoa(s.installed.Port)), nil
+}
+
 func (s *sysProxyState) recoverMacServices(run macProxyCommand) error {
 	// A service may have been removed since the previous run.
 	output, err := run("", "networksetup", "-listallnetworkservices")
@@ -99,14 +117,11 @@ func (s *sysProxyState) recoverMacServices(run macProxyCommand) error {
 		// still have that proxy even if the service order has changed.
 		var managed []string
 		for _, name := range names {
-			info, err := run("", "networksetup", "-getwebproxy", name)
+			owned, err := s.ownsMacProxy(run, name, "webproxy")
 			if err != nil {
 				return err
 			}
-			fields := strings.Split(strings.TrimSpace(info), "\n")
-			if slices.Contains(fields, "Enabled: Yes") &&
-				slices.Contains(fields, "Server: "+s.installed.Host) &&
-				slices.Contains(fields, "Port: "+strconv.Itoa(s.installed.Port)) {
+			if owned {
 				managed = append(managed, name)
 			}
 		}

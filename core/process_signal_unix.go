@@ -9,9 +9,9 @@ import (
 
 // stopProcess delivers SIGTERM so the core can flush its cache and release the
 // TUN device before the process exits.
-func stopProcess(command *exec.Cmd) {
+func stopProcess(command *exec.Cmd) bool {
 	if command.Process == nil {
-		return
+		return false
 	}
-	_ = command.Process.Signal(syscall.SIGTERM)
+	return command.Process.Signal(syscall.SIGTERM) == nil
 }

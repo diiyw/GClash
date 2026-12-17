@@ -13,7 +13,7 @@ func prepareProcess(command *exec.Cmd) {
 }
 
 // newProcessAttributes keeps the core windowless while it runs in the
-// background; TUN mode still needs an elevated parent, which is inherited.
+// background. The TUN service handles privileged adapter operations.
 func newProcessAttributes() *syscall.SysProcAttr {
 	const createNoWindow = 0x08000000
 	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
@@ -21,9 +21,9 @@ func newProcessAttributes() *syscall.SysProcAttr {
 
 // stopProcess terminates the core; Windows has no graceful signal for a
 // console application, so the core's own cache flush is skipped.
-func stopProcess(command *exec.Cmd) {
+func stopProcess(command *exec.Cmd) bool {
 	if command.Process == nil {
-		return
+		return false
 	}
-	_ = command.Process.Kill()
+	return command.Process.Kill() == nil
 }

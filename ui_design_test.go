@@ -129,7 +129,7 @@ func TestWindowLayoutFollowsViewport(t *testing.T) {
 		settleUI(t, rt, world, 2)
 	}
 
-	checkGrid := func(wide bool) {
+	checkGrid := func(columns int) {
 		t.Helper()
 		left := bounds("overview-nodes-label")
 		for _, id := range []string{"overview-sort", "overview-ping", "overview-download", "overview-group"} {
@@ -140,14 +140,24 @@ func TestWindowLayoutFollowsViewport(t *testing.T) {
 			left = right
 		}
 		first, second := bounds(overviewPickID("手动")), bounds(overviewPickID("日本"))
-		if wide {
+		if columns == 3 {
 			third, fourth := bounds(overviewPickID("美国")), bounds(overviewPickID("香港"))
 			if first.Y != second.Y || second.Y != third.Y || first.X+first.Width > second.X || second.X+second.Width > third.X ||
 				fourth.X != first.X || fourth.Y < first.Y+first.Height {
 				t.Fatalf("expected three overview nodes per row: %+v, %+v, %+v, %+v", first, second, third, fourth)
 			}
+		} else if columns == 2 {
+			third := bounds(overviewPickID("美国"))
+			if first.Y != second.Y || first.X+first.Width > second.X || third.X != first.X || third.Y < first.Y+first.Height {
+				t.Fatalf("expected two overview nodes per row: %+v, %+v, %+v", first, second, third)
+			}
 		} else if first.X != second.X || first.Y+first.Height > second.Y {
 			t.Fatalf("expected one overview node per row: %+v, %+v", first, second)
+		}
+		delay, download := bounds("node-ping-GCLASH|n4"), bounds("node-download-GCLASH|n4")
+		if first.Width < 24 || first.X+first.Width > delay.X || delay.X+delay.Width > download.X ||
+			delay.Width < 24 || delay.Height < 24 || download.Width < 24 || download.Height < 24 {
+			t.Fatalf("expected distinct node, delay and download targets: %+v, %+v, %+v", first, delay, download)
 		}
 		pane, card := bounds("overview-nodes"), bounds("proxy-takeover")
 		if pane.Y < left.Y+left.Height || pane.Y+pane.Height > card.Y+card.Height || pane.X+pane.Width > card.X+card.Width {
@@ -155,11 +165,13 @@ func TestWindowLayoutFollowsViewport(t *testing.T) {
 		}
 	}
 	resize(1100, 720)
-	checkGrid(true)
+	checkGrid(3)
 	resize(1440, 850)
-	checkGrid(true)
+	checkGrid(3)
+	resize(741, 720)
+	checkGrid(2)
 	resize(480, 380)
-	checkGrid(false)
+	checkGrid(1)
 	if settings := bounds("nav-settings"); settings.Y+settings.Height > 380 {
 		t.Fatalf("settings navigation is outside the short window: %+v", settings)
 	}
@@ -266,7 +278,8 @@ func TestOverviewNodeListScrollsWithinWindow(t *testing.T) {
 	settleUI(t, rt, world, 2)
 	pane, _ := list.Bounds()
 	direct, ok := boundsOf(world, page, overviewPickID("DIRECT"))
-	if !ok || direct.Y != pane.Y {
+	// The pick button sits inside the card's one-pixel border.
+	if !ok || direct.Y != pane.Y+1 {
 		t.Fatalf("the single direct-mode row should start at the top: node %+v, list %+v", direct, pane)
 	}
 	if area, ok := list.ScrollContainer(); ok {
@@ -546,7 +559,7 @@ func TestDynamicIconsDeclaredForPackaging(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"caret-down", "caret-right", "node-expand-all", "node-collapse-all", "group-sort-default", "group-sort-name", "group-sort-result", "group-ping", "group-download", "group-stop", "takeover-settings"} {
+	for _, name := range []string{"caret-down", "caret-right", "node-expand-all", "node-collapse-all", "group-sort-default", "group-sort-name", "group-sort-result", "group-ping", "group-download", "group-stop", "takeover-settings", "tun-install", "tun-uninstall"} {
 		path := "resources/app/icons/" + name + ".svg"
 		if !declared[path] {
 			t.Errorf("%s is not declared for packaging", path)
@@ -589,6 +602,28 @@ func TestOverviewProxyControlsStayInsideCard(t *testing.T) {
 	stack, _ := boundsOf(world, page, "tun-stack")
 	if node.Y < group.Y+group.Height || group.Y < stack.Y+stack.Height {
 		t.Fatalf("selectors do not fit below proxy controls: group %+v, node %+v, stack %+v", group, node, stack)
+	}
+}
+
+func TestTunComponentFitsBesideSettings(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, _ := openUI(t)
+	component, ok := htmlui.NodeByID(world, page, "tun-component")
+	if !ok || !strings.Contains(serialize(t, world, page, "tun-component"), "hidden") {
+		t.Fatal("the component action must stay hidden without a managed core")
+	}
+	// Exercise the macOS layout on other build hosts without installing anything.
+	component.SetHidden(false)
+	if err := htmlui.Sync(world); err != nil {
+		t.Fatal(err)
+	}
+	button, visible := boundsOf(world, page, "tun-component")
+	settings, _ := boundsOf(world, page, "open-tun-settings")
+	toggle, _ := boundsOf(world, page, "toggle-tun")
+	if !visible || button.Width < 16 || button.Y != settings.Y ||
+		button.X+button.Width > settings.X || settings.X+settings.Width > toggle.X {
+		t.Fatalf("component, settings, toggle: %+v, %+v, %+v", button, settings, toggle)
 	}
 }
 
@@ -683,11 +718,7 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 	}
 	world, page, rt := openUI(t)
 	card, _ := htmlui.NodeByID(world, page, "proxy-takeover")
-	for name, readings := range map[string][]string{
-		"香港": {"42 ms", "delay fast", "↓ 2.5 MB/s"}, "日本": {"超时", "delay dead", "↓ 失败"},
-		"美国": {"未测", "↓ 900.0 kB/s"}, "手动": {"未测", "↓ 未测"},
-		"DIRECT": nil, "海外AI": nil, "国内网站": nil,
-	} {
+	for _, name := range []string{"香港", "日本", "美国", "手动", "DIRECT", "海外AI", "国内网站"} {
 		button, found := card.FindByID(overviewPickID(name))
 		if !found {
 			t.Fatalf("%q is missing from the proxy panel", name)
@@ -695,11 +726,22 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 		if box, ok := button.Bounds(); !ok || box.Width <= 0 || box.Height <= 0 {
 			t.Errorf("node %q is not expanded: %+v", name, box)
 		}
-		markup := serialize(t, world, page, overviewPickID(name))
-		for _, want := range append(readings, name) {
-			if !strings.Contains(markup, want) {
-				t.Errorf("node %q is missing %q: %s", name, want, markup)
+		if markup := serialize(t, world, page, overviewPickID(name)); !strings.Contains(markup, name) {
+			t.Errorf("missing node label %q: %s", name, markup)
+		}
+	}
+	for _, row := range []struct{ id, delay, class, download string }{
+		{"n1", "42 ms", "delay fast", "↓ 2.5 MB/s"}, {"n2", "超时", "delay dead", "↓ 失败"},
+		{"n3", "未测", "delay", "↓ 900.0 kB/s"}, {"n4", "未测", "delay", "↓ 未测"},
+	} {
+		for id, value := range map[string]string{"node-ping-GCLASH|" + row.id: row.delay, "node-download-GCLASH|" + row.id: row.download} {
+			markup := serialize(t, world, page, id)
+			if _, ok := htmlui.ControlByID(world, page, id); !ok || strings.Contains(markup, "disabled") || !strings.Contains(markup, value) {
+				t.Errorf("expected clickable %q on %s: %s", value, id, markup)
 			}
+		}
+		if delay := serialize(t, world, page, "node-ping-GCLASH|"+row.id); !strings.Contains(delay, row.class) {
+			t.Errorf("wrong delay color for %s: %s", row.id, delay)
 		}
 	}
 	event := func(id string, kind htmlui.EventKind, value string) {

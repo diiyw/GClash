@@ -40,23 +40,29 @@ func newSysProxyState(storePath string) *sysProxyState {
 	return &sysProxyState{path: filepath.Join(filepath.Dir(storePath), "system-proxy.json")}
 }
 
-// sync aligns the persisted record with the settings the user keeps, and
-// clears a proxy that a crashed session left behind.
-func (s *sysProxyState) sync(enabled bool) {
+// load recovers the previous session's cleanup record, independently of the
+// user's preference to enable the proxy once the next core is ready.
+func (s *sysProxyState) load() {
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		return
 	}
 	var record sysProxyRecord
-	if json.Unmarshal(data, &record) != nil || !record.Enabled {
+	if json.Unmarshal(data, &record) != nil || !record.Enabled ||
+		(record.Platform != "" && record.Platform != runtime.GOOS) {
 		return
 	}
 	s.installed = record
-	// macOS verifies the effective endpoint when Apply restores the proxy.
-	s.mark(runtime.GOOS != "darwin")
-	if !enabled && s.setSystemProxy("", 0, false, nil) == nil {
-		_ = s.record(false, "", 0, "")
+}
+
+// clearSystemProxy releases the desktop proxy without changing the saved
+// switch. A failed OS operation keeps the record for the next cleanup attempt.
+func (e *Engine) clearSystemProxy() error {
+	err := e.applySystemProxy(Settings{})
+	if err != nil {
+		e.Log("error", "清除系统代理失败：%v", err)
 	}
+	return err
 }
 
 // mark records the switch without touching the operating system, which is what
@@ -90,6 +96,10 @@ func (e *Engine) applySystemProxy(settings Settings) error {
 	if err := e.proxy.setSystemProxy(host, port, settings.SystemProxy, entries); err != nil {
 		// Enabling may have updated some settings before the OS reported an error.
 		if settings.SystemProxy && (runtime.GOOS == "darwin" || !e.proxy.enabled()) {
+			// Ownership checks also apply to a partially installed endpoint.
+			if !e.proxy.installed.Enabled {
+				e.proxy.installed.Host, e.proxy.installed.Port = host, port
+			}
 			clearErr := e.proxy.setSystemProxy("", 0, false, nil)
 			if runtime.GOOS == "darwin" {
 				e.proxy.mark(false)

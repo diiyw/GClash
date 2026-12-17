@@ -4,6 +4,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"unicode"
 
 	"gclash/core"
+	"gclash/internal/autostart"
 
 	"github.com/onix-engine/onix/font"
 	"github.com/onix-engine/onix/input"
@@ -75,7 +77,7 @@ type Mod struct {
 	trafficQuery      string
 	nodeSort          string
 	groupSort         map[string]string
-	downloadTest      bool
+	downloadMode      bool // Saved metric for the node list, sorting and batch tests.
 	hideUnavailable   bool
 	dnsName           string
 	dnsType           string
@@ -109,6 +111,9 @@ type Mod struct {
 	setIPv6      bool
 	setUnified   bool
 	networkDraft networkSettingsDraft
+	tunResult    chan error
+	tunProgress  string
+	wakeTun      func()
 
 	coreVersion string
 	// installing is set while the core is being downloaded; Update polls the
@@ -134,14 +139,15 @@ type Mod struct {
 	trafficSort      string
 	trafficAscending bool
 
-	testing      bool
-	testGroupID  string
-	testStatus   string
-	testNodes    map[string]string
-	testCancel   context.CancelFunc
-	testDone     chan struct{}
-	testSeen     int
-	lastTestTick time.Time
+	testing         bool
+	testingDownload bool // A single overview measurement can differ from downloadMode.
+	testGroupID     string
+	testStatus      string
+	testNodes       map[string]string
+	testCancel      context.CancelFunc
+	testDone        chan struct{}
+	testSeen        int
+	lastTestTick    time.Time
 	// collapsed records which node groups the user folded away. The key is the
 	// group label, so a collapse survives a redraw.
 	collapsed map[string]bool
@@ -259,6 +265,9 @@ func (m *Mod) Install(c *module.Context) error {
 	}
 	m.store = store
 	m.engine = core.NewEngine(store)
+	if host := c.Host(); host != nil {
+		m.wakeTun = host.RequestRender
+	}
 	m.settings = store.SettingsSnapshot()
 	m.applySettingsDraft(m.settings)
 	m.restoreUI()
@@ -342,6 +351,7 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 		m.refreshCards(c.Content())
 	}
 	m.pollAppUpdate()
+	m.pollTunAction()
 	drained := false
 	rulesChanged := false
 	m.pollRulePointer(c)
@@ -466,13 +476,15 @@ func (m *Mod) Destroy(c *module.Context) error {
 	}
 	if m.testCancel != nil {
 		m.testCancel()
+	}
+	var err error
+	if m.engine != nil {
+		err = m.engine.Shutdown()
+	}
+	if m.testDone != nil {
 		<-m.testDone
 	}
-	err := errors.Join(m.ratePlot.texture.Dispose(), m.systemFont.Dispose())
-	if m.engine == nil {
-		return err
-	}
-	return errors.Join(err, m.engine.Shutdown())
+	return errors.Join(err, m.ratePlot.texture.Dispose(), m.systemFont.Dispose())
 }
 
 // OnMessage handles DOM clicks and form value changes.
@@ -544,9 +556,10 @@ func (m *Mod) onClick(id string) error {
 		}
 		return nil
 	}
-	if key, ok := strings.CutPrefix(id, "node-ping-"); ok {
-		if _, nodeID, found := strings.Cut(key, "|"); found && !m.downloadTest {
-			m.testNodeByID(nodeID)
+	if strings.HasPrefix(id, "node-ping-") || strings.HasPrefix(id, "node-download-") {
+		action, key, _ := strings.Cut(strings.TrimPrefix(id, "node-"), "-")
+		if group, nodeID, found := strings.Cut(key, "|"); found {
+			m.testNodeByID(group, nodeID, action == "download")
 		}
 		return nil
 	}
@@ -591,6 +604,9 @@ func (m *Mod) onClick(id string) error {
 		m.toggleSystemProxy()
 		m.refreshStatus()
 		return nil
+	case "tun-component":
+		m.manageTunComponent()
+		return nil
 	case "toggle-tun":
 		m.toggleTun()
 		m.renderSwitches()
@@ -600,7 +616,9 @@ func (m *Mod) onClick(id string) error {
 		m.openNetworkSettings("sysproxy")
 		return nil
 	case "open-tun-settings":
-		m.openNetworkSettings("tun")
+		if m.tunResult == nil {
+			m.openNetworkSettings("tun")
+		}
 		return nil
 	case "overview-sort", "overview-ping", "overview-download":
 		group := m.overviewSelector
@@ -735,6 +753,9 @@ func (m *Mod) onClick(id string) error {
 		} else {
 			m.setStatus("DNS 与 Fake-IP 缓存已清理")
 		}
+	case "set-autostart":
+		m.updateAutostart(true)
+		return nil
 	case "set-record-traffic":
 		if err := m.engine.SetTrafficEnabled(!m.engine.TrafficEnabled()); err != nil {
 			m.setStatus(err.Error())
@@ -785,7 +806,7 @@ func (m *Mod) onRowClick(id string) bool {
 	case id == "node-menu-test":
 		nodeID := m.nodeMenuID
 		m.closeNodeMenu()
-		m.testNodeByID(nodeID)
+		m.testNodeByID("", nodeID, m.downloadMode)
 	case strings.HasPrefix(id, "group-toggle-"):
 		m.toggleGroup(strings.TrimPrefix(id, "group-toggle-"))
 	case strings.HasPrefix(id, "group-sort-"):
@@ -1081,10 +1102,13 @@ func (m *Mod) restoreUI() {
 	}
 	m.nodeSort = ui["nodeSort"]
 	if !m.testing {
-		m.downloadTest = ui["nodeTestMode"] == "download"
+		m.downloadMode = ui["nodeTestMode"] == "download"
 	}
 	m.renderTesting()
 	m.overviewGroup = ui["overviewGroup"]
+	if m.settings.Tun && m.settings.TunGroup != "" {
+		m.overviewGroup = m.settings.TunGroup
+	}
 	m.hideUnavailable = ui["hideUnavailable"] == "1"
 	m.logSource = ui["logSource"]
 	if m.logSource != "core" && m.logSource != "gui" {
@@ -1144,7 +1168,7 @@ func (m *Mod) persistUI() {
 	for group, order := range m.groupSort {
 		ui["nodeSort."+group] = order
 	}
-	if m.downloadTest {
+	if m.downloadMode {
 		ui["nodeTestMode"] = "download"
 	}
 	if m.overviewGroup != "" {
@@ -1165,7 +1189,7 @@ func (m *Mod) persistUI() {
 }
 
 func (m *Mod) setTunStack(stack string) {
-	if m.settings.TunStackOrDefault() == stack {
+	if m.tunResult != nil || m.settings.TunStackOrDefault() == stack {
 		return
 	}
 	if err := m.engine.SetTunOptions(stack, nil); err != nil {
@@ -1177,8 +1201,18 @@ func (m *Mod) setTunStack(stack string) {
 }
 
 func (m *Mod) toggleTun() {
-	status := m.engine.Snapshot()
-	next := !status.Tun
+	next := !m.engine.Snapshot().Tun
+	if component := m.engine.TunComponentStatus(); component.Supported {
+		progress := "正在关闭…"
+		if next {
+			progress = "正在开启…"
+			if !component.Ready {
+				progress = "正在安装并开启…"
+			}
+		}
+		m.runTunAction(progress, func() error { return m.engine.SetTunWithInstall(next) })
+		return
+	}
 	if err := m.engine.SetTun(next); err != nil {
 		m.setOverviewProxyError(err.Error())
 		return
@@ -1199,11 +1233,13 @@ func (m *Mod) testAllNodes() {
 	for _, group := range m.groupNodes(state) {
 		nodes = append(nodes, group.Nodes...)
 	}
-	m.startNodeTest(nodes, "全部节点", "")
+	m.startNodeTest(nodes, "全部节点", "", m.downloadMode)
 }
 
 func (m *Mod) finishNodeTest(result nodeTestResult) {
+	download := m.testingDownload
 	m.testing = false
+	m.testingDownload = false
 	m.testProgress = nil
 	m.testCancel = nil
 	m.testDone = nil
@@ -1212,7 +1248,7 @@ func (m *Mod) finishNodeTest(result nodeTestResult) {
 	defer m.renderOverviewProxy()
 	defer func() { m.testNodes = nil }()
 	label := "延迟测试"
-	if m.downloadTest {
+	if download {
 		label = "下载测速"
 	}
 	successful := 0
@@ -1224,7 +1260,7 @@ func (m *Mod) finishNodeTest(result nodeTestResult) {
 				if !measured || m.testNodes[node.Name] != node.ID {
 					continue
 				}
-				if m.downloadTest {
+				if download {
 					node.DownloadRate = value
 				} else {
 					node.Delay = int(value)
@@ -1276,6 +1312,9 @@ func (m *Mod) tickTesting() {
 
 func (m *Mod) paintTestingCells() {
 	frame := spinnerFrame(m.testSeen)
+	for _, node := range m.overviewCards.testCells {
+		node.SetText(frame)
+	}
 	for _, group := range m.nodeGroups {
 		for _, node := range group.testCells {
 			node.SetText(frame)
@@ -1291,14 +1330,14 @@ func (m *Mod) renderTesting() {
 	label := "测试全部延迟"
 	icon := "icons/group-ping.svg"
 	class := "ghost node-action"
-	if m.downloadTest {
+	if m.downloadMode && !m.testing {
 		label = "测试全部下载速度"
 		icon = "icons/group-download.svg"
 	}
 	if m.testing {
 		class += " testing"
 		label = "测试中"
-		if m.downloadTest {
+		if m.testingDownload {
 			label = "停止测速"
 			icon = "icons/group-stop.svg"
 		}
@@ -1337,6 +1376,10 @@ func (m *Mod) pickNodeByID(group, id string) {
 		return
 	}
 	m.settings = m.store.SettingsSnapshot()
+	if m.settings.Mode == core.ModeRule && m.engine.Snapshot().Tun {
+		m.overviewGroup = m.settings.TunGroup
+		m.persistUI()
+	}
 	m.setStatus(group + " 已切换到 " + name)
 }
 
@@ -1372,9 +1415,7 @@ type nodeRowHandle struct {
 type renderedNodeGroup struct {
 	pane displayNode
 	cardGrid
-	selector  string
-	rows      []nodeRowHandle
-	testCells []displayNode
+	rows []nodeRowHandle
 }
 
 func (m *Mod) nodeRowAt(content *module.Content, x, y float32) string {
@@ -1427,7 +1468,7 @@ func (m *Mod) openNodeMenu(id string, x, y float32) {
 	m.positionContextMenu(menu, x, y, 72)
 	if button, ok := m.document.FindByID("node-menu-test"); ok {
 		label := "测试 Ping"
-		if m.downloadTest {
+		if m.downloadMode {
 			label = "测试下载速度"
 		}
 		button.SetText(label)
@@ -1442,10 +1483,29 @@ func (m *Mod) closeNodeMenu() {
 	}
 }
 
-func (m *Mod) testNodeByID(id string) {
-	for _, node := range m.store.Snapshot().Nodes {
+func (m *Mod) testNodeByID(group, id string, download bool) {
+	if m.testing || id == "" {
+		return
+	}
+	var nodes []core.Node
+	groupID := ""
+	switch m.currentView {
+	case "overview":
+		if group != url.PathEscape(m.overviewCards.selector) {
+			return
+		}
+		nodes = m.overviewCards.nodes
+		groupID = groupSlug(m.overviewCards.selector)
+	case "nodes":
+		if download != m.downloadMode {
+			return
+		}
+		nodes = m.store.NodeSnapshot().Nodes
+	}
+	for _, node := range nodes {
 		if node.ID == id {
-			m.startNodeTest([]core.Node{node}, node.Name, "")
+			m.startNodeTest([]core.Node{node}, node.Name, groupID, download)
+			m.renderOverviewProxy()
 			return
 		}
 	}
@@ -1459,12 +1519,12 @@ func (m *Mod) testGroup(group nodeGroup, download bool) {
 		}
 		return
 	}
-	if m.downloadTest != download {
-		m.downloadTest = download
+	if m.downloadMode != download {
+		m.downloadMode = download
 		m.persistUI()
 		m.renderTesting()
 	}
-	m.startNodeTest(group.Nodes, group.Label, slug)
+	m.startNodeTest(group.Nodes, group.Label, slug, download)
 }
 
 func (m *Mod) setTestStatus(text string) {
@@ -1483,7 +1543,7 @@ func (m *Mod) renderOverviewTestStatus() {
 	}
 }
 
-func (m *Mod) startNodeTest(nodes []core.Node, label, groupID string) {
+func (m *Mod) startNodeTest(nodes []core.Node, label, groupID string, download bool) {
 	if m.testing {
 		return
 	}
@@ -1506,9 +1566,9 @@ func (m *Mod) startNodeTest(nodes []core.Node, label, groupID string) {
 		return
 	}
 	m.testing = true
+	m.testingDownload = download
 	m.testNodes = targets
 	m.testSeen = -1
-	download := m.downloadTest
 	if download {
 		m.setTestStatus("正在测试下载速度 · " + label)
 	} else {
@@ -1946,7 +2006,7 @@ func (m *Mod) renderOverviewNodes(group core.CoreProxy, nodes []core.Node) {
 	m.renderGroupTestButtons(ping, downloadButton, downloadIcon, groupID, canTest)
 	m.renderOverviewTestStatus()
 	list := m.lists["overview-grid"]
-	m.overviewCards = cardGrid{grid: list, view: m.overviewCards.view}
+	m.overviewCards = cardGrid{grid: list, selector: group.Name, view: m.overviewCards.view}
 	if len(members) == 0 {
 		list.Clear()
 		list.RemoveAttribute("style")
@@ -1964,20 +2024,20 @@ func (m *Mod) renderOverviewCards() {
 	selected := cards.active
 	for _, node := range cards.visible(m.viewport.Width, true) {
 		name := node.Name
-		button := m.templates["overview-choice-template"].Clone()
-		label, _ := button.FindByID("choice-name")
-		delay, _ := button.FindByID("choice-delay")
-		download, _ := button.FindByID("choice-download")
+		card := m.templates["overview-choice-template"].Clone()
+		button, _ := card.FindByID("choice-pick")
+		label, _ := card.FindByID("choice-name")
+		delay, _ := card.FindByID("choice-delay")
+		download, _ := card.FindByID("choice-download")
 		label.SetText(name)
+		releaseIDs(card, label)
 		if node.ID != "" {
-			delay.SetText(delayText(node.Delay, "未测"))
-			delay.SetAttribute("class", delayClass(node.Delay))
-			download.SetText("↓ " + downloadText(node.DownloadRate, "未测"))
+			m.renderNodeMetric(cards, delay, node, false)
+			m.renderNodeMetric(cards, download, node, true)
 		} else {
 			delay.Remove()
 			download.Remove()
 		}
-		releaseIDs(label, delay, download)
 		button.SetAttribute("id", "overview-pick-"+url.PathEscape(name))
 		button.SetAttribute("title", name)
 		button.SetAttribute("aria-label", name)
@@ -1986,11 +2046,12 @@ func (m *Mod) renderOverviewCards() {
 		if name == selected {
 			class += " active"
 		}
-		button.SetAttribute("class", class)
-		if len(cards.nodes) == 1 {
+		card.SetAttribute("class", class)
+		// A single-member rule group can still become the TUN default.
+		if len(cards.nodes) == 1 && (m.settings.Mode != core.ModeRule || cards.selector == core.GroupName) {
 			button.SetAttribute("disabled", "")
 		}
-		cards.grid.Append(button)
+		cards.grid.Append(card)
 	}
 }
 
@@ -2076,6 +2137,25 @@ func (m *Mod) renderSettingsForm() {
 	m.renderSwitch("set-ipv6", m.setIPv6)
 	m.renderSwitch("set-unified", m.setUnified)
 	m.renderTrafficSwitch()
+	m.updateAutostart(false)
+}
+
+// Startup is a per-user OS setting. Apply it immediately, without saving
+// unrelated form drafts or reloading mihomo.
+func (m *Mod) updateAutostart(toggle bool) {
+	enabled, err := autostart.Enabled()
+	if err == nil && toggle {
+		if err = autostart.SetEnabled(!enabled); err == nil {
+			enabled = !enabled
+		}
+	}
+	m.renderSwitch("set-autostart", enabled)
+	if status, ok := m.document.FindByID("autostart-error"); ok {
+		status.SetHidden(err == nil)
+		if err != nil {
+			status.SetText("无法设置开机启动：" + err.Error())
+		}
+	}
 }
 
 // installCore starts the automatic download of a core build for this platform.
@@ -2344,7 +2424,7 @@ func (m *Mod) showConnectionDetails(id string) {
 			status = "已结束"
 		}
 		text := fmt.Sprintf("ID：%s\n状态：%s\n协议：%s\n来源：%s\n目标：%s\n目标 IP：%s\n代理链路：%s\n规则：%s %s\n开始：%s\n上传总量：%s\n下载总量：%s\n上传速率：%s/s\n下载速率：%s/s",
-			conn.ID, status, conn.Network, conn.Source, conn.Address, conn.Destination,
+			conn.ID, status, conn.Network, conn.Source, conn.Address, cmp.Or(conn.Destination, "—"),
 			strings.Join(conn.Chains, " → "), conn.Rule, conn.RulePayload, conn.Start.Format("2006-01-02 15:04:05"),
 			formatBytes(conn.Upload), formatBytes(conn.Download), formatRate(conn.UploadRate), formatRate(conn.DownloadRate))
 		if details, ok := m.document.FindByID("traffic-details"); ok {
@@ -2413,7 +2493,7 @@ func (m *Mod) renderTraffic() {
 	if query != "" {
 		filtered := connections[:0]
 		for _, conn := range connections {
-			haystack := strings.ToLower(conn.Address + " " + strings.Join(conn.Chains, " ") + " " + conn.Rule)
+			haystack := strings.ToLower(conn.Address + " " + conn.Destination + " " + strings.Join(conn.Chains, " ") + " " + conn.Rule)
 			if strings.Contains(haystack, query) {
 				filtered = append(filtered, conn)
 			}
@@ -2664,7 +2744,7 @@ func (m *Mod) sortGroupNodes(nodes []core.Node, order int) {
 			if left <= 0 || right <= 0 {
 				return left > 0
 			}
-			if m.downloadTest {
+			if m.downloadMode {
 				return left > right
 			}
 			return left < right
@@ -2714,7 +2794,7 @@ func setDisabled(button displayNode, disabled bool) {
 }
 
 func (m *Mod) renderGroupTestButtons(ping, download, icon displayNode, groupID string, canTest bool) {
-	stop := m.testing && m.downloadTest && m.testGroupID == groupID
+	stop := m.testingDownload && m.testGroupID == groupID
 	setDisabled(ping, !canTest || m.testing)
 	setDisabled(download, !stop && (!canTest || m.testing))
 	label, src := "测试下载速度", "icons/group-download.svg"
@@ -2951,7 +3031,7 @@ func (m *Mod) messageRow(text string) displayNode {
 	return item
 }
 
-func (m *Mod) nodeRow(node core.Node, group, active string) row {
+func (m *Mod) nodeRow(node core.Node, group *renderedNodeGroup) row {
 	item := row{root: m.templates["row-template"].Clone()}
 	item.pick, _ = item.root.FindByID("row-pick")
 	item.name, _ = item.root.FindByID("row-name")
@@ -2962,34 +3042,17 @@ func (m *Mod) nodeRow(node core.Node, group, active string) row {
 	protocol := strings.ToUpper(strings.TrimSpace(node.Type))
 	item.kind.SetText(protocol)
 	item.kind.SetAttribute("data-protocol", protocol)
-	releaseIDs(item.name, item.kind, item.delay, item.dot)
-	if m.downloadTest {
-		class := "delay"
-		if node.DownloadRate < 0 {
-			class += " dead"
-		}
-		item.delay.SetText(downloadText(node.DownloadRate, "-"))
-		item.delay.SetAttribute("class", class)
-	} else {
-		item.delay.SetText(delayText(node.Delay, "-"))
-		item.delay.SetAttribute("class", delayClass(node.Delay))
-		if node.ID != "" && !strings.HasPrefix(node.ID, "builtin:") {
-			// A node can appear in several groups. Only the node ID selects the probe.
-			item.delay.SetAttribute("id", "node-ping-"+url.PathEscape(group)+"|"+node.ID)
-			item.delay.SetAttribute("title", "点击测试此节点的延迟")
-			item.delay.SetAttribute("aria-label", "测试 "+node.Name+" 的延迟")
-			setDisabled(item.delay, m.testing)
-		}
-	}
+	releaseIDs(item.name, item.kind, item.dot)
+	m.renderNodeMetric(&group.cardGrid, item.delay, node, m.downloadMode)
 	class := "node-card clickable"
-	if node.Name == active {
+	if node.Name == group.active {
 		class = "node-card clickable active"
 		item.dot.SetAttribute("class", "dot on")
 	}
 	item.root.RemoveAttribute("id")
 	item.root.SetAttribute("class", class)
-	item.pick.SetAttribute("id", "pick-"+group+"|"+node.ID)
-	item.pick.SetAttribute("title", "点击将 "+group+" 切换到 "+node.Name)
+	item.pick.SetAttribute("id", "pick-"+group.selector+"|"+node.ID)
+	item.pick.SetAttribute("title", "点击将 "+group.selector+" 切换到 "+node.Name)
 	item.pick.SetAttribute("aria-label", node.Name)
 	return item
 }
@@ -3126,7 +3189,7 @@ func renderSubscriptionPlan(card displayNode, sub core.Subscription) {
 }
 
 func (m *Mod) nodeTestValue(node core.Node) int64 {
-	if m.downloadTest {
+	if m.downloadMode {
 		return node.DownloadRate
 	}
 	return int64(node.Delay)
@@ -3283,15 +3346,7 @@ func (m *Mod) refreshStatus() {
 	}
 	set("status-text", text)
 	m.renderSwitch("toggle-sysproxy", status.SystemProxy)
-	m.renderSwitch("toggle-tun", status.Tun)
-	switch {
-	case status.Tun:
-		set("tun-hint", "已开启")
-	case m.settings.Tun && status.Running:
-		set("tun-hint", "未生效，请检查权限和日志")
-	default:
-		set("tun-hint", "需要管理员权限")
-	}
+	m.renderTunStatus(status)
 	if status.Error != "" {
 		set("sysproxy-hint", status.Error)
 	} else {

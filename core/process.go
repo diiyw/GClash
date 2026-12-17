@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,10 +98,12 @@ func parseVersionLine(line string) string {
 
 // process is one running mihomo child process.
 type process struct {
-	command *exec.Cmd
-	exited  chan struct{}
-	stderr  *tailBuffer
-	err     error
+	command    *exec.Cmd
+	tunSession net.Conn
+	tunIPv6    bool
+	exited     chan struct{}
+	stderr     *tailBuffer
+	err        error
 }
 
 // tailBuffer keeps the last bytes written to it so a failed start can report
@@ -161,6 +164,10 @@ func (e *Engine) ReapStale() {
 
 // startCore launches the mihomo process with the generated configuration.
 func (e *Engine) startCore(binary, configPath string) error {
+	return e.launchCore(e.lifecycle, binary, configPath, e.store.SettingsSnapshot())
+}
+
+func (e *Engine) launchCore(ctx context.Context, binary, configPath string, settings Settings) error {
 	home := filepath.Dir(configPath)
 	// Truncate per run: the file only has to describe the current core, and a
 	// growing log would bury the lines the log view seeds itself with.
@@ -175,21 +182,62 @@ func (e *Engine) startCore(binary, configPath string) error {
 	command.Stdout = multiWriter(logFile, tail)
 	command.Stderr = multiWriter(logFile, tail)
 	prepareProcess(command)
+	var session net.Conn
+	if e.tunComponent != nil && settings.Tun {
+		request, err := deviceRequest(settings)
+		if err != nil {
+			logFile.Close()
+			return err
+		}
+		if e.bridge != nil {
+			request.Bridge = e.bridge.Bridge
+		}
+		device, control, err := e.tunComponent.open(ctx, request)
+		if err != nil {
+			logFile.Close()
+			return err
+		}
+		if device != nil {
+			defer device.Close()
+			command.ExtraFiles = []*os.File{device}
+		}
+		session = control
+	}
 	if err := command.Start(); err != nil {
+		if session != nil {
+			session.Close()
+		}
 		_ = logFile.Close()
 		return fmt.Errorf("无法启动内核进程：%w", err)
 	}
-	proc := &process{command: command, exited: make(chan struct{}), stderr: tail}
-	go func() {
-		proc.err = command.Wait()
-		_ = logFile.Close()
-		close(proc.exited)
-	}()
+	proc := &process{command: command, tunSession: session, tunIPv6: settings.IPv6, exited: make(chan struct{}), stderr: tail}
 	e.mu.Lock()
 	e.proc = proc
 	e.logPath = logFile.Name()
 	e.mu.Unlock()
 	e.writePID(command.Process.Pid)
+	if session != nil && e.bridge != nil {
+		go e.watchBridge(proc, session)
+	}
+	go func() {
+		proc.err = command.Wait()
+		if session != nil {
+			session.Close()
+		}
+		_ = logFile.Close()
+		close(proc.exited)
+		// stopCore waits for exited with lifecycleMu held. Only an unexpected
+		// exit can still own the listener once we acquire the lock.
+		e.lifecycleMu.Lock()
+		defer e.lifecycleMu.Unlock()
+		if e.proc == proc {
+			_ = e.clearSystemProxy()
+			e.mu.Lock()
+			e.proc = nil
+			e.mu.Unlock()
+			e.clearPID()
+		}
+	}()
 	return nil
 }
 
@@ -210,35 +258,44 @@ func (w *teeWriter) Write(p []byte) (int, error) {
 
 // stopCore asks the process to exit and kills it if it ignores the request.
 func (e *Engine) stopCore() error {
+	return errors.Join(e.clearSystemProxy(), e.stopChild())
+}
+
+func (e *Engine) stopChild() error {
+	e.stopStreams()
 	e.mu.Lock()
 	proc := e.proc
 	e.proc = nil
+	e.tunActive = false
 	e.mu.Unlock()
 	if proc == nil {
 		return nil
 	}
-	stopProcess(proc.command)
+	requestedStop := stopProcess(proc.command)
 	select {
 	case <-proc.exited:
 	case <-time.After(3 * time.Second):
-		_ = proc.command.Process.Kill()
+		if proc.command.Process.Kill() == nil {
+			requestedStop = true
+		}
 		<-proc.exited
 	}
 	e.clearPID()
-	if proc.err != nil && !isExitOK(proc.err) {
+	if proc.err != nil && !isExitOK(proc.err, requestedStop) {
 		return fmt.Errorf("内核进程退出：%v", proc.err)
 	}
 	return nil
 }
 
-func isExitOK(err error) bool {
+func isExitOK(err error, requestedStop bool) bool {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {
 		return false
 	}
-	// A signal driven shutdown is the normal path on unix.
+	// Go's Windows Process.Kill calls TerminateProcess with exit code 1.
+	// Only accept it when we actually initiated a successful stop.
 	code := exit.ExitCode()
-	return code == 0 || code == -1
+	return code == 0 || code == -1 || runtime.GOOS == "windows" && requestedStop && code == 1
 }
 
 // waitAPI polls the controller until the core answers or the process dies.

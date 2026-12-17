@@ -272,9 +272,7 @@ textarea { height: 74px; resize: none; line-height: 18px; }
 .progress > i { display: block; height: 6px; border-radius: 3px; background: #2459b1; width: 0; }
 .progress.done > i { background: #159576; }
 .progress.failed > i { background: #af3d37; }
-/* settings: the five cards exceed the content height, so the view scrolls
-   instead of letting flex shrink the cards into each other (same overlap
-   failure mode the node groups had) */
+/* Scroll the settings cards instead of shrinking them into each other. */
 #view-settings { flex: 1; min-height: 0; overflow: auto; scrollbar-width: 8px; scrollbar-track-color: transparent; scrollbar-thumb-color: #8191a5; scrollbar-thumb-hover-color: #64778f; }
 #view-settings > * { flex-shrink: 0; }
 /* traffic */
@@ -344,6 +342,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .takeover-option .switch-label { font-size: 14px; font-weight: 600; }
 .takeover-option .switch-label, .takeover-option .switch { flex-shrink: 0; }
 .takeover-option .takeover-settings { display: flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; }
+#tun-component[hidden] { display: none; }
 .takeover-settings img { display: block; width: 16px; height: 16px; }
 #sysproxy-hint, #tun-hint { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tun-options { height: 24px; gap: 6px; }
@@ -378,7 +377,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 @media (max-height: 414px) {
   #sysproxy-settings-dialog .network-dialog { height: 90vh; }
 }
-.takeover-selectors { border-top: 1px solid #e4eaf1; padding-top: 12px; }
+.takeover-selectors { margin-top: 6px; border-top: 1px solid #e4eaf1; padding-top: 6px; }
 .takeover-selectors .switch-label { flex-shrink: 0; }
 .overview-group-actions { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
 #overview-test-status { display: block; margin-top: 6px; white-space: normal; }
@@ -387,9 +386,10 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 /* Reserve one node row even when the window is too short for all the controls. */
 #overview-nodes { margin-top: 10px; height: 36px; flex: 1 0 auto; overflow-y: auto; overflow-x: hidden; }
 #overview-grid { display: grid; grid-template-columns: repeat(3, 1fr); align-content: start; gap: 6px; }
-.overview-choice { appearance: none; text-align: left; height: 36px; min-width: 0; padding: 0 10px; border-radius: 7px; }
-.overview-choice .delay { align-self: center; margin: 0; }
-.overview-choice .status-line { flex: 0 0 80px; text-align: right; }
+.overview-choice { height: 36px; gap: 2px; padding: 0 8px 0 10px; border-radius: 7px; }
+.overview-choice .node-card-hit { flex-direction: row; align-items: center; }
+.overview-choice button.delay { align-self: center; min-width: 48px; margin: 0; }
+.overview-choice button.download { min-width: 74px; padding: 0 2px; font-size: 11px; text-align: right; }
 #overview-proxy-error { display: block; margin-top: 8px; white-space: normal; }
 #overview-proxy-error[hidden] { display: none; }
 .overview-head { min-height: 48px; }
@@ -443,8 +443,10 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .list-empty { padding: 24px 16px; text-align: center; color: #53657d; background: #f6f8fb; border: 1px dashed #bacadb; border-radius: 8px; }
 .sub-grid > .list-empty { grid-column: 1 / 3; }
 
-.theme-setting { display: flex; align-items: center; justify-content: space-between; }
-.theme-setting h2 { margin: 0; }
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.setting-row h2 { margin: 0; }
+#autostart-error { display: block; margin-top: 8px; }
+#autostart-error[hidden] { display: none; }
 
 /* Both themes use the same layout. Native Onix resolves literal paint values. */
 .theme-light { color-scheme: light; }
@@ -575,6 +577,10 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   .brand { gap: 8px; padding-right: 0; padding-left: 0; }
   .content { padding: 20px; }
   .node-grid { grid-template-columns: repeat(3, 1fr); }
+}
+
+@media (max-width: 900px) {
+  #overview-grid { grid-template-columns: repeat(2, 1fr); }
 }
 
 @media (max-width: 850px) {
@@ -739,6 +745,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
           <div class="takeover-option">
             <div class="row">
               <span class="switch-label">TUN 模式</span><span class="spacer"></span>
+              <button class="icon-btn takeover-settings" id="tun-component" aria-label="安装 TUN 组件" title="安装 TUN 组件" hidden><img id="tun-component-icon" src="icons/tun-install.svg" alt=""></button>
               <button class="icon-btn takeover-settings" id="open-tun-settings" aria-label="TUN 设置" title="TUN 设置"><img src="icons/takeover-settings.svg" alt=""></button>
               <button class="switch" role="switch" id="toggle-tun" aria-label="TUN 模式"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
             </div>
@@ -919,14 +926,21 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <!-- settings -->
     <section id="view-settings" class="view" hidden>
       <div class="view-head">
-        <div><h1>设置</h1><p class="sub">端口、面板与延迟测试参数</p></div>
+        <div><h1>设置</h1><p class="sub">启动、外观与网络配置</p></div>
         <div class="row"><button id="set-save" class="primary">保存并应用</button></div>
       </div>
       <div class="card">
         <div class="row"><h2 style="margin:0">GClash 更新</h2><span id="app-version" class="status-line"></span><span class="spacer"></span><button id="app-update-check" class="ghost">检查更新</button></div>
         <span id="app-update-status" class="status-line" role="status"></span>
       </div>
-      <div class="card theme-setting">
+      <div class="card">
+        <div class="setting-row">
+          <div><h2>开机启动</h2><p id="autostart-hint" class="sub">登录系统后自动打开 GClash</p></div>
+          <button class="switch" role="switch" id="set-autostart" aria-label="开机启动" aria-describedby="autostart-hint" aria-checked="false"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
+        </div>
+        <span id="autostart-error" class="status-line network-error" role="alert" hidden></span>
+      </div>
+      <div class="card setting-row">
         <h2>外观主题</h2>
         <div class="pills" role="group" aria-label="外观主题">
           <button id="theme-light" class="pill active" aria-pressed="true">亮色</button>
@@ -1161,11 +1175,11 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <td class="rule-origin" id="rule-origin">内置</td>
     <td class="rule-actions"><button class="rule-del" id="rule-delete" title="删除规则">×</button></td>
   </tr></tbody></table>
-  <button id="overview-choice-template" class="node-card overview-choice">
-    <span id="choice-name" class="node-name"></span>
-    <span id="choice-delay" class="delay"></span>
-    <span id="choice-download" class="status-line"></span>
-  </button>
+  <div id="overview-choice-template" class="node-card overview-choice">
+    <button id="choice-pick" class="node-card-hit"><span id="choice-name" class="node-name"></span></button>
+    <button id="choice-delay" class="delay"></button>
+    <button id="choice-download" class="delay download"></button>
+  </div>
   <div id="group-template" class="node-group">
     <div class="group-head" id="group-head">
       <button class="group-toggle" id="group-toggle">

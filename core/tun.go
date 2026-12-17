@@ -12,6 +12,57 @@ import (
 	"time"
 )
 
+// Cached DNS and application resolvers can bypass fake-IP. Recover the host
+// before rule matching and let the proxy resolve it instead of dialing a stale
+// public IP. Leave local endpoints (including virtual hosts on a LAN) alone.
+const tunSniffer = `sniffer:
+  enable: true
+  parse-pure-ip: true
+  force-dns-mapping: true
+  override-destination: true
+  skip-dst-address: [127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, "::1/128", "fc00::/7", "fe80::/10"]
+  sniff:
+    HTTP: {ports: [80, 8000, 8080, 8888]}
+    TLS: {ports: [443, 8443]}
+    QUIC: {ports: [443, 8443]}
+`
+
+const tunBridgeName = "GClash-TUN"
+
+// A selector update only affects new dials. Retire pooled TCP connections and
+// UDP sessions after the switch is confirmed and saved. mihomo orders chains
+// from the outbound back to its selectors, e.g. [B, Media, GCLASH].
+func (e *Engine) closeOldTunConnections(client *Client, previous []selectorChoice) {
+	ctx, cancel := context.WithTimeout(e.lifecycle, 2*time.Second)
+	defer cancel()
+	stats, err := client.Stats(ctx)
+	if err != nil {
+		e.Log("warning", "节点已切换，读取 TUN 旧连接失败：%v", err)
+		return
+	}
+	var firstErr error
+	for _, conn := range stats.Connections {
+		if conn.ID == "" || (!strings.EqualFold(conn.Meta.Type, "Tun") && conn.Meta.InboundName != tunBridgeName) {
+			continue
+		}
+		for _, old := range previous {
+			i := slices.Index(conn.Chains, old.group)
+			if i > 0 && conn.Chains[i-1] == old.name {
+				if err := client.CloseConnection(ctx, conn.ID); err != nil && firstErr == nil {
+					firstErr = err
+				}
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if firstErr != nil {
+		e.Log("warning", "节点已切换，部分 TUN 旧连接未能关闭：%v", firstErr)
+	}
+}
+
 type TunOptions struct {
 	Device              string   `json:"device" yaml:"device"`
 	MTU                 uint32   `json:"mtu" yaml:"mtu,omitempty"`
@@ -42,9 +93,10 @@ func (s Settings) EffectiveTunOptions() TunOptions {
 }
 
 type tunConfig struct {
-	Enable     bool   `json:"enable" yaml:"enable"`
-	Stack      string `json:"stack" yaml:"stack"`
-	TunOptions `yaml:",inline"`
+	FileDescriptor int    `json:"file-descriptor,omitempty" yaml:"file-descriptor,omitempty"`
+	Enable         bool   `json:"enable" yaml:"enable"`
+	Stack          string `json:"stack" yaml:"stack"`
+	TunOptions     `yaml:",inline"`
 }
 
 func (s Settings) tunConfig() tunConfig {
@@ -146,10 +198,22 @@ func (e *Engine) updateTun(needsCore bool, update func(*Settings) error) error {
 		return errors.New("内核未运行，无法切换 TUN")
 	}
 	// An inactive TUN picks up the entire configuration the next time it is enabled.
-	applyLive := live && (previous.Tun || settings.Tun)
+	active := previous
+	if e.tunComponent != nil {
+		active.Tun = e.tunActive
+	}
+	applyLive := live && (active.Tun || settings.Tun)
+	if applyLive && settings.Tun && e.tunComponent != nil {
+		if !e.tunComponent.ready() {
+			return errors.New("请先安装 TUN 组件")
+		}
+		if _, err := deviceRequest(settings); err != nil {
+			return err
+		}
+	}
 	if applyLive {
-		if err := e.patchTun(client, settings); err != nil {
-			return errors.Join(err, e.restoreTun(client, previous))
+		if err := e.applyTun(client, settings); err != nil {
+			return errors.Join(err, e.restoreTun(client, active))
 		}
 	}
 	save := func(values Settings) error {
@@ -166,7 +230,7 @@ func (e *Engine) updateTun(needsCore bool, update func(*Settings) error) error {
 	}
 	if err != nil {
 		if applyLive {
-			err = errors.Join(err, e.restoreTun(client, previous))
+			err = errors.Join(err, e.restoreTun(client, active))
 		}
 		return errors.Join(err, save(previous))
 	}
@@ -178,10 +242,31 @@ func (e *Engine) updateTun(needsCore bool, update func(*Settings) error) error {
 	return nil
 }
 
+func (e *Engine) applyTun(client *Client, settings Settings) error {
+	if e.tunComponent != nil {
+		return e.applyComponentTun(client, settings)
+	}
+	return e.patchTun(client, settings)
+}
+
 func (e *Engine) patchTun(client *Client, settings Settings) error {
 	ctx, cancel := context.WithTimeout(e.lifecycle, 10*time.Second)
 	defer cancel()
-	if err := client.PatchConfigs(ctx, map[string]tunConfig{"tun": settings.tunConfig()}); err != nil {
+	// With no helper, enabling TUN keeps the current process. PATCH can
+	// disable a loaded sniffer but cannot create one from a disabled config.
+	var err error
+	if settings.Tun && !e.tunActive {
+		state := e.store.Snapshot()
+		state.Settings = settings
+		config, buildErr := BuildConfig(state)
+		if buildErr != nil {
+			return buildErr
+		}
+		err = client.replaceConfigPayload(ctx, config)
+	} else {
+		err = client.PatchConfigs(ctx, map[string]any{"tun": settings.tunConfig(), "sniffing": settings.Tun})
+	}
+	if err != nil {
 		return fmt.Errorf("应用 TUN 设置失败：%w", err)
 	}
 	config, err := client.Configs(ctx)
@@ -191,6 +276,9 @@ func (e *Engine) patchTun(client *Client, settings Settings) error {
 	e.setTunActive(config.Tun.Enable)
 	if config.Tun.Enable != settings.Tun {
 		return errors.New("内核未能应用 TUN 设置，请检查网卡权限和内核日志")
+	}
+	if settings.TunGroup != "" {
+		return e.selectGroups(ctx, client, settings)
 	}
 	return nil
 }
@@ -203,15 +291,48 @@ func (e *Engine) setTunActive(enabled bool) {
 
 func (e *Engine) syncTunState(ctx context.Context, client *Client, requested bool) {
 	e.setTunActive(false)
-	if requested {
+	if !requested {
+		return
+	}
+	if e.bridge != nil {
+		e.setTunActive(e.bridgeReady(ctx))
+		return
+	}
+	if e.tunComponent == nil {
 		config, err := client.Configs(ctx)
-		if err == nil {
+		e.setTunActive(err == nil && config.Tun.Enable)
+		return
+	}
+	// The REST controller can answer /version before the TUN listener has
+	// finished initializing. Only accept the descriptor we actually passed.
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for {
+		config, err := client.Configs(ctx)
+		if err == nil && config.Tun.FileDescriptor == tunChildFD {
 			e.setTunActive(config.Tun.Enable)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
 
 func (e *Engine) restoreTun(client *Client, settings Settings) error {
+	if e.tunComponent != nil {
+		// An unsuccessful start may still own fd 3 even if the controller
+		// reports TUN off. Recreate the old configuration with fresh handles.
+		_ = e.stopChild()
+		err := e.applyConfig(settings)
+		if settings.Tun && (!e.ProcessAlive() || !e.tunActive) {
+			settings.Tun = false
+			return errors.Join(errors.New("恢复 TUN 失败"), err, e.applyConfig(settings))
+		}
+		return err
+	}
 	if err := e.patchTun(client, settings); err != nil {
 		return fmt.Errorf("恢复 TUN 设置失败：%w", err)
 	}

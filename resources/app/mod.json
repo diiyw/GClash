@@ -13,6 +13,8 @@
     "window-maximize": { "kind": "image", "path": "icons/window-maximize.svg" },
     "window-close": { "kind": "image", "path": "icons/window-close.svg" },
     "switch-thumb": { "kind": "image", "path": "switch-thumb.svg" },
+    "tun-install": { "kind": "image", "path": "icons/tun-install.svg" },
+    "tun-uninstall": { "kind": "image", "path": "icons/tun-uninstall.svg" },
     "takeover-settings": { "kind": "image", "path": "icons/takeover-settings.svg" },
     "sub-refresh": { "kind": "image", "path": "icons/sub-refresh.svg" },
     "sub-delete": { "kind": "image", "path": "icons/sub-delete.svg" },

@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -14,7 +15,9 @@ const smallGrid = 48
 
 type cardGrid struct {
 	grid      displayNode
+	selector  string
 	nodes     []core.Node
+	testCells []displayNode
 	active    string
 	view      listViewport
 	window    cardWindow
@@ -38,6 +41,8 @@ func (g *cardGrid) windowAt(width float32, overview bool) cardWindow {
 		columns, pitch, gap = 3, 42, 6
 		if width <= 650 {
 			columns = 1
+		} else if width <= 900 {
+			columns = 2
 		}
 	case width <= 500:
 		columns = 1
@@ -63,6 +68,8 @@ func (g *cardGrid) windowAt(width float32, overview bool) cardWindow {
 
 func (g *cardGrid) visible(width float32, overview bool) []core.Node {
 	g.window = g.windowAt(width, overview)
+	clear(g.testCells)
+	g.testCells = g.testCells[:0]
 	g.grid.Clear()
 	if g.window.before == 0 && g.window.after == 0 {
 		g.grid.RemoveAttribute("style")
@@ -113,18 +120,50 @@ func (m *Mod) refreshCards(content *module.Content) {
 func (m *Mod) renderGroupCards(group *renderedNodeGroup) {
 	clear(group.rows)
 	group.rows = group.rows[:0]
-	clear(group.testCells)
-	group.testCells = group.testCells[:0]
 	for _, node := range group.visible(m.viewport.Width, false) {
-		item := m.nodeRow(node, group.selector, group.active)
+		item := m.nodeRow(node, group)
 		group.grid.Append(item.root)
-		if id, testing := m.testNodes[node.Name]; m.testing && testing && id == node.ID {
-			item.delay.SetText(spinnerFrame(m.testSeen))
-			item.delay.SetAttribute("class", "delay testing")
-			group.testCells = append(group.testCells, item.delay)
-		}
 		if !strings.HasPrefix(node.ID, "builtin:") {
 			group.rows = append(group.rows, nodeRowHandle{root: item.root, id: node.ID})
 		}
 	}
+}
+
+// The overview shows both metrics, while the node list follows the batch test mode.
+func (m *Mod) renderNodeMetric(grid *cardGrid, button displayNode, node core.Node, download bool) {
+	if node.ID == "" || strings.HasPrefix(node.ID, "builtin:") {
+		button.RemoveAttribute("id")
+		return
+	}
+	overview := grid == &m.overviewCards
+	untested := "-"
+	if overview {
+		untested = "未测"
+	}
+	action, metric := "ping", "延迟"
+	var text, class string
+	if download {
+		action, metric = "download", "下载速度"
+		text, class = downloadText(node.DownloadRate, untested), "delay"
+		if overview {
+			text = "↓ " + text
+			class += " download"
+		}
+		if node.DownloadRate < 0 {
+			class += " dead"
+		}
+	} else {
+		text, class = delayText(node.Delay, untested), delayClass(node.Delay)
+	}
+	if m.testing && m.testingDownload == download && m.testNodes[node.Name] == node.ID {
+		text = spinnerFrame(m.testSeen)
+		class += " testing"
+		grid.testCells = append(grid.testCells, button)
+	}
+	button.SetText(text)
+	button.SetAttribute("class", class)
+	button.SetAttribute("id", "node-"+action+"-"+url.PathEscape(grid.selector)+"|"+node.ID)
+	button.SetAttribute("title", "点击测试此节点的"+metric)
+	button.SetAttribute("aria-label", "测试 "+node.Name+" 的"+metric)
+	setDisabled(button, m.testing)
 }
