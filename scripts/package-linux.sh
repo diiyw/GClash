@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # Repack Onix's Linux portable release as an installable Debian package.
 set -euo pipefail
+umask 022
 
 version="${1:?usage: package-linux.sh VERSION}"
 archive="${2:?usage: package-linux.sh VERSION ARCHIVE}"
 output="${3:?usage: package-linux.sh VERSION ARCHIVE OUTPUT}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-stage="$root/dist/linux/.deb-stage"
-payload="$stage/payload"
-deb_arch="$(dpkg --print-architecture)"
+payload="$(mktemp -d)"
+trap 'rm -rf "$payload"' EXIT
+chmod 755 "$payload"
 
-rm -rf "$stage"
-mkdir -p "$payload/usr/lib/gclash" \
+mkdir -p "$payload/DEBIAN" "$payload/usr/lib/gclash" \
   "$payload/usr/share/applications" \
   "$payload/usr/share/icons/hicolor/scalable/apps"
 tar -xzf "$archive" -C "$payload" --strip-components=1 \
   GClash/GClash GClash/GClash.svg GClash/resources
 mv "$payload/GClash" "$payload/usr/lib/gclash/GClash"
-(cd "$root" && CGO_ENABLED=0 go build -trimpath -o "$payload/usr/lib/gclash/gclash-tun" ./cmd/gclash-tun)
+(cd "$root" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$payload/usr/lib/gclash/gclash-tun" ./cmd/gclash-tun)
 mv "$payload/GClash.svg" "$payload/usr/share/icons/hicolor/scalable/apps/gclash.svg"
 [ -e "$payload/usr/lib/gclash/resources" ] || mv "$payload/resources" "$payload/usr/lib/gclash/resources"
 cat >"$payload/usr/share/applications/gclash.desktop" <<'DESKTOP'
@@ -29,7 +29,20 @@ Icon=gclash
 Terminal=false
 Categories=Network;
 DESKTOP
-cat >"$stage/postinstall.sh" <<'POSTINST'
+cat >"$payload/DEBIAN/control" <<CONTROL
+Package: gclash
+Version: ${version}-1
+Section: net
+Priority: optional
+Architecture: $(dpkg --print-architecture)
+License: MIT
+Maintainer: diiyw <zhuohong@live.com>
+Installed-Size: $(du -sk "$payload/usr" | cut -f1)
+Depends: pkexec, systemd
+Homepage: https://github.com/diiyw/GClash
+Description: Desktop GUI for the mihomo proxy core
+CONTROL
+cat >"$payload/DEBIAN/postinst" <<'POSTINST'
 #!/bin/sh
 set -e
 ln -sfn /usr/lib/gclash/GClash /usr/bin/gclash
@@ -51,7 +64,7 @@ if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_UID:-0}" != 0 ] && [ -z "${PKEXEC_UID:-}
   fi
 fi
 POSTINST
-cat >"$stage/preremove.sh" <<'PRERM'
+cat >"$payload/DEBIAN/prerm" <<'PRERM'
 #!/bin/sh
 # Preserve the account-specific sockets on upgrades. On removal, do not
 # leave systemd trying to activate a program that will no longer exist.
@@ -69,11 +82,8 @@ if [ "$1" = remove ]; then
 fi
 rm -f /usr/bin/gclash
 PRERM
-chmod 755 "$stage/postinstall.sh" "$stage/preremove.sh" \
+chmod 755 "$payload/DEBIAN/postinst" "$payload/DEBIAN/prerm" \
   "$payload/usr/lib/gclash/GClash" "$payload/usr/lib/gclash/gclash-tun"
-sed -e "s|__VERSION__|$version|g" \
-    -e "s|__ARCH__|$deb_arch|g" \
-    -e "s|__STAGE__|$payload|g" \
-    -e "s|__ROOT__|$stage|g" \
-    "$root/scripts/nfpm.yaml.tmpl" > "$stage/nfpm.yaml"
-nfpm package --config "$stage/nfpm.yaml" --packager deb --target "$output"
+(cd "$payload" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+# Compress the GUI and helper together so xz can share their Go runtime code.
+dpkg-deb --root-owner-group -Zxz -z8 -Sextreme --build "$payload" "$output"

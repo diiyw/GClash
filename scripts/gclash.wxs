@@ -6,7 +6,7 @@
     <Upgrade Id="934EC993-3B0F-5B22-99CD-46E27A5A7D28">
       <UpgradeVersion Maximum="1.0.0" IncludeMaximum="yes" Property="LEGACYGCLASH" />
     </Upgrade>
-    <MediaTemplate EmbedCab="yes" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="GClash" />
     </StandardDirectory>

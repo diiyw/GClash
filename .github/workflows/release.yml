@@ -20,8 +20,7 @@ concurrency:
 
 env:
   GO_VERSION: '1.27.3'
-  ONIX_VERSION: 'v0.10.1'
-  NFPM_VERSION: 'v2.43.0'
+  ONIX_VERSION: 'v0.16.0'
 
 jobs:
   prepare:
@@ -119,15 +118,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $wixPath >> $env:GITHUB_PATH
 
-      - name: Install Linux packaging tool
-        if: matrix.platform == 'linux'
-        env:
-          GOBIN: ${{ runner.temp }}/bin
-        run: |
-          mkdir -p "$GOBIN"
-          go install "github.com/goreleaser/nfpm/v2/cmd/nfpm@${NFPM_VERSION}"
-          echo "$GOBIN" >> "$GITHUB_PATH"
-
       # Packaging verifies the release binary with a headless smoke test.
       # Branch/PR tests run the full suite in ci.yml.
 
@@ -192,7 +182,7 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP 'msi-payload'
           Expand-Archive dist/windows/GClash-windows-amd64.zip $stage
           $payload = Join-Path $stage 'GClash'
-          go build -trimpath -tags with_gvisor -ldflags "-H=windowsgui" -o (Join-Path $payload 'gclash-tun.exe') ./cmd/gclash-tun
+          go build -trimpath -tags with_gvisor -ldflags "-s -w -H=windowsgui" -o (Join-Path $payload 'gclash-tun.exe') ./cmd/gclash-tun
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $numeric = $env:VERSION.Split('-')[0]
           wix build -arch x64 -d "Version=$numeric" -d "Payload=$payload" -o "dist/windows/GClash_${env:VERSION}_x64.msi" scripts/gclash.wxs

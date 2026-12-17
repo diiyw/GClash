@@ -96,7 +96,7 @@ func (p *ratePlot) update(samples []core.HistorySample, now time.Time, dark bool
 		return false
 	}
 	if p.texture == nil {
-		p.texture = graphics.TextureFromOwnedNRGBA(pixels, graphics.TextureOptions{Usage: graphics.ResourceUsageDefault})
+		p.texture = graphics.TextureFromOwnedImage(pixels, graphics.TextureOptions{Usage: graphics.ResourceUsageDefault})
 	} else {
 		p.texture.UpdateRegions([]graphics.TextureRegionUpdate{{Width: width, Height: height, Pixels: pixels.Pix}})
 	}

@@ -102,7 +102,7 @@ func TestEmojiFieldPaintTracksEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := world.GetRef[scene.Text2D](entity)
-	if got.Value != value || world.GetRef[ui.TextField](field).Value != value {
+	if got.Value.String() != value || world.GetRef[ui.TextField](field).Value != value {
 		t.Fatal("emoji shaping changed the input value")
 	}
 	objects := got.InlineObjects
@@ -113,7 +113,7 @@ func TestEmojiFieldPaintTracksEdits(t *testing.T) {
 	if layers == nil || len(layers.Layers) != 2 || layers.Layers[1].Transform.Y <= layers.Layers[0].Transform.Y {
 		t.Fatalf("emoji did not paint on their respective lines: %+v", layers)
 	}
-	world.GetMut[scene.Text2D](entity).Value = "plain text"
+	world.GetMut[scene.Text2D](entity).SetValue("plain text")
 	if err := system.Run(world); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,8 @@
+{
+  "staticScene": {
+    "omitUnusedEffectSnapshots": true
+  },
+  "staticHTML": true,
+  "precompileHTML": true,
+  "omitHTMLSource": true
+}

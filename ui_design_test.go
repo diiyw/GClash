@@ -547,7 +547,11 @@ func TestDynamicIconsDeclaredForPackaging(t *testing.T) {
 	for _, mod := range plan.Mods {
 		for _, resource := range mod.Resources {
 			if resource.Kind == "image" {
-				declared[resource.Path] = true
+				path, err := project.ResolveModResourcePath(mod.ID, resource.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				declared[path] = true
 			}
 		}
 	}

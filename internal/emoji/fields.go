@@ -37,7 +37,7 @@ func syncFieldEmoji(c *ecs.SystemContext, entity, control ecs.Entity, access ecs
 	var glyphs []text.Glyph
 	var cache *text.GlyphCache
 	if label.Font != nil {
-		for match := range matchEmoji(label.Text().String()) {
+		for match := range matchEmoji(label.Value.String()) {
 			if cache == nil {
 				cache = label.Font.GlyphCache(label.FontSize, label.DPI)
 			}
