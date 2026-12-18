@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"strings"
 
 	"gclash/internal/emoji"
@@ -13,6 +14,9 @@ import (
 // Prepare both packaged documents and the HTML source used in development.
 func prepareEmojiLabels(surface *htmlui.Surface) error {
 	if surface.Document == nil {
+		if compiledHTML {
+			return errors.New("app: missing precompiled HTML document")
+		}
 		root, err := parse.ParseTree(surface.Value)
 		if err != nil {
 			return err

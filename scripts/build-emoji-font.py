@@ -1,4 +1,4 @@
-"""Build the small desktop emoji strike using FontTools and Pillow.
+"""Build the desktop emoji strike using FontTools and Pillow built with libimagequant.
 
 Usage: python3 scripts/build-emoji-font.py NotoColorEmoji.ttf emoji-test.txt
 The checked-in assets use Noto Color Emoji 2.047 and Unicode Emoji 16.0.
@@ -12,7 +12,24 @@ from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 from fontTools.ttLib.tables.sbixGlyph import Glyph
 from fontTools.ttLib.tables.sbixStrike import Strike
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
+
+
+def glyph_palette(image):
+    # Bound the RMS error in each premultiplied channel (0-255). Transparent
+    # pixels can have arbitrary RGB, and the UI uses both light and dark themes.
+    source = image.convert("RGBa")
+
+    def error(indexed):
+        delta = ImageChops.difference(source, indexed.convert("RGBA").convert("RGBa"))
+        return max(ImageStat.Stat(delta).rms)
+
+    small = image.quantize(colors=16, method=Image.Quantize.LIBIMAGEQUANT)
+    if error(small) <= 12:
+        return small
+    # For detailed glyphs keep whichever larger palette is closer to the source.
+    medium = image.quantize(colors=32, method=Image.Quantize.LIBIMAGEQUANT)
+    return min((medium, image.quantize(colors=48)), key=error)
 
 
 def build(font_path, emoji_path, project):
@@ -65,7 +82,7 @@ def build(font_path, emoji_path, project):
             size = tuple(round(length * scale) for length in image.size)
             resized = image.convert("RGBA").resize(size, Image.Resampling.LANCZOS)
             png = BytesIO()
-            resized.quantize(colors=48).save(png, format="PNG", optimize=True)
+            glyph_palette(resized).save(png, format="PNG", optimize=True)
         metrics = bitmap.metrics
         strike.glyphs[glyph] = Glyph(
             glyphName=glyph,

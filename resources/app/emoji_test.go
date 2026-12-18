@@ -51,7 +51,15 @@ func TestEmojiLabelsAndEditableValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, page := range []htmlui.Surface{{Value: markup}, release} {
+	pages := []htmlui.Surface{release}
+	if compiledHTML {
+		if err := prepareEmojiLabels(&htmlui.Surface{Value: markup}); err == nil {
+			t.Fatal("compiled build accepted a page without a precompiled document")
+		}
+	} else {
+		pages = append(pages, htmlui.Surface{Value: markup})
+	}
+	for _, page := range pages {
 		if err := prepareEmojiLabels(&page); err != nil {
 			t.Fatal(err)
 		}

@@ -6,7 +6,7 @@ require (
 	github.com/Microsoft/go-winio v0.6.2
 	github.com/metacubex/sing v0.5.8
 	github.com/metacubex/sing-tun v0.4.28
-	github.com/onix-engine/onix v0.16.0
+	github.com/onix-engine/onix v0.17.0
 	github.com/sagernet/netlink v0.0.0-20240612041022-b9a21c07ac6a
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/mod v0.43.0
