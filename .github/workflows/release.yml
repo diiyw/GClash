@@ -110,6 +110,12 @@ jobs:
         shell: pwsh
         run: |
           choco install mingw --version=13.2.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Onix locates gcc, g++ and windres by name. Prefer the pinned toolchain
+          # over the runner's preinstalled MinGW, even in subsequent steps.
+          $mingw = Join-Path $env:ProgramData 'mingw64\mingw64\bin'
+          if (!(Test-Path "$mingw\gcc.exe")) { throw "MinGW not found at $mingw" }
+          $mingw >> $env:GITHUB_PATH
           # Package the Onix portable build with WiX.
           $wixPath = Join-Path $env:RUNNER_TEMP 'wix'
           dotnet tool install wix --version 5.0.2 --tool-path $wixPath
@@ -127,6 +133,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            type -a gcc
+            gcc --version
+            test "$(gcc -dumpfullversion)" = 13.2.0
+          fi
           printf '%s\n' "$RELEASE_TAG" > core/app-version.txt
           go build -o "${{ runner.temp }}/gclash-build" ./tools/ci
           args=(-platform "${{ matrix.platform }}" -package "${{ matrix.format }}")
@@ -197,12 +208,18 @@ jobs:
           if ($install.ExitCode -ne 0) { throw "MSI installation failed: $($install.ExitCode)" }
           try {
             if (!(Test-Path "$env:ProgramFiles\GClash\gclash-tun.exe")) { throw "Missing TUN helper" }
+            $exe = Join-Path $dir 'GClash.exe'
+            $payload = Join-Path $env:RUNNER_TEMP 'msi-payload\GClash\GClash.exe'
+            if ((Get-FileHash $exe).Hash -ne (Get-FileHash $payload).Hash) { throw "Installed executable differs from portable build" }
+            objdump -h $exe
+            objdump -p $exe | Select-String 'DLL Name'
             # Keep build tools and their DLLs out of the Windows loader search path.
             $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
             $env:GCLASH_HOME = Join-Path $env:RUNNER_TEMP 'smoke-home'
             $env:GCLASH_NO_CORE = '1'
             $env:GCLASH_NO_AUTO_INSTALL = '0'
-            $app = Start-Process "$dir\GClash.exe" -WorkingDirectory $env:RUNNER_TEMP -PassThru
+            $stderr = Join-Path $env:RUNNER_TEMP 'gclash-stderr.log'
+            $app = Start-Process $exe -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardError $stderr -PassThru
             for ($i = 0; $i -lt 30; $i++) {
               if ($app.WaitForExit(500)) { throw "GClash exited early: $($app.ExitCode)" }
               if ((Test-Path "$env:GCLASH_HOME\config.yaml") -and (Test-Path "$env:GCLASH_HOME\gclash.json")) { return }
@@ -210,6 +227,7 @@ jobs:
             throw "GClash did not initialize its settings directory"
           } finally {
             if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            if ($stderr -and (Test-Path $stderr)) { Get-Content $stderr }
             Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait
           }
 
