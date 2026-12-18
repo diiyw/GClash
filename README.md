@@ -12,7 +12,7 @@ GClash 是一款基于 mihomo 的桌面代理客户端，支持 Windows、macOS 
 
 | 系统 | 选择的文件 | 安装方法 |
 | --- | --- | --- |
-| Windows（x64） | `_x64.msi` | 双击并按向导安装。 |
+| Windows（x64） | `_x64.msi` | 双击安装包，在「目标文件夹」页选择安装目录。完成页可勾选「启动 GClash」。 |
 | macOS（Apple 芯片） | `_arm64.dmg` | 打开镜像，将 GClash 拖入「应用程序」。 |
 | macOS（Intel 芯片） | `_amd64.dmg` | 打开镜像，将 GClash 拖入「应用程序」。 |
 | Debian / Ubuntu（amd64） | `_amd64.deb` | 在下载目录运行 `sudo apt install ./GClash_*_amd64.deb`。 |
@@ -48,7 +48,7 @@ GClash 是一款基于 mihomo 的桌面代理客户端，支持 Windows、macOS 
 首次打开「TUN 模式」时，按系统提示授权安装 TUN 组件，安装成功后会自动开启。也可以先点齿轮左侧带加号的包裹图标，只安装组件。之后在同一账户下切换 TUN 或重启 GClash 都无需重复授权。
 
 - **macOS** 使用安装包内的辅助程序，按需创建系统自带的 `utun` 网卡。
-- **Windows** 使用 MSI 安装包，首次授权后由 Windows 服务管理 Wintun 网卡。服务通过本机的 SOCKS 和 DNS 端口将流量交给 mihomo。
+- **Windows** 使用 MSI 安装包。即使更改了主程序安装目录，TUN 辅助程序也会保留在受保护的 `%ProgramFiles%\GClash` 目录。首次授权后由 Windows 服务管理 Wintun 网卡，服务通过本机的 SOCKS 和 DNS 端口将流量交给 mihomo。
 - **Linux** 使用 DEB 安装包，需要 systemd、polkit 和 `/dev/net/tun`。组件按需启动，只有安装它的账户可以连接。
 
 规则模式下，先在「使用节点」里选分组，再点节点。TUN 默认出口会跟随这次选择。明确匹配直连、拒绝或其他分组的请求仍按对应规则处理。若要所有接管的流量都走同一节点，请切换到「全局」并在 GLOBAL 里选择节点。

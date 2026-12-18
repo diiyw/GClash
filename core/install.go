@@ -321,7 +321,8 @@ func (i *Installer) download(ctx context.Context, choice asset) (string, error) 
 	if err := os.MkdirAll(i.dir, 0o755); err != nil {
 		return "", err
 	}
-	file, err := os.CreateTemp(i.dir, "mihomo-download-*")
+	// extractBinary selects the unpacker by the downloaded file's extension.
+	file, err := os.CreateTemp(i.dir, "mihomo-download-*"+filepath.Ext(choice.Name))
 	if err != nil {
 		return "", err
 	}

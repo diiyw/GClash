@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"syscall"
 
@@ -45,6 +46,10 @@ func main() {
 	scene.RegisterSpriteLayersRenderer2D(app.World)
 	if err := app.AddSystem(onix.StagePostUpdate, emoji.FieldSystem()); err != nil {
 		panic(err)
+	}
+	if runtime.GOOS == "windows" {
+		// Use native corners without requiring alpha composition on Windows.
+		plan.Spec.Window.CornerRadius = 8
 	}
 	if err := app.OpenModuleWindow(plan.Spec, source, windowsvg.Decoder[windowsvg.Size128]{}); err != nil {
 		panic(err)

@@ -114,7 +114,7 @@ jobs:
           $wixPath = Join-Path $env:RUNNER_TEMP 'wix'
           dotnet tool install wix --version 5.0.2 --tool-path $wixPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & (Join-Path $wixPath 'wix.exe') --version
+          & (Join-Path $wixPath 'wix.exe') extension add -g WixToolset.UI.wixext/5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $wixPath >> $env:GITHUB_PATH
 
@@ -185,7 +185,33 @@ jobs:
           go build -trimpath -tags with_gvisor -ldflags "-s -w -H=windowsgui" -o (Join-Path $payload 'gclash-tun.exe') ./cmd/gclash-tun
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $numeric = $env:VERSION.Split('-')[0]
-          wix build -arch x64 -d "Version=$numeric" -d "Payload=$payload" -o "dist/windows/GClash_${env:VERSION}_x64.msi" scripts/gclash.wxs
+          wix build -arch x64 -ext WixToolset.UI.wixext -culture zh-CN -d "Version=$numeric" -d "Payload=$payload" -o "dist/windows/GClash_${env:VERSION}_x64.msi" scripts/gclash.wxs
+
+      - name: Smoke test installed Windows app
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $msi = (Get-Item dist/windows/GClash_*_x64.msi).FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'GClash Test'
+          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart INSTALLFOLDER=`"$dir`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "MSI installation failed: $($install.ExitCode)" }
+          try {
+            if (!(Test-Path "$env:ProgramFiles\GClash\gclash-tun.exe")) { throw "Missing TUN helper" }
+            # Keep build tools and their DLLs out of the Windows loader search path.
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            $env:GCLASH_HOME = Join-Path $env:RUNNER_TEMP 'smoke-home'
+            $env:GCLASH_NO_CORE = '1'
+            $env:GCLASH_NO_AUTO_INSTALL = '0'
+            $app = Start-Process "$dir\GClash.exe" -WorkingDirectory $env:RUNNER_TEMP -PassThru
+            for ($i = 0; $i -lt 30; $i++) {
+              if ($app.WaitForExit(500)) { throw "GClash exited early: $($app.ExitCode)" }
+              if ((Test-Path "$env:GCLASH_HOME\config.yaml") -and (Test-Path "$env:GCLASH_HOME\gclash.json")) { return }
+            }
+            throw "GClash did not initialize its settings directory"
+          } finally {
+            if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait
+          }
 
       - name: Build macOS installers
         if: matrix.platform == 'macos'

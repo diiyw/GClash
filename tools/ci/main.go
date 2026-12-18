@@ -28,6 +28,13 @@ func main() {
 	options.AppName = "GClash"
 	options.WebTitle = "GClash"
 	options.Platform = editor.BuildPlatform(*platform)
+	if options.Platform == editor.BuildPlatformWindows {
+		// The portable ZIP and MSI must also run on machines without MinGW.
+		if err := os.Setenv("CGO_LDFLAGS", os.Getenv("CGO_LDFLAGS")+" -static"); err != nil {
+			fmt.Fprintln(os.Stderr, "configure Windows linker:", err)
+			os.Exit(1)
+		}
+	}
 	options.Mode = editor.BuildModeRelease
 	options.PackageFormat = editor.BuildPackageFormat(*format)
 	options.Architecture = editor.BuildArchitecture(*arch)

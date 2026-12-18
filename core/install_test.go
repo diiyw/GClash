@@ -187,15 +187,19 @@ func TestInstallerRejectsUnusableArchive(t *testing.T) {
 	}
 }
 
-// TestExtractZip picks the executable out of a Windows asset.
-func TestExtractZip(t *testing.T) {
+// TestInstallerDownloadsWindowsZip exercises format detection on the temporary
+// download, even when the download URL has no extension.
+func TestInstallerDownloadsWindowsZip(t *testing.T) {
 	dir := t.TempDir()
-	archive := filepath.Join(dir, "core.zip")
-	if err := os.WriteFile(archive, zippedExe(t), 0o600); err != nil {
+	const name = "mihomo-windows-amd64-v9.9.9.zip"
+	server, _ := releaseServer(t, name, zippedExe(t))
+	installer := NewInstaller(dir)
+	archive, err := installer.download(t.Context(), asset{Name: name, URL: server.URL + "/asset"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(dir, "mihomo.exe")
-	path, err := extractZip(archive, dest)
+	path, err := extractBinary(archive, dest)
 	if err != nil {
 		t.Fatal(err)
 	}
