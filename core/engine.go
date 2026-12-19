@@ -1835,11 +1835,11 @@ func (e *Engine) Snapshot() Status {
 	return status
 }
 
-// Shutdown detaches the desktop from the listener before stopping the core.
+// Shutdown detaches the desktop from the listener, stops the core and closes the GUI log.
 func (e *Engine) Shutdown() error {
 	// Cancel an in-flight Apply before waiting for it to release the lifecycle lock.
 	e.cancelLifecycle()
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
-	return e.stopCore()
+	return errors.Join(e.stopCore(), e.logs.Close())
 }

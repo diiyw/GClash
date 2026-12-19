@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,25 @@ import (
 	"testing"
 	"time"
 )
+
+func TestShutdownClosesGUILog(t *testing.T) {
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store)
+	file := engine.Logs().file
+	if file == nil {
+		t.Fatal("GUI log was not opened")
+	}
+	if err := engine.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("GUI log after shutdown: got %v, want a closed file", err)
+	}
+}
 
 // TestLogStoreKeepsBothSources checks ordering, filtering and the cap.
 func TestLogStoreKeepsBothSources(t *testing.T) {
