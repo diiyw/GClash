@@ -23,7 +23,6 @@ import (
 	"gclash/core"
 	"gclash/internal/autostart"
 
-	"github.com/onix-engine/onix/font"
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/scene"
@@ -33,17 +32,17 @@ import (
 
 // row collects the DOM handles of one cloned list row.
 type row struct {
-	root  displayNode
-	name  displayNode
-	kind  displayNode
-	delay displayNode
-	dot   displayNode
-	pick  displayNode
+	root  module.HTMLNode
+	name  module.HTMLNode
+	kind  module.HTMLNode
+	delay module.HTMLNode
+	dot   module.HTMLNode
+	pick  module.HTMLNode
 }
 
 type subscriptionRefreshButton struct {
-	button  displayNode
-	icon    displayNode
+	button  module.HTMLNode
+	icon    module.HTMLNode
 	started time.Time
 }
 
@@ -54,11 +53,10 @@ type Mod struct {
 	ratePlot    ratePlot
 	rateColumns []rateColumn
 	appUpdate   appUpdate
-	systemFont  *onixtext.Font
 
-	document  displayNode
-	templates map[string]displayNode
-	lists     map[string]displayNode
+	document  module.HTMLNode
+	templates map[string]module.HTMLNode
+	lists     map[string]module.HTMLNode
 	viewport  scene.ViewportSize
 
 	// Drafts hold authored input values between HTML change events.
@@ -224,24 +222,10 @@ func (m *Mod) Install(c *module.Context) error {
 	// content, so long lists never hide their trailing text under the bar.
 	if surface, ok := c.Get[htmlui.Surface](c.Root()); ok {
 		surface.ReserveScrollbarSpace = true
-		if err := prepareEmojiLabels(&surface); err != nil {
-			return err
+		surface.Font = onixtext.DefaultFont()
+		if surface.Font == nil {
+			return errors.New("gclash: no usable system UI font found")
 		}
-		emojiFont, err := c.Content().Font("emoji-font")
-		if err != nil {
-			return err
-		}
-		if face, err := font.LoadDefault(); err == nil {
-			// Own the face so the bundled emoji fallback stays local to this window.
-			m.systemFont = onixtext.NewFont(face)
-			surface.Font = m.systemFont
-		} else {
-			surface.Font, err = c.Content().Font("ui-font")
-			if err != nil {
-				return err
-			}
-		}
-		surface.Font.UseFallback(emojiFont.Face)
 		if surface.Images != nil {
 			m.ratePlot.assets = surface.Images.Provider
 		}
@@ -250,11 +234,10 @@ func (m *Mod) Install(c *module.Context) error {
 			return err
 		}
 	}
-	root, err := module.HTML(c, c.Root())
+	document, err := module.HTML(c, c.Root())
 	if err != nil {
 		return err
 	}
-	document := displayNode{root}
 	m.document = document
 	if err := m.initTitlebar(c.Host()); err != nil {
 		return err
@@ -279,8 +262,8 @@ func (m *Mod) Install(c *module.Context) error {
 	m.dnsResults = make(chan dnsResult, 1)
 	m.ruleSourceResults = make(chan ruleSourceResult, 4)
 	m.dnsType = "A"
-	m.templates = make(map[string]displayNode, 5)
-	m.lists = make(map[string]displayNode, 4)
+	m.templates = make(map[string]module.HTMLNode, 5)
+	m.lists = make(map[string]module.HTMLNode, 4)
 	for _, entry := range []struct{ id, template string }{
 		{"node-list", "row-template"},
 		{"overview-grid", "overview-choice-template"},
@@ -405,7 +388,7 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 			text += fmt.Sprintf("%s  %s  TTL %d  %s\n", answer.Name, dnsRecordType(answer.Type), answer.TTL, answer.Data)
 		}
 		if node, ok := m.document.FindByID("dns-result"); ok {
-			node.SetTextareaText(text)
+			node.SetText(text)
 		}
 	}
 	if m.testing {
@@ -484,7 +467,7 @@ func (m *Mod) Destroy(c *module.Context) error {
 	if m.testDone != nil {
 		<-m.testDone
 	}
-	return errors.Join(err, m.ratePlot.texture.Dispose(), m.systemFont.Dispose())
+	return errors.Join(err, m.ratePlot.texture.Dispose())
 }
 
 // OnMessage handles DOM clicks and form value changes.
@@ -1408,12 +1391,12 @@ func (m *Mod) deleteNodeByID(id string) {
 
 // nodeRowHandle retains a card's bounds and stable id for context-menu actions.
 type nodeRowHandle struct {
-	root displayNode
+	root module.HTMLNode
 	id   string
 }
 
 type renderedNodeGroup struct {
-	pane displayNode
+	pane module.HTMLNode
 	cardGrid
 	rows []nodeRowHandle
 }
@@ -2111,7 +2094,7 @@ func (m *Mod) renderSwitch(id string, on bool) {
 	}
 }
 
-func setSwitch(node displayNode, on bool) {
+func setSwitch(node module.HTMLNode, on bool) {
 	class := "switch"
 	if on {
 		class = "switch on"
@@ -2356,7 +2339,7 @@ func (m *Mod) renderLogs() {
 	// would leave the old totals on screen.
 	m.updateLogCounters(len(entries), coreLines, guiLines)
 	if len(entries) == 0 {
-		list.SetTextareaText("")
+		list.SetText("")
 		if node, ok := m.document.FindByID("log-hint"); ok {
 			node.SetText("暂无日志：内核日志来自 RESTful /logs 事件流")
 		}
@@ -2380,7 +2363,7 @@ func (m *Mod) renderLogs() {
 		}
 		builder.WriteString(entry.Line())
 	}
-	list.SetTextareaText(builder.String())
+	list.SetText(builder.String())
 	if node, ok := m.document.FindByID("log-hint"); ok {
 		switch m.logSource {
 		case "core":
@@ -2428,7 +2411,7 @@ func (m *Mod) showConnectionDetails(id string) {
 			strings.Join(conn.Chains, " → "), conn.Rule, conn.RulePayload, conn.Start.Format("2006-01-02 15:04:05"),
 			formatBytes(conn.Upload), formatBytes(conn.Download), formatRate(conn.UploadRate), formatRate(conn.DownloadRate))
 		if details, ok := m.document.FindByID("traffic-details"); ok {
-			details.SetTextareaText(text)
+			details.SetText(text)
 		}
 		if dialog, ok := m.document.FindByID("traffic-dialog"); ok {
 			dialog.SetHidden(false)
@@ -2777,7 +2760,7 @@ func (m *Mod) cycleGroupSort(groupID string) {
 	m.persistUI()
 }
 
-func setGroupSortButton(button, icon displayNode, order int) {
+func setGroupSortButton(button, icon module.HTMLNode, order int) {
 	option := nodeSortOptions[order]
 	label := option.label + "，点击切换排序"
 	button.SetAttribute("aria-label", label)
@@ -2785,7 +2768,7 @@ func setGroupSortButton(button, icon displayNode, order int) {
 	icon.SetAttribute("src", option.icon)
 }
 
-func setDisabled(button displayNode, disabled bool) {
+func setDisabled(button module.HTMLNode, disabled bool) {
 	if disabled {
 		button.SetAttribute("disabled", "")
 	} else {
@@ -2793,7 +2776,7 @@ func setDisabled(button displayNode, disabled bool) {
 	}
 }
 
-func (m *Mod) renderGroupTestButtons(ping, download, icon displayNode, groupID string, canTest bool) {
+func (m *Mod) renderGroupTestButtons(ping, download, icon module.HTMLNode, groupID string, canTest bool) {
 	stop := m.testingDownload && m.testGroupID == groupID
 	setDisabled(ping, !canTest || m.testing)
 	setDisabled(download, !stop && (!canTest || m.testing))
@@ -2808,7 +2791,7 @@ func (m *Mod) renderGroupTestButtons(ping, download, icon displayNode, groupID s
 
 // groupSection renders one collapsible group: a header button and the grid of
 // its cards. A collapsed group keeps its header so it can be reopened.
-func (m *Mod) groupSection(group nodeGroup, active map[string]string, order int, scrollID string, rendered *renderedNodeGroup) displayNode {
+func (m *Mod) groupSection(group nodeGroup, active map[string]string, order int, scrollID string, rendered *renderedNodeGroup) module.HTMLNode {
 	section := m.templates["group-template"].Clone()
 	section.RemoveAttribute("id")
 	kind := "node-group"
@@ -3017,14 +3000,14 @@ func (m *Mod) syncSubscriptionRefreshButtons() {
 
 // releaseIDs clears the template ids a clone inherited. Rows repeat in the
 // document, so leaving the ids in place would make FindByID ambiguous.
-func releaseIDs(nodes ...displayNode) {
+func releaseIDs(nodes ...module.HTMLNode) {
 	for _, node := range nodes {
 		node.RemoveAttribute("id")
 	}
 }
 
 // messageRow spans the result grid without exposing inactive row controls.
-func (m *Mod) messageRow(text string) displayNode {
+func (m *Mod) messageRow(text string) module.HTMLNode {
 	item := m.templates["list-empty-template"].Clone()
 	item.RemoveAttribute("id")
 	item.SetText(text)
@@ -3057,7 +3040,7 @@ func (m *Mod) nodeRow(node core.Node, group *renderedNodeGroup) row {
 	return item
 }
 
-func (m *Mod) subscriptionRow(index int, sub core.Subscription, activeID string) displayNode {
+func (m *Mod) subscriptionRow(index int, sub core.Subscription, activeID string) module.HTMLNode {
 	card := m.templates["sub-template"].Clone()
 	name, _ := card.FindByID("row-name")
 	count, _ := card.FindByID("row-count")
@@ -3112,7 +3095,7 @@ func subscriptionCardClass(sub core.Subscription, activeID string) string {
 	return class
 }
 
-func setSubscriptionSwitch(toggle displayNode, enabled bool) {
+func setSubscriptionSwitch(toggle module.HTMLNode, enabled bool) {
 	setSwitch(toggle, enabled)
 	title := "启用订阅及其节点"
 	if enabled {
@@ -3152,7 +3135,7 @@ func timeAgo(stamp time.Time) string {
 	}
 }
 
-func renderSubscriptionPlan(card displayNode, sub core.Subscription) {
+func renderSubscriptionPlan(card module.HTMLNode, sub core.Subscription) {
 	quota, _ := card.FindByID("row-quota")
 	track, _ := card.FindByID("row-track")
 	fill, _ := card.FindByID("row-plan")
@@ -3248,7 +3231,7 @@ func ratePeak(samples []core.HistorySample) int64 {
 }
 
 type rateColumn struct {
-	bar, up, down displayNode
+	bar, up, down module.HTMLNode
 }
 
 // renderRateChart paints the rolling rate history as a column chart. Columns
@@ -3720,12 +3703,12 @@ func (m *Mod) setDialogStatus(text string) {
 
 // ruleRow is one rendered line of the merged rule list.
 type ruleRow struct {
-	root    displayNode
-	order   displayNode
-	kind    displayNode
-	details displayNode
-	origin  displayNode
-	del     displayNode
+	root    module.HTMLNode
+	order   module.HTMLNode
+	kind    module.HTMLNode
+	details module.HTMLNode
+	origin  module.HTMLNode
+	del     module.HTMLNode
 }
 
 // ruleRowAt returns the visible rule row under the HTML-surface point, or -1.
@@ -3803,7 +3786,7 @@ func (m *Mod) closeRuleMenu() {
 	m.selectRule(-1)
 }
 
-func (m *Mod) positionContextMenu(menu displayNode, x, y, height float32) {
+func (m *Mod) positionContextMenu(menu module.HTMLNode, x, y, height float32) {
 	if root, ok := m.document.FindByID("app"); ok {
 		if box, ok := root.Bounds(); ok {
 			x = max(0, min(x-box.X, box.Width-150))
@@ -3988,7 +3971,7 @@ func (m *Mod) visibleRuleEntries(entries []core.RuleEntry) []core.RuleEntry {
 	return filtered
 }
 
-func (m *Mod) ruleRow(index int, entry core.RuleEntry) displayNode {
+func (m *Mod) ruleRow(index int, entry core.RuleEntry) module.HTMLNode {
 	item := ruleRow{root: m.templates["rule-row-template"].Clone()}
 	item.order, _ = item.root.FindByID("rule-order")
 	item.kind, _ = item.root.FindByID("rule-kind")

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"math"
 	"net/url"
@@ -14,26 +13,25 @@ import (
 	"gclash/core"
 
 	"github.com/onix-engine/onix/ecs"
-	"github.com/onix-engine/onix/font"
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/project"
 	"github.com/onix-engine/onix/scene"
+	onixtext "github.com/onix-engine/onix/text"
 	htmlui "github.com/onix-engine/onix/ui/html"
 	"github.com/onix-engine/onix/window"
 	windowsvg "github.com/onix-engine/onix/window/codec/svg"
 )
 
 func TestWindowUsesSystemFont(t *testing.T) {
-	system, err := font.LoadDefault()
-	if err != nil {
-		t.Skipf("no system UI font available: %v", err)
+	system := onixtext.DefaultFont()
+	if system == nil {
+		t.Skip("no system UI font available")
 	}
-	defer system.Close()
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
 	world, page, _ := openUI(t)
 	surface, _ := world.Get[htmlui.Surface](page)
-	if surface.Font == nil || surface.Font.Head != system.Head || !bytes.Equal(surface.Font.Data, system.Data) {
+	if surface.Font != system {
 		t.Fatal("the window HTML surface does not use the system UI font")
 	}
 	for _, row := range world.Query2[htmlui.ControlText, scene.Text2D]().All {

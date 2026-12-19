@@ -24,10 +24,10 @@ type trafficTable struct {
 
 type trafficRow struct {
 	id    string
-	root  displayNode
-	state displayNode
-	close displayNode
-	cells [6]displayNode
+	root  module.HTMLNode
+	state module.HTMLNode
+	close module.HTMLNode
+	cells [6]module.HTMLNode
 }
 
 func (m *Mod) refreshTraffic(content *module.Content) {

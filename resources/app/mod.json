@@ -7,8 +7,6 @@
   },
   "resources": {
     "page": { "kind": "html", "path": "app.html" },
-    "ui-font": { "kind": "font", "path": "fonts/ui.ttf" },
-    "emoji-font": { "kind": "font", "path": "fonts/emoji.ttf" },
     "window-minimize": { "kind": "image", "path": "icons/window-minimize.svg" },
     "window-maximize": { "kind": "image", "path": "icons/window-maximize.svg" },
     "window-close": { "kind": "image", "path": "icons/window-close.svg" },

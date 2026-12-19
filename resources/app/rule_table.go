@@ -15,7 +15,7 @@ const ruleBlock = 8
 type ruleTable struct {
 	entries []core.RuleEntry
 	tops    []float32
-	rows    []displayNode
+	rows    []module.HTMLNode
 	first   int
 	view    listViewport
 	measure bool
@@ -95,7 +95,7 @@ func (m *Mod) renderRuleRows() {
 	list := m.lists["rule-list"]
 	list.Clear()
 	t.first = first
-	t.rows = make([]displayNode, 0, end-first)
+	t.rows = make([]module.HTMLNode, 0, end-first)
 	for index := first; index < end; index++ {
 		row := m.ruleRow(index, t.entries[index])
 		if index == m.selectedRule {

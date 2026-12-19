@@ -14,10 +14,10 @@ import (
 const smallGrid = 48
 
 type cardGrid struct {
-	grid      displayNode
+	grid      module.HTMLNode
 	selector  string
 	nodes     []core.Node
-	testCells []displayNode
+	testCells []module.HTMLNode
 	active    string
 	view      listViewport
 	window    cardWindow
@@ -130,7 +130,7 @@ func (m *Mod) renderGroupCards(group *renderedNodeGroup) {
 }
 
 // The overview shows both metrics, while the node list follows the batch test mode.
-func (m *Mod) renderNodeMetric(grid *cardGrid, button displayNode, node core.Node, download bool) {
+func (m *Mod) renderNodeMetric(grid *cardGrid, button module.HTMLNode, node core.Node, download bool) {
 	if node.ID == "" || strings.HasPrefix(node.ID, "builtin:") {
 		button.RemoveAttribute("id")
 		return

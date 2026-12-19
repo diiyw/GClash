@@ -9,12 +9,9 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"gclash/internal/emoji"
-
 	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
-	"github.com/onix-engine/onix/scene"
 	windowsvg "github.com/onix-engine/onix/window/codec/svg"
 )
 
@@ -41,10 +38,6 @@ func main() {
 	app := onix.NewApp()
 	app.SetRenderMode(onix.RenderOnDemand)
 	if err := OnixInstallSystems(app); err != nil {
-		panic(err)
-	}
-	scene.RegisterSpriteLayersRenderer2D(app.World)
-	if err := app.AddSystem(onix.StagePostUpdate, emoji.FieldSystem()); err != nil {
 		panic(err)
 	}
 	if runtime.GOOS == "windows" {
