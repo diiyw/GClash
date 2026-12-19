@@ -188,24 +188,40 @@ func (s *TrafficStore) closeLocked(id string, now time.Time) {
 // Snapshot copies the current view: active connections newest first, then the
 // history with the newest close first, plus the live rates and totals.
 func (s *TrafficStore) Snapshot(stats CoreStats, upRate, downRate int64) TrafficStats {
+	out, _ := s.snapshotInto(nil, stats, upRate, downRate)
+	return out
+}
+
+func (s *TrafficStore) snapshotInto(dst []ConnectionRecord, stats CoreStats, upRate, downRate int64) (TrafficStats, []ConnectionRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	active := len(s.order)
+	total := active + len(s.history)
+	if total == 0 || cap(dst) < total {
+		dst = make([]ConnectionRecord, total)
+	} else {
+		if len(dst) > total {
+			clear(dst[total:])
+		}
+		dst = dst[:total]
+	}
+	// Limit each view so appending to one cannot overwrite the other.
 	out := TrafficStats{
-		Active:        make([]ConnectionRecord, 0, len(s.order)),
-		History:       make([]ConnectionRecord, 0, len(s.history)),
+		Active:        dst[:active:active],
+		History:       dst[active:total:total],
 		UploadRate:    upRate,
 		DownloadRate:  downRate,
 		UploadTotal:   stats.UploadTotal,
 		DownloadTotal: stats.DownloadTotal,
 	}
-	for index := len(s.order) - 1; index >= 0; index-- {
-		out.Active = append(out.Active, s.active[s.order[index]].ConnectionRecord)
+	for i := range s.order {
+		out.Active[i] = s.active[s.order[active-1-i]].ConnectionRecord
 	}
 	for i := range s.history {
 		index := (s.historyNext - 1 - i + len(s.history)) % len(s.history)
-		out.History = append(out.History, s.history[index])
+		out.History[i] = s.history[index]
 	}
-	return out
+	return out, dst
 }
 
 // ClearHistory drops the history ring but keeps the live connections.

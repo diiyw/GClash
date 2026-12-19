@@ -62,3 +62,58 @@ func TestStoreBackupRoundTrip(t *testing.T) {
 		t.Fatal("a failed import changed the live state")
 	}
 }
+
+func TestSubscriptionRefreshSnapshotAndRemoval(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.AddSubscription(Subscription{
+		URL:     "https://example.com/list.yaml",
+		Renames: map[string]string{"node": "custom"},
+		Rules:   []string{"DOMAIN,old.example,DIRECT"},
+		Groups:  []Group{{Name: "old"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := store.SubscriptionSummaries()[0]
+	if summary.Groups != nil || summary.Rules != nil || summary.Renames != nil || summary.ID != id {
+		t.Fatal("subscription summary retained downloaded data or lost its ID")
+	}
+	target, ok := store.subscriptionForRefresh(id)
+	if !ok || target.Renames["node"] != "custom" || target.Groups != nil || target.Rules != nil {
+		t.Fatal("unexpected download snapshot")
+	}
+	target.Renames["node"] = "changed"
+	doc := parsedSubscription{
+		nodes: []Node{{ID: "one", Name: "custom", SubID: id, Config: map[string]any{"server": "test"}}},
+		rules: []string{"DOMAIN,new.example,DIRECT"},
+	}
+	info := SubscriptionUserInfo{Upload: 1, Download: 2, Total: 10, Expire: 2000000000}
+	if err := store.replaceSubscriptionDocument(id, doc, "new.yaml", &info); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(store.Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := reopened.Snapshot()
+	sub := state.Subscriptions[0]
+	if len(state.Nodes) != 1 || sub.NodeCount != 1 || sub.Renames["node"] != "custom" || sub.Name != "new.yaml" || sub.FileName != sub.Name ||
+		sub.Upload != 1 || sub.Download != 2 || sub.TrafficTotal != 10 || sub.ExpireAt.Unix() != info.Expire || len(sub.Rules) != 1 || sub.Rules[0] != doc.rules[0] {
+		t.Fatal("saved subscription does not match the download")
+	}
+	if node, found := store.NodeByID("one"); !found || node.Config != nil {
+		t.Fatal("node lookup returned credentials or missed the node")
+	}
+	if err := store.DeleteSubscription(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.replaceSubscriptionDocument(id, doc, "new.yaml", &info); err == nil {
+		t.Fatal("late refresh restored a deleted subscription")
+	}
+	if nodes, subs := store.Counts(); nodes != 0 || subs != 0 {
+		t.Fatal("deleted subscription still has nodes")
+	}
+}

@@ -14,7 +14,9 @@
 * { scrollbar-width: thin; scrollbar-color: #8191a5 transparent; }
 html, body { margin: 0; width: 100vw; height: 100vh; background: #f2f5f9; color: #17273e; font-family: system-ui, sans-serif; font-size: 13px; }
 button, input, textarea, select { font-family: inherit; font-size: 13px; color: #17273e; }
-button { border: 0; background: transparent; cursor: pointer; padding: 0; color: inherit; }
+/* An implicit currentColor border animates with the text, forcing Onix to
+   rasterize a separate texture for every rounded button, even at zero width. */
+button { border: 0; border-color: transparent; background: transparent; cursor: pointer; padding: 0; color: inherit; }
 [hidden] { display: none; }
 .app { position: relative; display: flex; width: 100%; height: 100%; padding-top: 40px; overflow: hidden; }
 
@@ -244,8 +246,12 @@ h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; color: #17273e; }
 /* onix delivers clicks only to control elements (button/input/select/textarea).
    The card body is one button; right-click deletion is handled by pointer
    hit-testing on the surrounding card. */
-.node-card-hit { display: flex; flex-direction: column; justify-content: center; align-self: stretch; gap: 4px; flex: 1 1 0px; min-width: 0; padding: 0; appearance: none; background: transparent; border: 0; text-align: left; cursor: pointer; }
+.node-card-hit { display: flex; flex-direction: column; justify-content: center; align-self: stretch; gap: 4px; flex: 1 1 0px; min-width: 0; padding: 0; appearance: none; background: transparent; text-align: left; cursor: pointer; }
 .node-card-line { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+/* Keep the grid's top edge and the 8px dots on whole pixels across fonts. */
+.node-heading .sub { line-height: 16px; }
+#node-search { height: 38px; }
+.node-card-line .tag { line-height: 12px; }
 .empty { padding: 26px; text-align: center; font-size: 12px; color: #53657d; }
 
 /* forms */
@@ -326,7 +332,7 @@ textarea { height: 74px; resize: none; line-height: 18px; }
 .status-line strong { color: #2459b1; font-weight: 600; }
 
 /* Consistent native controls, keyboard focus and tabular telemetry. */
-button { transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; white-space: nowrap; }
+button { transition: background-color 140ms ease, color 140ms ease; white-space: nowrap; }
 button:focus-visible { outline: 2px solid #3166b9; outline-offset: 3px; }
 button:active { opacity: .8; }
 button:disabled, select:disabled { opacity: .5; cursor: default; }
@@ -403,7 +409,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .mode-label { font-size: 12px; color: #53657d; }
 .trend-card {
   display: flex; align-items: stretch; gap: 30px; padding: 20px 24px;
-  background-color: #203d60; background-image: linear-gradient(105deg, #1b3254, #274c70 65%, #28616d);
+  background-color: #203d60;
   border-radius: 12px; color: #ffffff; font-variant-numeric: tabular-nums;
 }
 .trend-summary { flex: 0 0 268px; min-width: 0; }
@@ -421,7 +427,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .chart-midline { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: #527189; }
 .rate-chart { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; }
 .rate-chart i { position: absolute; top: 0; height: 100%; width: 1.6%; }
-.rate-chart .bar { position: absolute; bottom: 0; width: 46%; border-radius: 1px 1px 0 0; }
+/* Equal radii keep changing bars on the native rounded-rectangle path. */
+.rate-chart .bar { position: absolute; bottom: 0; width: 46%; border-radius: 1px; }
 .rate-chart .upload { left: 0; background: #9cbeff; }
 .rate-chart .download { right: 0; background: #63e1c4; }
 .chart-placeholder { position: absolute; top: 25px; left: 0; width: 100%; text-align: center; color: #eff7fb; font-size: 12px; }
@@ -468,7 +475,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .theme-light .chart-key.down, .theme-light .rate-chart .download { background: #087c6d; }
 
 .theme-light .trend-card {
-  background-color: #eff5f8; background-image: linear-gradient(105deg, #edf3fb, #f6f9fb 60%, #edf6f2);
+  background-color: #eff5f8;
   border: 1px solid #d4e1e9; color: #233d56;
 }
 .theme-light .trend-card h2 { color: #233d56; }

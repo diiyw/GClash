@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -35,7 +37,7 @@ type Engine struct {
 
 	mu        sync.RWMutex
 	store     *Store
-	config    string
+	config    runtimeConfig
 	configAt  string
 	binary    string
 	logPath   string
@@ -196,7 +198,7 @@ func NewEngine(store *Store) *Engine {
 func (e *Engine) Config() string {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.config
+	return e.config.text
 }
 
 // ConfigPath reports the generated configuration file handed to the core.
@@ -287,10 +289,18 @@ func (e *Engine) RuntimeVersion() string {
 
 // BuildConfig renders a mihomo YAML document from the store state.
 func BuildConfig(state State) (string, error) {
-	return buildConfig(state, 0, nil)
+	config, err := buildConfig(state, 0, nil)
+	return config.text, err
 }
 
-func buildConfig(state State, tunFD int, bridge *tunBridge) (string, error) {
+// The download probe uses the applied configuration up to the routing
+// section. Keep its byte offset so the two views share one string.
+type runtimeConfig struct {
+	text         string
+	routingStart int
+}
+
+func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, error) {
 	var builder strings.Builder
 	settings := state.Settings
 	writef := func(format string, args ...any) {
@@ -345,7 +355,7 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (string, error) {
 	device.FileDescriptor = tunFD
 	tun, err := yaml.Marshal(map[string]tunConfig{"tun": device})
 	if err != nil {
-		return "", err
+		return runtimeConfig{}, err
 	}
 	builder.Write(tun)
 
@@ -362,30 +372,36 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (string, error) {
 		names[group.Name] = true
 	}
 	if len(nodes) > 0 {
-		proxies := make([]proxyConfig, 0, len(nodes))
-		for _, node := range nodes {
-			proxies = append(proxies, proxyYAML(node, names))
-		}
-		encoded, err := yaml.Marshal(proxies)
-		if err != nil {
-			return "", fmt.Errorf("gclash: encode proxies: %w", err)
-		}
 		writef("proxies:")
-		for _, line := range strings.Split(strings.TrimRight(string(encoded), "\n"), "\n") {
-			writef("  %s", line)
+		// yaml.v3 retains events until Marshal returns. Bound the event
+		// queue by encoding consecutive chunks of the same YAML sequence.
+		const batchSize = 32
+		proxies := make([]proxyConfig, min(len(nodes), batchSize))
+		for batch := range slices.Chunk(nodes, batchSize) {
+			for i, node := range batch {
+				proxies[i] = proxyYAML(node, names)
+			}
+			encoded, err := yaml.Marshal(proxies[:len(batch)])
+			if err != nil {
+				return runtimeConfig{}, fmt.Errorf("gclash: encode proxies: %w", err)
+			}
+			for line := range bytes.Lines(encoded) {
+				builder.WriteString("  ")
+				builder.Write(line)
+			}
 		}
 	}
 	writef("proxy-groups:")
 	for _, line := range groupLines(append(groups, defaultGroup(nodes, groups))) {
 		writef("%s", line)
 	}
+	routingStart := builder.Len()
 	providers := publicRuleProviders(state)
-	routing := struct {
-		Providers map[string]ruleProvider `yaml:"rule-providers,omitempty"`
-		Rules     []string                `yaml:"rules"`
-	}{Providers: providers, Rules: make([]string, 0, ruleCapacity(state))}
+	rules := make([]string, 0, ruleCapacity(state))
+	size := len("rules:\n")
 	forEachRule(state, providers, func(entry RuleEntry) {
-		routing.Rules = append(routing.Rules, entry.Rule)
+		rules = append(rules, entry.Rule)
+		size += len(entry.Rule) + len("  - \"\"\n")
 	})
 	for _, sub := range state.Subscriptions {
 		if !sub.Enabled {
@@ -393,15 +409,37 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (string, error) {
 		}
 		for name, provider := range sub.RuleProviders {
 			alias := subscriptionRuleProviderName(sub, name)
-			routing.Providers[alias] = provider
+			providers[alias] = provider
 		}
 	}
-	encoder := yaml.NewEncoder(&builder)
-	encoder.SetIndent(2)
-	if err := encoder.Encode(routing); err != nil {
-		return "", fmt.Errorf("gclash: encode routing rules: %w", err)
+	if len(providers) != 0 {
+		encoder := yaml.NewEncoder(&builder)
+		encoder.SetIndent(2)
+		if err := encoder.Encode(map[string]any{"rule-providers": providers}); err != nil {
+			return runtimeConfig{}, fmt.Errorf("gclash: encode rule providers: %w", err)
+		}
 	}
-	return builder.String(), nil
+	// The rules are a flat sequence of strings. Write double-quoted YAML
+	// scalars directly to avoid building an encoder event for every rule.
+	builder.Grow(size)
+	builder.WriteString("rules:\n")
+	var quoted []byte
+	for _, rule := range rules {
+		builder.WriteString("  - ")
+		if !utf8.ValidString(rule) {
+			// Preserve the YAML encoder's binary representation for non-UTF-8.
+			encoded, err := yaml.Marshal(rule)
+			if err != nil {
+				return runtimeConfig{}, err
+			}
+			builder.Write(encoded)
+			continue
+		}
+		quoted = strconv.AppendQuote(quoted[:0], rule)
+		builder.Write(quoted)
+		builder.WriteByte('\n')
+	}
+	return runtimeConfig{text: builder.String(), routingStart: routingStart}, nil
 }
 
 // SelectorGroups lists the picker's groups for the current mode. Prefer the
@@ -671,23 +709,12 @@ func configNodes(state State) []Node {
 	}
 	available := make([]Node, 0, len(state.Nodes))
 	for _, node := range state.Nodes {
-		if node.SubID == "" || enabledSubs[node.SubID] {
+		if node.Type != "" && node.Server != "" && (node.SubID == "" || enabledSubs[node.SubID]) {
 			available = append(available, node)
 		}
 	}
-	return usableNodes(available)
-}
-
-func usableNodes(nodes []Node) []Node {
-	out := make([]Node, 0, len(nodes))
-	for _, node := range nodes {
-		if node.Type == "" || node.Server == "" {
-			continue
-		}
-		out = append(out, node)
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	sort.SliceStable(available, func(i, j int) bool { return available[i].Name < available[j].Name })
+	return available
 }
 
 // clientFor builds a controller client from the current settings.
@@ -813,7 +840,12 @@ func (e *Engine) writeRuntimeConfig(state State) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(e.store.Dir(), "config.yaml")
-	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := file.WriteString(config.text)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return "", err
 	}
 	e.mu.Lock()
@@ -1646,13 +1678,20 @@ func (e *Engine) refreshMemoryFallback() {
 // page. Recording can be switched off in the settings; while it is off the
 // snapshot carries nothing but the totals.
 func (e *Engine) Traffic() TrafficStats {
+	stats, _ := e.TrafficInto(nil)
+	return stats
+}
+
+// TrafficInto reuses the caller's previous snapshot. The returned records
+// contain Active followed by History, and both views share that storage.
+func (e *Engine) TrafficInto(dst []ConnectionRecord) (TrafficStats, []ConnectionRecord) {
 	e.mu.RLock()
 	// Both the connection stream and the REST fallback populate these counters
 	// in the background. Reading the traffic page must never wait on the core.
 	up, down := e.status.UploadRate, e.status.DownloadRate
 	stats := CoreStats{UploadTotal: e.status.UploadTotal, DownloadTotal: e.status.DownloadTotal}
 	e.mu.RUnlock()
-	return e.traffic.Snapshot(stats, up, down)
+	return e.traffic.snapshotInto(dst, stats, up, down)
 }
 
 // SetExtraRules stores the hand-written rules from the rules page and applies

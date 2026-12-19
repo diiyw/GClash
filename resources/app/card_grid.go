@@ -16,7 +16,7 @@ const smallGrid = 48
 type cardGrid struct {
 	grid      module.HTMLNode
 	selector  string
-	nodes     []core.Node
+	nodes     []*core.Node
 	testCells []module.HTMLNode
 	active    string
 	view      listViewport
@@ -66,7 +66,7 @@ func (g *cardGrid) windowAt(width float32, overview bool) cardWindow {
 	return cardWindow{first * columns, min(count, end*columns), first * pitch, (rows - end) * pitch}
 }
 
-func (g *cardGrid) visible(width float32, overview bool) []core.Node {
+func (g *cardGrid) visible(width float32, overview bool) []*core.Node {
 	g.window = g.windowAt(width, overview)
 	clear(g.testCells)
 	g.testCells = g.testCells[:0]
@@ -130,7 +130,7 @@ func (m *Mod) renderGroupCards(group *renderedNodeGroup) {
 }
 
 // The overview shows both metrics, while the node list follows the batch test mode.
-func (m *Mod) renderNodeMetric(grid *cardGrid, button module.HTMLNode, node core.Node, download bool) {
+func (m *Mod) renderNodeMetric(grid *cardGrid, button module.HTMLNode, node *core.Node, download bool) {
 	if node.ID == "" || strings.HasPrefix(node.ID, "builtin:") {
 		button.RemoveAttribute("id")
 		return

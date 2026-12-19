@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"gclash/core"
+	"gclash/internal/emoji"
 
 	"github.com/onix-engine/onix/ecs"
 	"github.com/onix-engine/onix/graphics"
@@ -1370,7 +1371,7 @@ func TestNodeCardsRendersGrid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"🇭🇰 香港-直连", "日本-经香港 🚀", "美国-洛杉矶", "Socks5-OpenAI", "荷兰-阿姆斯特丹"}
+	names := []string{"🇦🇱 剩余流量：98.64 GB", "日本-经香港 🚀", "美国-洛杉矶", "Socks5-OpenAI", "荷兰-阿姆斯特丹"}
 	_ = store.Update(func(state *core.State) error {
 		for index, name := range names {
 			state.Nodes = append(state.Nodes, core.Node{
@@ -1413,8 +1414,8 @@ func TestNodeCardsRendersGrid(t *testing.T) {
 	}
 	// The name is displayed, and no server address stands in for it.
 	for _, name := range names {
-		if !strings.Contains(markup, name) {
-			t.Fatalf("the card is missing %q: %s", name, markup)
+		if !strings.Contains(markup, ">"+emoji.Display(name)+"<") || !strings.Contains(markup, `aria-label="`+name+`"`) {
+			t.Fatalf("the card is missing the display or accessible name for %q: %s", name, markup)
 		}
 	}
 	if strings.Contains(markup, "172.18.90.102") {

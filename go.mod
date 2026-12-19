@@ -4,6 +4,8 @@ go 1.27.0
 
 require (
 	github.com/Microsoft/go-winio v0.6.2
+	github.com/clipperhouse/uax29/v2 v2.7.0
+	github.com/go-text/typesetting v0.3.5
 	github.com/metacubex/sing v0.5.8
 	github.com/metacubex/sing-tun v0.4.28
 	github.com/onix-engine/onix v0.17.0
@@ -38,6 +40,7 @@ require (
 	github.com/vishvananda/netns v0.0.5 // indirect
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
 	golang.org/x/exp v0.0.0-20240904232852-e7e105dedf7e // indirect
+	golang.org/x/image v0.41.0 // indirect
 	golang.org/x/sync v0.11.0 // indirect
 	golang.org/x/time v0.10.0 // indirect
 )

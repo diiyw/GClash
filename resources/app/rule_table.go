@@ -1,8 +1,13 @@
 package app
 
 import (
+	"bytes"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"gclash/core"
 	"github.com/onix-engine/onix/module"
@@ -13,7 +18,9 @@ import (
 const ruleBlock = 8
 
 type ruleTable struct {
-	entries []core.RuleEntry
+	list    core.RuleList
+	matches []int
+	count   int
 	tops    []float32
 	rows    []module.HTMLNode
 	first   int
@@ -21,20 +28,76 @@ type ruleTable struct {
 	measure bool
 }
 
-func (t *ruleTable) reset(entries []core.RuleEntry) {
-	t.entries = entries
+// Filter by row number so each keystroke reuses both the full list and
+// the match buffer. An unfiltered table uses the original order directly.
+func (t *ruleTable) filter(query, kind string) {
+	terms := bytes.Fields([]byte(strings.ToLower(query)))
+	t.matches = t.matches[:0]
+	t.count = t.list.Len()
+	if len(terms) != 0 || kind != "" {
+		// A first keystroke can match almost every row in a large ruleset.
+		t.matches = slices.Grow(t.matches, t.count)
+		var line []byte
+		for i := range t.list.Len() {
+			entry := t.list.At(i)
+			if kind != "" && entry.Kind() != kind {
+				continue
+			}
+			if len(terms) != 0 {
+				line = appendLower(line[:0], entry.Rule)
+				line = appendLower(append(line, ' '), entry.Source)
+				line = appendLower(append(line, ' '), entry.Origin)
+				if !containsTerms(line, terms) {
+					continue
+				}
+			}
+			t.matches = append(t.matches, i)
+		}
+		t.count = len(t.matches)
+	}
 	t.rows = nil
-	t.tops = make([]float32, (len(entries)+ruleBlock-1)/ruleBlock+1)
+	n := (t.count+ruleBlock-1)/ruleBlock + 1
+	t.tops = slices.Grow(t.tops[:0], n)[:n]
 	for i := range t.tops {
-		t.tops[i] = float32(min(i*ruleBlock, len(entries)) * 36)
+		t.tops[i] = float32(min(i*ruleBlock, t.count) * 36)
 	}
 }
 
+func appendLower(dst []byte, value string) []byte {
+	for _, r := range value {
+		if r < utf8.RuneSelf {
+			if 'A' <= r && r <= 'Z' {
+				r += 'a' - 'A'
+			}
+			dst = append(dst, byte(r))
+		} else {
+			dst = utf8.AppendRune(dst, unicode.ToLower(r))
+		}
+	}
+	return dst
+}
+
+func containsTerms(line []byte, terms [][]byte) bool {
+	for _, term := range terms {
+		if !bytes.Contains(line, term) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *ruleTable) entry(i int) core.RuleEntry {
+	if len(t.matches) > 0 {
+		i = t.matches[i]
+	}
+	return t.list.At(i)
+}
+
 func (t *ruleTable) extraIndex(index int) int {
-	if index < 0 || index >= len(t.entries) || t.entries[index].Origin != core.RuleOriginExtra {
+	if index < 0 || index >= t.count {
 		return -1
 	}
-	return t.entries[index].Index
+	return t.entry(index).Index
 }
 
 // Replace the estimated heights of newly laid out blocks with their actual
@@ -63,7 +126,7 @@ func (t *ruleTable) measureRows() {
 
 func (m *Mod) refreshRuleRows(content *module.Content) {
 	t := &m.rules
-	if len(t.entries) <= 2*ruleBlock {
+	if t.count <= 2*ruleBlock {
 		return
 	}
 	view, ok := readListViewport(content, "rule-scroll")
@@ -84,7 +147,7 @@ func (m *Mod) renderRuleRows() {
 	offset := min(t.view.offset, max(0, total-t.view.height))
 	start := max(0, sort.Search(blocks, func(i int) bool { return t.tops[i+1] > offset })-1)
 	stop := min(blocks, sort.Search(blocks, func(i int) bool { return t.tops[i+1] >= offset+t.view.height })+2)
-	first, end := start*ruleBlock, min(len(t.entries), stop*ruleBlock)
+	first, end := start*ruleBlock, min(t.count, stop*ruleBlock)
 	if t.rows != nil && first == t.first && end-first == len(t.rows) {
 		return
 	}
@@ -97,7 +160,7 @@ func (m *Mod) renderRuleRows() {
 	t.first = first
 	t.rows = make([]module.HTMLNode, 0, end-first)
 	for index := first; index < end; index++ {
-		row := m.ruleRow(index, t.entries[index])
+		row := m.ruleRow(index, t.entry(index))
 		if index == m.selectedRule {
 			row.SetAttribute("class", "rule-selected")
 		}

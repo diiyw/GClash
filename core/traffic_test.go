@@ -117,3 +117,33 @@ func TestTrafficStoreCounterResetDoesNotProduceRate(t *testing.T) {
 		t.Fatalf("counter reset produced rates %d/%d, want 0/0", got.UploadRate, got.DownloadRate)
 	}
 }
+
+func TestTrafficIntoReusesFilteredSnapshot(t *testing.T) {
+	engine := &Engine{traffic: NewTrafficStore()}
+	now := time.Now()
+	engine.traffic.Update(now, []Connection{{ID: "a"}, {ID: "b"}, {ID: "c"}})
+	engine.traffic.Update(now, []Connection{{ID: "b"}, {ID: "c"}})
+	stats, rows := engine.TrafficInto(nil)
+	if len(stats.Active) != 2 || len(stats.History) != 1 || rows[0].ID != "c" || rows[1].ID != "b" || rows[2].ID != "a" {
+		t.Fatalf("unexpected snapshot: %+v", rows)
+	}
+	if cap(stats.Active) != len(stats.Active) {
+		t.Fatal("appending an active connection could overwrite history")
+	}
+	// The UI may sort and compact a snapshot before handing it back.
+	rows[0] = rows[2]
+	clear(rows[1:])
+	_, next := engine.TrafficInto(rows[:1])
+	if &next[0] != &rows[0] || next[0].ID != "c" || next[2].ID != "a" {
+		t.Fatalf("filtered snapshot not refilled in place: %+v", next)
+	}
+	engine.traffic.ClearHistory()
+	_, active := engine.TrafficInto(next)
+	if len(active) != 2 || next[2].ID != "" {
+		t.Fatal("clearing history retained a connection in the buffer")
+	}
+	engine.traffic.SetEnabled(false)
+	if _, empty := engine.TrafficInto(active); cap(empty) != 0 {
+		t.Fatal("disabled recording retained snapshot storage")
+	}
+}

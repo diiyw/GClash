@@ -112,22 +112,14 @@ func subscriptionRuleProviderName(sub Subscription, name string) string {
 	return fmt.Sprintf("sub.%x.%s", hash[:6], name)
 }
 
-func subscriptionRules(sub Subscription, public map[string]ruleProvider) []string {
-	rules := trimmedRules(sub.Rules)
-	kept := rules[:0]
-	for _, rule := range rules {
-		rewritten, ok := resolveRuleProviders(rule, func(name string) (string, bool) {
-			if _, found := sub.RuleProviders[name]; found {
-				return subscriptionRuleProviderName(sub, name), true
-			}
-			_, found := public[name]
-			return name, found
-		})
-		if ok {
-			kept = append(kept, rewritten)
+func subscriptionRule(sub Subscription, rule string, public map[string]ruleProvider) (string, bool) {
+	return resolveRuleProviders(rule, func(name string) (string, bool) {
+		if _, found := sub.RuleProviders[name]; found {
+			return subscriptionRuleProviderName(sub, name), true
 		}
-	}
-	return kept
+		_, found := public[name]
+		return name, found
+	})
 }
 
 // A logical rule is kept only when every operand can resolve its providers.

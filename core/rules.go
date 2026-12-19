@@ -1,11 +1,13 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,7 +25,9 @@ func ParseRules(body []byte) ([]string, error) {
 		Payload []string `yaml:"payload"`
 	}
 	var entries []string
-	if err := yaml.Unmarshal(body, &document); err == nil {
+	// Without a mapping separator this can only be a line list. Avoid
+	// decoding it as one giant YAML scalar before splitting it anyway.
+	if bytes.IndexByte(body, ':') >= 0 && yaml.Unmarshal(body, &document) == nil {
 		switch {
 		case len(document.Rules) > 0:
 			entries = document.Rules
@@ -32,9 +36,14 @@ func ParseRules(body []byte) ([]string, error) {
 		}
 	}
 	if len(entries) == 0 {
-		entries = strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n")
+		entries = strings.Split(string(body), "\n")
 	}
-	rules := make([]string, 0, len(entries))
+	return normalizeRules(entries)
+}
+
+// normalizeRules consumes the decoded list and compacts it in place.
+func normalizeRules(entries []string) ([]string, error) {
+	rules := entries[:0]
 	for index, entry := range entries {
 		entry = strings.TrimSpace(entry)
 		if entry == "" || strings.HasPrefix(entry, "#") || strings.HasPrefix(entry, "//") {
@@ -50,18 +59,22 @@ func ParseRules(body []byte) ([]string, error) {
 	if len(rules) == 0 {
 		return nil, fmt.Errorf("gclash: rule document contains no rules")
 	}
+	clear(entries[len(rules):])
 	return rules, nil
 }
 
 func normalizeRule(rule string) (string, error) {
 	first, _, _ := strings.Cut(rule, ",")
 	kind := strings.ToUpper(strings.TrimSpace(first))
-	var parts []string
+	var fields [4]string
+	parts := fields[:0]
 	switch kind {
 	case "AND", "OR", "NOT", "SUB-RULE":
 		parts = splitLogicalRule(rule)
 	default:
-		parts = strings.Split(rule, ",")
+		for field := range strings.SplitSeq(rule, ",") {
+			parts = append(parts, field)
+		}
 	}
 	if len(parts) < 2 {
 		return "", fmt.Errorf("invalid rule %q", rule)
@@ -192,9 +205,9 @@ func (e *Engine) updateRuleProvider(ctx context.Context, name string) error {
 func (e *Engine) RefreshRuleSource(ctx context.Context, id string) ([]string, error) {
 	var target RuleSubscription
 	found := false
-	for _, source := range e.store.Snapshot().RuleSources {
+	for _, source := range e.store.RuleSourceSummaries() {
 		if source.ID == id {
-			target, found = source, true
+			target, found = source.RuleSubscription, true
 			break
 		}
 	}
@@ -233,7 +246,7 @@ func (e *Engine) RefreshRuleSource(ctx context.Context, id string) ([]string, er
 // Each source is updated independently; one failure never discards another
 // source's rules or stops the remaining scheduled updates.
 func (e *Engine) RefreshDueRuleSources(now time.Time) (updated int, failed int) {
-	for _, source := range e.store.Snapshot().RuleSources {
+	for _, source := range e.store.RuleSourceSummaries() {
 		if !source.Enabled || source.Interval <= 0 {
 			continue
 		}
@@ -293,6 +306,49 @@ func (s *Store) RuleEntries() []RuleEntry {
 	return RuleEntries(s.state)
 }
 
+// RuleList is a read-only snapshot for the virtualized rules page. Adjacent
+// rules from one source share a single label and origin.
+type RuleList struct {
+	rules []string
+	spans []ruleSpan
+}
+
+type ruleSpan struct {
+	first, extra   int
+	origin, source string
+}
+
+func (s *Store) RuleList() RuleList {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := RuleList{rules: make([]string, 0, ruleCapacity(s.state))}
+	forEachRule(s.state, publicRuleProviders(s.state), func(entry RuleEntry) {
+		i := len(list.rules)
+		var last ruleSpan
+		if len(list.spans) > 0 {
+			last = list.spans[len(list.spans)-1]
+		}
+		// Blank extra rules are skipped, so a gap starts a new index range.
+		if last.origin != entry.Origin || last.source != entry.Source ||
+			(entry.Index >= 0 && entry.Index != last.extra+i-last.first) {
+			list.spans = append(list.spans, ruleSpan{i, entry.Index, entry.Origin, entry.Source})
+		}
+		list.rules = append(list.rules, entry.Rule)
+	})
+	return list
+}
+
+func (l RuleList) Len() int { return len(l.rules) }
+
+func (l RuleList) At(i int) RuleEntry {
+	span := l.spans[sort.Search(len(l.spans), func(j int) bool { return l.spans[j].first > i })-1]
+	index := span.extra
+	if index >= 0 {
+		index += i - span.first
+	}
+	return RuleEntry{Rule: l.rules[i], Source: span.source, Origin: span.origin, Index: index}
+}
+
 func ruleCapacity(state State) int {
 	n := 1 + len(state.Settings.ExtraRules) + max(len(state.Settings.RuleSet), len(DefaultRules))
 	for _, source := range state.RuleSources {
@@ -311,10 +367,8 @@ func ruleCapacity(state State) int {
 // The config only needs rule strings. Share the ordering with the UI without
 // allocating a second table of source labels and indices for the YAML encoder.
 func forEachRule(state State, publicProviders map[string]ruleProvider, emit func(RuleEntry)) {
-	add := func(origin, source string, rules []string) {
-		for _, rule := range rules {
-			emit(RuleEntry{Rule: rule, Source: source, Origin: origin, Index: -1})
-		}
+	add := func(origin, source, rule string) {
+		emit(RuleEntry{Rule: rule, Source: source, Origin: origin, Index: -1})
 	}
 	for _, source := range state.RuleSources {
 		if !source.Enabled {
@@ -325,10 +379,14 @@ func forEachRule(state State, publicProviders map[string]ruleProvider, emit func
 			label = SubscriptionName(source.URL)
 		}
 		if mrsSource(source) {
-			add(RuleOriginSource, label, []string{"RULE-SET," + providerNameForSource(source) + "," + GroupName})
+			add(RuleOriginSource, label, "RULE-SET,"+providerNameForSource(source)+","+GroupName)
 			continue
 		}
-		add(RuleOriginSource, label, trimmedRules(source.Rules))
+		for _, raw := range source.Rules {
+			if rule := trimmedRule(raw); rule != "" {
+				add(RuleOriginSource, label, rule)
+			}
+		}
 	}
 	// Subscription rules run next; PROXY outbounds were already rewritten to
 	// the GCLASH selector when the document was parsed.
@@ -336,7 +394,14 @@ func forEachRule(state State, publicProviders map[string]ruleProvider, emit func
 		if !sub.Enabled {
 			continue
 		}
-		add(RuleOriginSubscription, SubscriptionLabel(sub), subscriptionRules(sub, publicProviders))
+		label := SubscriptionLabel(sub)
+		for _, raw := range sub.Rules {
+			if rule := trimmedRule(raw); rule != "" {
+				if resolved, ok := subscriptionRule(sub, rule, publicProviders); ok {
+					add(RuleOriginSubscription, label, resolved)
+				}
+			}
+		}
 	}
 	for index, rule := range state.Settings.ExtraRules {
 		rule = strings.TrimSpace(rule)
@@ -351,7 +416,11 @@ func forEachRule(state State, publicProviders map[string]ruleProvider, emit func
 	if len(state.Settings.RuleSet) > 0 {
 		builtin = "规则集"
 	}
-	add(RuleOriginBuiltin, builtin, trimmedRules(rulesFor(state.Settings)))
+	for _, raw := range rulesFor(state.Settings) {
+		if rule := trimmedRule(raw); rule != "" {
+			add(RuleOriginBuiltin, builtin, rule)
+		}
+	}
 	emit(RuleEntry{
 		Rule: "MATCH," + GroupName, Source: "GClash", Origin: RuleOriginMatch, Index: -1,
 	})
@@ -378,18 +447,14 @@ func SubscriptionLabel(sub Subscription) string {
 	return "订阅"
 }
 
-// trimmedRules drops blank lines and foreign terminal MATCH entries.
-func trimmedRules(rules []string) []string {
-	out := make([]string, 0, len(rules))
-	for _, rule := range rules {
-		rule = strings.TrimSpace(rule)
-		kind, _, hasArgs := strings.Cut(rule, ",")
-		if rule == "" || hasArgs && (strings.EqualFold(kind, "MATCH") || strings.EqualFold(kind, "FINAL")) {
-			continue
-		}
-		out = append(out, rule)
+// Skip foreign terminal rules so the generated MATCH stays last.
+func trimmedRule(rule string) string {
+	rule = strings.TrimSpace(rule)
+	kind, _, hasArgs := strings.Cut(rule, ",")
+	if hasArgs && (strings.EqualFold(kind, "MATCH") || strings.EqualFold(kind, "FINAL")) {
+		return ""
 	}
-	return out
+	return rule
 }
 
 // intervalSeconds converts the source's update period to the provider's

@@ -806,3 +806,50 @@ func TestRealProviderSubscription(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeConfigProxyBatchesAndDownloadPrefix(t *testing.T) {
+	state := State{
+		Settings:    DefaultSettings(),
+		RuleSources: []RuleSubscription{{Enabled: true, Format: "mrs", URL: "https://example.com/geosite-google.mrs"}},
+	}
+	const count = 67
+	for i := count - 1; i >= 0; i-- {
+		state.Nodes = append(state.Nodes, Node{
+			Name: fmt.Sprintf("节点:%02d", i), Type: "http", Server: "example.com", Port: 8000 + i,
+			Config: map[string]any{"password": "line one\nrules:\nline three", "headers": map[string]any{"X-Index": i}},
+		})
+	}
+	config, err := buildConfig(state, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{config.text, config.text[:config.routingStart]} {
+		var doc struct {
+			Proxies []struct {
+				Name, Password string
+				Port           int
+				Headers        map[string]int
+			} `yaml:"proxies"`
+			Groups    []Group                 `yaml:"proxy-groups"`
+			DNS       map[string]any          `yaml:"dns"`
+			Rules     []string                `yaml:"rules"`
+			Providers map[string]ruleProvider `yaml:"rule-providers"`
+		}
+		if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Proxies) != count || len(doc.Groups) != 1 || len(doc.Groups[0].Proxies) != count+1 || doc.DNS["enable"] != true {
+			t.Fatal("incomplete proxy, group or DNS configuration")
+		}
+		for i, proxy := range doc.Proxies {
+			if proxy.Name != fmt.Sprintf("节点:%02d", i) || proxy.Port != 8000+i || proxy.Headers["X-Index"] != i ||
+				proxy.Password != "line one\nrules:\nline three" || doc.Groups[0].Proxies[i] != proxy.Name {
+				t.Fatalf("proxy %d did not round trip: %+v", i, proxy)
+			}
+		}
+		full := text == config.text
+		if (len(doc.Rules) > 0) != full || (len(doc.Providers) > 0) != full {
+			t.Fatalf("incorrect routing section in full config=%t", full)
+		}
+	}
+}

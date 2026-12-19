@@ -2,6 +2,7 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -52,8 +53,11 @@ func (e *Engine) testDownloads(ctx context.Context, names []string, testURL stri
 
 	// Work from the running config and preserve selector choices used by
 	// dialer-proxy. The temporary selector only receives test downloads.
+	e.mu.RLock()
+	active := e.config
+	e.mu.RUnlock()
 	var applied map[string]any
-	if err := yaml.Unmarshal([]byte(e.Config()), &applied); err != nil {
+	if err := yaml.Unmarshal([]byte(active.text[:active.routingStart]), &applied); err != nil {
 		return nil, err
 	}
 	groups, _ := applied["proxy-groups"].([]any)
@@ -128,7 +132,7 @@ func startDownloadCore(ctx context.Context, binary string, config []byte, secret
 	}
 	child, cancel := context.WithCancel(ctx)
 	command := exec.CommandContext(child, binary, "-d", dir, "-f", "-")
-	command.Stdin = strings.NewReader(string(config))
+	command.Stdin = bytes.NewReader(config)
 	command.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "CLASH_") })
 	prepareProcess(command)
 	output, err := command.StdoutPipe()

@@ -360,8 +360,18 @@ func TestLargeListsMountOnlyNearbyRows(t *testing.T) {
 		}
 	}
 	update()
+	// Shared icons and font atlases are excluded. The chart background
+	// and rounded buttons should render as native shapes.
+	checkTextures := func(view string) {
+		t.Helper()
+		if pixels := htmlui.Metrics(world, page).TexturePixels; pixels > 64*1024 {
+			t.Errorf("%s retained %d surface texture pixels", view, pixels)
+		}
+	}
+	checkTextures("overview")
 	checkScroll("overview-nodes", overviewPickID("n000"), overviewPickID("DIRECT"))
 	send(htmlui.Event{ID: "nav-nodes", Kind: htmlui.EventClick})
+	checkTextures("node page")
 	checkScroll("group-scroll-未分组-0", "pick-GCLASH|n000", "pick-GCLASH|n299")
 	send(htmlui.Event{ID: "nav-rules", Kind: htmlui.EventClick})
 	send(htmlui.Event{ID: "rule-search", Kind: htmlui.EventChange, Value: ".example"})

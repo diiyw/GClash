@@ -160,7 +160,7 @@ func sanitizeFileName(raw string) string {
 // RefreshDueSubscriptions updates enabled subscriptions whose refresh interval
 // has elapsed. Each failure is kept on its own card and does not stop others.
 func (e *Engine) RefreshDueSubscriptions(now time.Time) (updated, failed int) {
-	for _, sub := range e.store.Snapshot().Subscriptions {
+	for _, sub := range e.store.SubscriptionSummaries() {
 		if !sub.Enabled || sub.Interval <= 0 {
 			continue
 		}
@@ -194,15 +194,7 @@ func (e *Engine) SubscriptionRefreshStarted(id string) time.Time {
 
 // RefreshSubscription downloads the subscription and stores its nodes.
 func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, error) {
-	state := e.store.Snapshot()
-	var target Subscription
-	found := false
-	for _, sub := range state.Subscriptions {
-		if sub.ID == id {
-			target, found = sub, true
-			break
-		}
-	}
+	target, found := e.store.subscriptionForRefresh(id)
 	if !found {
 		return nil, fmt.Errorf("gclash: subscription %s does not exist", id)
 	}
@@ -235,15 +227,8 @@ func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, er
 		_ = e.store.SetSubscriptionError(id, err)
 		return nil, err
 	}
-	// The label follows the downloaded file name while the user has not picked
-	// one, so the card never shows a long URL.
-	if err := e.store.SetSubscriptionFileName(id, file); err != nil {
-		return nil, err
-	}
-	if err := e.store.SetSubscriptionUserInfo(id, info); err != nil {
-		return nil, err
-	}
-	if err := e.store.replaceSubscriptionDocument(id, document); err != nil {
+	// Persist all parts of this download in one store update.
+	if err := e.store.replaceSubscriptionDocument(id, document, file, &info); err != nil {
 		return nil, err
 	}
 	if err := e.Apply(); err != nil {

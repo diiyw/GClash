@@ -70,7 +70,15 @@ func parseProxyDocument(body []byte) (parsedSubscription, error) {
 	if len(nodes) == 0 {
 		return parsedSubscription{}, fmt.Errorf("gclash: subscription contains no proxies")
 	}
-	rules, err := ParseRules([]byte(strings.Join(document.Rules, "\n")))
+	// YAML already decoded the list. Only multiline scalars need splitting.
+	entries := document.Rules
+	for _, entry := range entries {
+		if strings.Contains(entry, "\n") {
+			entries = strings.Split(strings.Join(entries, "\n"), "\n")
+			break
+		}
+	}
+	rules, err := normalizeRules(entries)
 	if err != nil {
 		// A bad rule in the document must not take the whole subscription
 		// down: the nodes are still usable, the rules are simply skipped.

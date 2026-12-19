@@ -474,6 +474,61 @@ func (s *Store) Counts() (nodes, subscriptions int) {
 	return len(s.state.Nodes), len(s.state.Subscriptions)
 }
 
+// SubscriptionSummaries returns scheduling and display data without the
+// downloaded groups, rules or rename maps.
+func (s *Store) SubscriptionSummaries() []Subscription {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	subs := slices.Clone(s.state.Subscriptions)
+	for i := range subs {
+		subs[i].Groups, subs[i].Rules, subs[i].RuleProviders, subs[i].Renames = nil, nil, nil, nil
+	}
+	return subs
+}
+
+func (s *Store) subscriptionForRefresh(id string) (Subscription, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sub := range s.state.Subscriptions {
+		if sub.ID == id {
+			sub.Rules, sub.RuleProviders, sub.Groups = nil, nil, nil
+			sub.Renames = maps.Clone(sub.Renames)
+			return sub, true
+		}
+	}
+	return Subscription{}, false
+}
+
+// RuleSourceSummary keeps the count without retaining the source's rule list.
+type RuleSourceSummary struct {
+	RuleSubscription
+	RuleCount int
+}
+
+func (s *Store) RuleSourceSummaries() []RuleSourceSummary {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]RuleSourceSummary, len(s.state.RuleSources))
+	for i, source := range s.state.RuleSources {
+		out[i] = RuleSourceSummary{source, len(source.Rules)}
+		out[i].Rules = nil
+	}
+	return out
+}
+
+// NodeByID returns a display node without its proxy configuration.
+func (s *Store) NodeByID(id string) (Node, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, node := range s.state.Nodes {
+		if node.ID == id {
+			node.Config = nil
+			return node, true
+		}
+	}
+	return Node{}, false
+}
+
 // NodeSnapshot returns the fields used by node lists and selectors. Cards
 // can outlive a refresh, so omit proxy credentials and routing payloads.
 func (s *Store) NodeSnapshot() State {
@@ -585,7 +640,9 @@ func (s *Store) save() error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	s.mu.Lock()
-	data, err := json.MarshalIndent(s.state, "", "  ")
+	// Only exports need pretty printing. Indenting the live store builds
+	// another full copy of every subscription and rule on each update.
+	data, err := json.Marshal(s.state)
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -620,7 +677,7 @@ func (s *Store) DeleteNode(id string) error {
 			if state.Nodes[index].ID != id {
 				continue
 			}
-			state.Nodes = append(state.Nodes[:index], state.Nodes[index+1:]...)
+			state.Nodes = slices.Delete(state.Nodes, index, index+1)
 			return nil
 		}
 		return os.ErrNotExist
@@ -657,19 +714,22 @@ func (s *Store) SetSubscriptionUserInfo(id string, info SubscriptionUserInfo) er
 			if state.Subscriptions[index].ID != id {
 				continue
 			}
-			sub := &state.Subscriptions[index]
-			sub.Upload = info.Upload
-			sub.Download = info.Download
-			sub.TrafficTotal = info.Total
-			if info.Expire > 0 {
-				sub.ExpireAt = time.Unix(info.Expire, 0)
-			} else {
-				sub.ExpireAt = time.Time{}
-			}
+			state.Subscriptions[index].setUserInfo(info)
 			return nil
 		}
 		return fmt.Errorf("gclash: subscription %s does not exist", id)
 	})
+}
+
+func (sub *Subscription) setUserInfo(info SubscriptionUserInfo) {
+	sub.Upload = info.Upload
+	sub.Download = info.Download
+	sub.TrafficTotal = info.Total
+	if info.Expire > 0 {
+		sub.ExpireAt = time.Unix(info.Expire, 0)
+	} else {
+		sub.ExpireAt = time.Time{}
+	}
 }
 
 // SetSubscriptionFileName records the file name of a downloaded subscription
@@ -687,16 +747,20 @@ func (s *Store) SetSubscriptionFileName(id, file string) error {
 			if sub.ID != id {
 				continue
 			}
-			label := strings.TrimSpace(sub.Name)
-			automatic := label == "" || label == sub.FileName || label == SubscriptionName(sub.URL)
-			sub.FileName = file
-			if automatic {
-				sub.Name = file
-			}
+			sub.setFileName(file)
 			return nil
 		}
 		return fmt.Errorf("gclash: subscription %s does not exist", id)
 	})
+}
+
+func (sub *Subscription) setFileName(file string) {
+	label := strings.TrimSpace(sub.Name)
+	automatic := label == "" || label == sub.FileName || label == SubscriptionName(sub.URL)
+	sub.FileName = file
+	if automatic {
+		sub.Name = file
+	}
 }
 
 // TunStackOrDefault returns the configured TUN stack, falling back to mixed.
@@ -764,14 +828,11 @@ func (s *Store) DeleteSubscription(id string) error {
 			if state.Subscriptions[index].ID != id {
 				continue
 			}
-			state.Subscriptions = append(state.Subscriptions[:index], state.Subscriptions[index+1:]...)
-			kept := state.Nodes[:0]
-			for _, node := range state.Nodes {
-				if node.SubID != id {
-					kept = append(kept, node)
-				}
+			state.Subscriptions = slices.Delete(state.Subscriptions, index, index+1)
+			state.Nodes = slices.DeleteFunc(state.Nodes, func(n Node) bool { return n.SubID == id })
+			if len(state.Nodes) == 0 {
+				state.Nodes = []Node{}
 			}
-			state.Nodes = kept
 			return nil
 		}
 		return os.ErrNotExist
@@ -786,18 +847,18 @@ func (s *Store) ReplaceSubscriptionNodes(id string, nodes []Node) error {
 // ReplaceSubscriptionNodesWithGroups also stores the subscription's proxy
 // groups, keeping only members that are part of this node set.
 func (s *Store) ReplaceSubscriptionNodesWithGroups(id string, nodes []Node, groups []Group, rules []string) error {
-	return s.replaceSubscriptionDocument(id, parsedSubscription{nodes: nodes, groups: groups, rules: rules})
+	return s.replaceSubscriptionDocument(id, parsedSubscription{nodes: nodes, groups: groups, rules: rules}, "", nil)
 }
 
-func (s *Store) replaceSubscriptionDocument(id string, document parsedSubscription) error {
+func (s *Store) replaceSubscriptionDocument(id string, document parsedSubscription, file string, info *SubscriptionUserInfo) error {
 	nodes, groups := document.nodes, document.groups
 	return s.Update(func(state *State) error {
-		kept := make([]Node, 0, len(state.Nodes)+len(nodes))
-		for _, node := range state.Nodes {
-			if node.SubID != id {
-				kept = append(kept, node)
-			}
+		// A subscription can be removed while its download is in flight.
+		index := slices.IndexFunc(state.Subscriptions, func(sub Subscription) bool { return sub.ID == id })
+		if info != nil && index < 0 {
+			return fmt.Errorf("gclash: subscription %s does not exist", id)
 		}
+		kept := slices.DeleteFunc(state.Nodes, func(n Node) bool { return n.SubID == id })
 		// Two subscriptions may ship the same node name, and mihomo refuses a
 		// duplicate proxy name, so the newcomer gets a suffix. Group members
 		// follow the same rename.
@@ -805,7 +866,7 @@ func (s *Store) replaceSubscriptionDocument(id string, document parsedSubscripti
 		for _, node := range kept {
 			taken[node.Name] = true
 		}
-		renamed := make(map[string]string, len(nodes))
+		renamed := make(map[string]string)
 		for index := range nodes {
 			original := nodes[index].Name
 			nodes[index].Name = uniqueName(taken, original, nodes[index].Type)
@@ -836,15 +897,20 @@ func (s *Store) replaceSubscriptionDocument(id string, document parsedSubscripti
 				state.Settings.GroupSelections[group] = updated
 			}
 		}
-		for index := range state.Subscriptions {
-			if state.Subscriptions[index].ID == id {
-				state.Subscriptions[index].UpdatedAt = time.Now()
-				state.Subscriptions[index].NodeCount = len(nodes)
-				state.Subscriptions[index].LastError = ""
-				state.Subscriptions[index].Groups = groups
-				state.Subscriptions[index].Rules = document.rules
-				state.Subscriptions[index].RuleProviders = document.ruleProviders
+		if index >= 0 {
+			sub := &state.Subscriptions[index]
+			if info != nil {
+				if name := strings.TrimSpace(file); name != "" {
+					sub.setFileName(name)
+				}
+				sub.setUserInfo(*info)
 			}
+			sub.UpdatedAt = time.Now()
+			sub.NodeCount = len(nodes)
+			sub.LastError = ""
+			sub.Groups = groups
+			sub.Rules = document.rules
+			sub.RuleProviders = document.ruleProviders
 		}
 		return nil
 	})
@@ -905,7 +971,7 @@ func (s *Store) DeleteRuleSource(id string) error {
 	return s.Update(func(state *State) error {
 		for index := range state.RuleSources {
 			if state.RuleSources[index].ID == id {
-				state.RuleSources = append(state.RuleSources[:index], state.RuleSources[index+1:]...)
+				state.RuleSources = slices.Delete(state.RuleSources, index, index+1)
 				return nil
 			}
 		}
@@ -1170,16 +1236,17 @@ func ParseSubscriptionDocument(body []byte) ([]Node, []Group, []string, error) {
 }
 
 func parseSubscriptionDocument(body []byte) (parsedSubscription, error) {
-	trimmed := strings.TrimSpace(string(body))
-	if strings.HasPrefix(trimmed, "{") || strings.Contains(trimmed, "proxies:") {
+	raw := bytes.TrimSpace(body)
+	if bytes.HasPrefix(raw, []byte("{")) || bytes.Contains(raw, []byte("proxies:")) {
 		return parseProxyDocument(body)
 	}
+	trimmed := string(raw)
 	decoded, err := tryBase64(trimmed)
 	if err != nil {
 		decoded = trimmed
 	}
 	var nodes []Node
-	for _, line := range strings.Split(decoded, "\n") {
+	for line := range strings.SplitSeq(decoded, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue

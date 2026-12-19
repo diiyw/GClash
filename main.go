@@ -9,6 +9,8 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"gclash/internal/emoji"
+
 	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
@@ -38,6 +40,9 @@ func main() {
 	app := onix.NewApp()
 	app.SetRenderMode(onix.RenderOnDemand)
 	if err := OnixInstallSystems(app); err != nil {
+		panic(err)
+	}
+	if err := emoji.Install(app); err != nil {
 		panic(err)
 	}
 	if runtime.GOOS == "windows" {

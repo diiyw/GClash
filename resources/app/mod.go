@@ -22,6 +22,7 @@ import (
 
 	"gclash/core"
 	"gclash/internal/autostart"
+	"gclash/internal/emoji"
 
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
@@ -302,7 +303,7 @@ func (m *Mod) Install(c *module.Context) error {
 	m.initAppUpdate(c)
 	m.renderCoreVersion()
 	if node, ok := document.FindByID("config-path"); ok {
-		node.SetText("配置：" + store.Path())
+		node.SetText(emoji.Display("配置：" + store.Path()))
 	}
 	m.showView("overview")
 
@@ -611,7 +612,7 @@ func (m *Mod) onClick(id string) error {
 		if id == "overview-sort" {
 			m.cycleGroupSort(groupSlug(group.Name))
 		} else {
-			members := overviewMembers(group.All, m.store.Snapshot().Nodes)
+			members := overviewMembers(group.All, m.store.NodeSnapshot().Nodes)
 			m.testGroup(nodeGroup{Label: group.Name, Nodes: members}, id == "overview-download")
 		}
 		m.renderOverviewProxy()
@@ -640,7 +641,10 @@ func (m *Mod) onClick(id string) error {
 		if node, ok := m.document.FindByID("rule-search"); ok {
 			node.SetAttribute("value", "")
 		}
-		m.renderRuleViews()
+		if node, ok := m.document.FindByID("rule-type-filter"); ok {
+			node.SetSelectedIndex(0)
+		}
+		m.filterRules()
 	case "rule-dialog-close", "rule-dialog-cancel":
 		m.closeRuleDialog()
 	case "rule-dialog-save":
@@ -894,10 +898,10 @@ func (m *Mod) onChange(id, value string) {
 		m.ruleSourceURL = value
 	case "rule-search":
 		m.ruleQuery = value
-		m.renderRuleViews()
+		m.filterRules()
 	case "rule-type-filter":
 		m.ruleTypeFilter = value
-		m.renderRuleViews()
+		m.filterRules()
 	case "set-port":
 		m.setPort = value
 	case "set-controller":
@@ -1212,7 +1216,7 @@ func onOff(value bool) string {
 
 func (m *Mod) testAllNodes() {
 	state := m.store.NodeSnapshot()
-	var nodes []core.Node
+	var nodes []*core.Node
 	for _, group := range m.groupNodes(state) {
 		nodes = append(nodes, group.Nodes...)
 	}
@@ -1336,7 +1340,6 @@ func (m *Mod) renderTesting() {
 }
 
 func (m *Mod) pickNodeByID(group, id string) {
-	state := m.store.Snapshot()
 	name := ""
 	if strings.HasPrefix(id, "builtin:") {
 		// Built-ins such as DIRECT are not store nodes; the id carries the
@@ -1345,11 +1348,8 @@ func (m *Mod) pickNodeByID(group, id string) {
 			name = candidate
 		}
 	}
-	for _, node := range state.Nodes {
-		if node.ID == id {
-			name = node.Name
-			break
-		}
+	if node, ok := m.store.NodeByID(id); ok {
+		name = node.Name
 	}
 	if name == "" {
 		return
@@ -1367,14 +1367,7 @@ func (m *Mod) pickNodeByID(group, id string) {
 }
 
 func (m *Mod) deleteNodeByID(id string) {
-	var node core.Node
-	found := false
-	for _, candidate := range m.store.Snapshot().Nodes {
-		if candidate.ID == id {
-			node, found = candidate, true
-			break
-		}
-	}
+	node, found := m.store.NodeByID(id)
 	if !found {
 		return
 	}
@@ -1470,27 +1463,31 @@ func (m *Mod) testNodeByID(group, id string, download bool) {
 	if m.testing || id == "" {
 		return
 	}
-	var nodes []core.Node
 	groupID := ""
+	var target *core.Node
 	switch m.currentView {
 	case "overview":
 		if group != url.PathEscape(m.overviewCards.selector) {
 			return
 		}
-		nodes = m.overviewCards.nodes
 		groupID = groupSlug(m.overviewCards.selector)
+		for _, node := range m.overviewCards.nodes {
+			if node.ID == id {
+				target = node
+				break
+			}
+		}
 	case "nodes":
 		if download != m.downloadMode {
 			return
 		}
-		nodes = m.store.NodeSnapshot().Nodes
-	}
-	for _, node := range nodes {
-		if node.ID == id {
-			m.startNodeTest([]core.Node{node}, node.Name, groupID, download)
-			m.renderOverviewProxy()
-			return
+		if node, ok := m.store.NodeByID(id); ok {
+			target = &node
 		}
+	}
+	if target != nil {
+		m.startNodeTest([]*core.Node{target}, target.Name, groupID, download)
+		m.renderOverviewProxy()
 	}
 }
 
@@ -1521,12 +1518,12 @@ func (m *Mod) renderOverviewTestStatus() {
 		return
 	}
 	if status, ok := m.document.FindByID("overview-test-status"); ok {
-		status.SetText(m.testStatus)
+		status.SetText(emoji.Display(m.testStatus))
 		status.SetHidden(m.testStatus == "" || m.testGroupID != groupSlug(m.overviewSelector.Name))
 	}
 }
 
-func (m *Mod) startNodeTest(nodes []core.Node, label, groupID string, download bool) {
+func (m *Mod) startNodeTest(nodes []*core.Node, label, groupID string, download bool) {
 	if m.testing {
 		return
 	}
@@ -1655,7 +1652,7 @@ func (m *Mod) setNodeImportOpen(open bool) {
 
 func (m *Mod) setNodeImportStatus(text string) {
 	if node, ok := m.document.FindByID("node-import-status"); ok {
-		node.SetText(text)
+		node.SetText(emoji.Display(text))
 	}
 }
 
@@ -1747,30 +1744,30 @@ func (m *Mod) addSubscription() {
 	m.draftSubURL = ""
 	m.resetInput("sub-url-slot", "sub-url", "订阅地址 https://example.com/sub")
 	m.setStatus("订阅已添加，正在拉取…")
-	state := m.store.Snapshot()
-	if len(state.Subscriptions) > 0 {
-		m.startRefresh(state.Subscriptions[len(state.Subscriptions)-1])
+	subs := m.store.SubscriptionSummaries()
+	if len(subs) > 0 {
+		m.startRefresh(subs[len(subs)-1])
 	}
 }
 
 func (m *Mod) refreshAll() {
-	state := m.store.Snapshot()
-	if len(state.Subscriptions) == 0 {
+	subs := m.store.SubscriptionSummaries()
+	if len(subs) == 0 {
 		m.setStatus("还没有订阅")
 		return
 	}
-	for _, sub := range state.Subscriptions {
+	for _, sub := range subs {
 		m.startRefresh(sub)
 	}
-	m.setStatus(fmt.Sprintf("正在更新 %d 个订阅…", len(state.Subscriptions)))
+	m.setStatus(fmt.Sprintf("正在更新 %d 个订阅…", len(subs)))
 }
 
 func (m *Mod) refreshSubscription(index int) {
-	state := m.store.Snapshot()
-	if index < 0 || index >= len(state.Subscriptions) {
+	subs := m.store.SubscriptionSummaries()
+	if index < 0 || index >= len(subs) {
 		return
 	}
-	sub := state.Subscriptions[index]
+	sub := subs[index]
 	m.startRefresh(sub)
 	m.setStatus("正在更新订阅 " + subDisplayName(sub) + "…")
 }
@@ -1779,7 +1776,7 @@ func (m *Mod) refreshSubscription(index int) {
 // status message reports the label the download gave it rather than the one the
 // card had before.
 func refreshedSubscription(store *core.Store, id string, fallback core.Subscription) core.Subscription {
-	for _, sub := range store.Snapshot().Subscriptions {
+	for _, sub := range store.SubscriptionSummaries() {
 		if sub.ID == id {
 			return sub
 		}
@@ -1832,11 +1829,11 @@ func (m *Mod) toggleSubscription(index int) {
 }
 
 func (m *Mod) deleteSubscription(index int) {
-	state := m.store.Snapshot()
-	if index < 0 || index >= len(state.Subscriptions) {
+	subs := m.store.SubscriptionSummaries()
+	if index < 0 || index >= len(subs) {
 		return
 	}
-	sub := state.Subscriptions[index]
+	sub := subs[index]
 	if err := m.store.DeleteSubscription(sub.ID); err != nil {
 		m.setStatus(err.Error())
 		return
@@ -1904,7 +1901,7 @@ func (m *Mod) saveSettings() {
 func (m *Mod) setStatus(text string) {
 	for _, id := range []string{"sub-status", "set-status", "node-status", "rule-status"} {
 		if node, ok := m.document.FindByID(id); ok {
-			node.SetText(text)
+			node.SetText(emoji.Display(text))
 		}
 	}
 }
@@ -1949,7 +1946,7 @@ func (m *Mod) renderOverviewProxy() {
 		option := m.templates["dialog-option-template"].Clone()
 		option.RemoveAttribute("id")
 		option.SetAttribute("value", group.Name)
-		option.SetText(group.Name)
+		option.SetText(emoji.Display(group.Name))
 		selectNode.Append(option)
 	}
 	selectNode.SetSelectedIndex(selected)
@@ -1957,17 +1954,17 @@ func (m *Mod) renderOverviewProxy() {
 	m.renderOverviewNodes(groups[selected], state.Nodes)
 }
 
-func overviewMembers(names []string, nodes []core.Node) []core.Node {
-	byName := make(map[string]core.Node, len(nodes))
-	for _, node := range nodes {
-		byName[node.Name] = node
+func overviewMembers(names []string, nodes []core.Node) []*core.Node {
+	byName := make(map[string]*core.Node, len(nodes))
+	for i := range nodes {
+		byName[nodes[i].Name] = &nodes[i]
 	}
-	members := make([]core.Node, 0, len(names))
+	members := make([]*core.Node, 0, len(names))
 	for _, name := range names {
 		node, ok := byName[name]
 		if !ok {
 			// Built-ins and nested groups remain selectable but have no measurements.
-			node = core.Node{Name: name}
+			node = &core.Node{Name: name}
 		}
 		members = append(members, node)
 	}
@@ -1985,7 +1982,7 @@ func (m *Mod) renderOverviewNodes(group core.CoreProxy, nodes []core.Node) {
 	downloadIcon, _ := m.document.FindByID("overview-download-icon")
 	setDisabled(sortButton, len(members) < 2)
 	setGroupSortButton(sortButton, sortIcon, order)
-	canTest := slices.ContainsFunc(members, func(node core.Node) bool { return node.ID != "" })
+	canTest := slices.ContainsFunc(members, func(node *core.Node) bool { return node.ID != "" })
 	m.renderGroupTestButtons(ping, downloadButton, downloadIcon, groupID, canTest)
 	m.renderOverviewTestStatus()
 	list := m.lists["overview-grid"]
@@ -2012,7 +2009,7 @@ func (m *Mod) renderOverviewCards() {
 		label, _ := card.FindByID("choice-name")
 		delay, _ := card.FindByID("choice-delay")
 		download, _ := card.FindByID("choice-download")
-		label.SetText(name)
+		label.SetText(emoji.Display(name))
 		releaseIDs(card, label)
 		if node.ID != "" {
 			m.renderNodeMetric(cards, delay, node, false)
@@ -2054,7 +2051,7 @@ func (m *Mod) pickOverviewNode(name string) {
 
 func (m *Mod) setOverviewProxyError(message string) {
 	if node, ok := m.document.FindByID("overview-proxy-error"); ok {
-		node.SetText(message)
+		node.SetText(emoji.Display(message))
 		node.SetHidden(message == "")
 	}
 }
@@ -2136,7 +2133,7 @@ func (m *Mod) updateAutostart(toggle bool) {
 	if status, ok := m.document.FindByID("autostart-error"); ok {
 		status.SetHidden(err == nil)
 		if err != nil {
-			status.SetText("无法设置开机启动：" + err.Error())
+			status.SetText(emoji.Display("无法设置开机启动：" + err.Error()))
 		}
 	}
 }
@@ -2210,7 +2207,7 @@ func (m *Mod) renderCoreInstall() {
 		if state.Message != "" {
 			text = state.Stage + "：" + state.Message
 		}
-		node.SetText(text)
+		node.SetText(emoji.Display(text))
 	}
 	if node, ok := m.document.FindByID("core-progress-percent"); ok {
 		node.SetText(strconv.Itoa(int(state.Percent)) + "%")
@@ -2240,7 +2237,7 @@ func (m *Mod) renderCoreInstall() {
 		case m.installing:
 			node.SetText("正在下载 mihomo 内核 " + platformLabel() + "：" + progressText(state))
 		case state.Failed:
-			node.SetText("内核安装失败：" + state.Message)
+			node.SetText(emoji.Display("内核安装失败：" + state.Message))
 		default:
 			node.SetText("未检测到 mihomo 内核，可自动下载 " + platformLabel() + " 版本")
 		}
@@ -2369,13 +2366,13 @@ func (m *Mod) renderLogs() {
 		case "core":
 			node.SetText("内核日志：RESTful /logs 事件流，同时写入 mihomo.log")
 		case "gui":
-			node.SetText("GUI 日志：" + m.engine.Logs().Path())
+			node.SetText(emoji.Display("GUI 日志：" + m.engine.Logs().Path()))
 		default:
 			node.SetText("内核日志来自 RESTful /logs 事件流")
 		}
 	}
 	if node, ok := m.document.FindByID("log-path"); ok {
-		node.SetText(m.engine.Logs().Path())
+		node.SetText(emoji.Display(m.engine.Logs().Path()))
 	}
 	for _, entry := range []struct{ id, value string }{
 		{"log-src-all", "all"}, {"log-src-core", "core"}, {"log-src-gui", "gui"},
@@ -2431,7 +2428,7 @@ func (m *Mod) renderTraffic() {
 			pause.SetText("暂停刷新")
 		}
 	}
-	stats := m.engine.Traffic()
+	stats, records := m.engine.TrafficInto(m.trafficTable.records)
 	set := func(id, value string) {
 		if node, ok := m.document.FindByID(id); ok {
 			node.SetText(value)
@@ -2464,13 +2461,12 @@ func (m *Mod) renderTraffic() {
 			node.SetAttribute("class", class)
 		}
 	}
-	connections := stats.Active
+	connections := records
 	switch m.trafficStatusFilter {
 	case "closed":
-		connections = stats.History
+		connections = records[:copy(records, stats.History)]
 	case "active":
-	default:
-		connections = append(connections, stats.History...)
+		connections = records[:len(stats.Active)]
 	}
 	query := strings.ToLower(strings.TrimSpace(m.trafficQuery))
 	if query != "" {
@@ -2481,9 +2477,9 @@ func (m *Mod) renderTraffic() {
 				filtered = append(filtered, conn)
 			}
 		}
-		clear(connections[len(filtered):])
 		connections = filtered
 	}
+	clear(records[len(connections):])
 	set("traffic-filter-count", fmt.Sprintf("显示 %d 条", len(connections)))
 	if m.trafficSort != "" {
 		sort.SliceStable(connections, func(i, j int) bool {
@@ -2547,7 +2543,7 @@ func (m *Mod) renderCounters() {
 type nodeGroup struct {
 	Label    string
 	Selector string
-	Nodes    []core.Node
+	Nodes    []*core.Node
 }
 
 // groupNodes buckets the nodes the way the subscription itself organises them:
@@ -2562,8 +2558,11 @@ func (m *Mod) groupNodes(state core.State) []nodeGroup {
 	for _, sub := range state.Subscriptions {
 		enabledSubs[sub.ID] = sub.Enabled
 	}
-	byName := make(map[string]core.Node, len(state.Nodes))
-	for _, node := range state.Nodes {
+	// Each group owns its member order. All groups share the immutable
+	// nodes in this display snapshot, even when every selector lists them.
+	byName := make(map[string]*core.Node, len(state.Nodes))
+	for i := range state.Nodes {
+		node := &state.Nodes[i]
 		if node.SubID != "" && !enabledSubs[node.SubID] {
 			continue
 		}
@@ -2576,7 +2575,7 @@ func (m *Mod) groupNodes(state core.State) []nodeGroup {
 			continue
 		}
 		for _, group := range sub.Groups {
-			nodes := make([]core.Node, 0, len(group.Proxies))
+			nodes := make([]*core.Node, 0, len(group.Proxies))
 			for _, member := range group.Proxies {
 				node, ok := byName[member]
 				if !ok {
@@ -2584,7 +2583,7 @@ func (m *Mod) groupNodes(state core.State) []nodeGroup {
 					// built-ins such as DIRECT are selectable members, so they
 					// get a synthetic card of their own.
 					if core.BuiltinProxy(member) {
-						nodes = append(nodes, core.Node{
+						nodes = append(nodes, &core.Node{
 							ID:   "builtin:" + member,
 							Name: member,
 							Type: member,
@@ -2604,8 +2603,9 @@ func (m *Mod) groupNodes(state core.State) []nodeGroup {
 	}
 	// The core selector GClash builds follows proxy-group order, so nodes keep a
 	// stable meaning wherever they are shown.
-	rest := make([]core.Node, 0, len(state.Nodes))
-	for _, node := range state.Nodes {
+	var rest []*core.Node
+	for i := range state.Nodes {
+		node := &state.Nodes[i]
 		if node.SubID != "" && !enabledSubs[node.SubID] {
 			continue
 		}
@@ -2623,7 +2623,7 @@ func (m *Mod) groupNodes(state core.State) []nodeGroup {
 			}
 		}
 		seen := make(map[string]bool, len(state.Nodes))
-		var nodes []core.Node
+		var nodes []*core.Node
 		for _, group := range groups {
 			for _, node := range group.Nodes {
 				if !seen[node.Name] {
@@ -2700,24 +2700,24 @@ func (m *Mod) renderNodeList() {
 			group.Nodes = available
 		}
 		m.sortGroupNodes(group.Nodes, order)
-		if query != "" {
+		if query != "" && !strings.Contains(strings.ToLower(group.Label), query) {
 			matches := group.Nodes[:0]
 			for _, node := range group.Nodes {
-				if strings.Contains(strings.ToLower(node.Name+" "+node.Type), query) || strings.Contains(strings.ToLower(group.Label), query) {
+				if strings.Contains(strings.ToLower(node.Name+" "+node.Type), query) {
 					matches = append(matches, node)
 				}
 			}
 			group.Nodes = matches
-			if len(group.Nodes) == 0 {
-				continue
-			}
+		}
+		if query != "" && len(group.Nodes) == 0 {
+			continue
 		}
 		scrollID := "group-scroll-" + groupSlug(group.Label) + "-" + strconv.Itoa(index)
 		container.Append(m.groupSection(group, active, order, scrollID, previousGroups[scrollID]))
 	}
 }
 
-func (m *Mod) sortGroupNodes(nodes []core.Node, order int) {
+func (m *Mod) sortGroupNodes(nodes []*core.Node, order int) {
 	if order != 0 {
 		sort.SliceStable(nodes, func(i, j int) bool {
 			if nodeSortOptions[order].value == "name" {
@@ -2840,7 +2840,7 @@ func (m *Mod) groupSection(group nodeGroup, active map[string]string, order int,
 		caretIcon = "icons/caret-right.svg"
 	}
 	caret.SetAttribute("src", caretIcon)
-	name.SetText(group.Label)
+	name.SetText(emoji.Display(group.Label))
 	count.SetText(strconv.Itoa(len(group.Nodes)) + " 个")
 	rendered.selector = group.Selector
 	rendered.active = active[group.Selector]
@@ -3010,18 +3010,18 @@ func releaseIDs(nodes ...module.HTMLNode) {
 func (m *Mod) messageRow(text string) module.HTMLNode {
 	item := m.templates["list-empty-template"].Clone()
 	item.RemoveAttribute("id")
-	item.SetText(text)
+	item.SetText(emoji.Display(text))
 	return item
 }
 
-func (m *Mod) nodeRow(node core.Node, group *renderedNodeGroup) row {
+func (m *Mod) nodeRow(node *core.Node, group *renderedNodeGroup) row {
 	item := row{root: m.templates["row-template"].Clone()}
 	item.pick, _ = item.root.FindByID("row-pick")
 	item.name, _ = item.root.FindByID("row-name")
 	item.kind, _ = item.root.FindByID("row-type")
 	item.delay, _ = item.root.FindByID("row-delay")
 	item.dot, _ = item.root.FindByID("row-dot")
-	item.name.SetText(node.Name)
+	item.name.SetText(emoji.Display(node.Name))
 	protocol := strings.ToUpper(strings.TrimSpace(node.Type))
 	item.kind.SetText(protocol)
 	item.kind.SetAttribute("data-protocol", protocol)
@@ -3051,7 +3051,7 @@ func (m *Mod) subscriptionRow(index int, sub core.Subscription, activeID string)
 	remove, _ := card.FindByID("row-delete")
 
 	displayName := subDisplayName(sub)
-	name.SetText(displayName)
+	name.SetText(emoji.Display(displayName))
 	name.SetAttribute("title", displayName)
 	summary := fmt.Sprintf("%d 个节点", sub.NodeCount)
 	if len(sub.Groups) > 0 {
@@ -3171,7 +3171,7 @@ func renderSubscriptionPlan(card module.HTMLNode, sub core.Subscription) {
 	releaseIDs(quota, track, fill, expiry)
 }
 
-func (m *Mod) nodeTestValue(node core.Node) int64 {
+func (m *Mod) nodeTestValue(node *core.Node) int64 {
 	if m.downloadMode {
 		return node.DownloadRate
 	}
@@ -3289,7 +3289,7 @@ func (m *Mod) refreshStatus() {
 	status := m.engine.Snapshot()
 	set := func(id, value string) {
 		if node, ok := m.document.FindByID(id); ok {
-			node.SetText(value)
+			node.SetText(emoji.Display(value))
 		}
 	}
 	setRate := func(direction, arrow string, rate int64) {
@@ -3354,7 +3354,7 @@ func (m *Mod) refreshStatus() {
 
 func (m *Mod) setRuleSourceStatus(text string) {
 	if node, ok := m.document.FindByID("rule-source-status"); ok {
-		node.SetText(text)
+		node.SetText(emoji.Display(text))
 	}
 	m.setStatus(text)
 }
@@ -3377,11 +3377,11 @@ func (m *Mod) addRuleSource() {
 }
 
 func (m *Mod) ruleSource(index int) (core.RuleSubscription, bool) {
-	sources := m.store.Snapshot().RuleSources
+	sources := m.store.RuleSourceSummaries()
 	if index < 0 || index >= len(sources) {
 		return core.RuleSubscription{}, false
 	}
-	return sources[index], true
+	return sources[index].RuleSubscription, true
 }
 
 func (m *Mod) toggleRuleSource(id string) {
@@ -3440,14 +3440,14 @@ func (m *Mod) renderRuleSources() {
 		return
 	}
 	list.Clear()
-	for index, source := range m.store.Snapshot().RuleSources {
+	for index, source := range m.store.RuleSourceSummaries() {
 		item := m.templates["rule-source-template"].Clone()
 		item.RemoveAttribute("id")
 		name, _ := item.FindByID("source-name")
-		name.SetText(source.Name)
+		name.SetText(emoji.Display(source.Name))
 		name.SetAttribute("title", source.URL)
 		count, _ := item.FindByID("source-count")
-		label := fmt.Sprintf("%d 条", len(source.Rules))
+		label := fmt.Sprintf("%d 条", source.RuleCount)
 		if source.Format == "mrs" {
 			label = "MRS"
 		}
@@ -3493,7 +3493,7 @@ func (m *Mod) renderRuleProviderStatus() {
 			total += provider.RuleCount
 		}
 		sort.Strings(names)
-		node.SetText(fmt.Sprintf("内核规则提供者 %d 个 · 共 %d 条规则：%s", len(providers), total, strings.Join(names, "、 ")))
+		node.SetText(emoji.Display(fmt.Sprintf("内核规则提供者 %d 个 · 共 %d 条规则：%s", len(providers), total, strings.Join(names, "、 "))))
 	}
 }
 
@@ -3562,7 +3562,7 @@ func (m *Mod) openRuleDialog() {
 			if entry.Hint != "" {
 				label += " " + entry.Hint
 			}
-			option.SetText(label)
+			option.SetText(emoji.Display(label))
 			policies.Append(option)
 		}
 		if m.draftRulePolicy == "" {
@@ -3593,7 +3593,7 @@ func (m *Mod) closeRuleDialog() {
 // the GCLASH selector and every proxy-group the subscriptions shipped. Picking
 // a group instead of a node means the rule follows the group's active node.
 func (m *Mod) policyOptions() []rulePolicy {
-	state := m.store.Snapshot()
+	state := m.store.NodeSnapshot()
 	options := []rulePolicy{
 		{Name: "DIRECT", Hint: "直连 不经代理"},
 		{Name: "REJECT", Hint: "拒绝 断开连接"},
@@ -3650,9 +3650,7 @@ func (m *Mod) saveRuleDialog() {
 		m.setDialogStatus("规则无效：" + err.Error())
 		return
 	}
-	state := m.store.Snapshot()
-	rules := append([]string(nil), state.Settings.ExtraRules...)
-	rules = append(rules, draft)
+	rules := append(m.store.SettingsSnapshot().ExtraRules, draft)
 	if err := m.engine.SetExtraRules(rules); err != nil {
 		m.setDialogStatus("保存失败：" + err.Error())
 		return
@@ -3668,12 +3666,11 @@ func (m *Mod) saveRuleDialog() {
 
 // deleteExtraRule removes one hand-written rule by index.
 func (m *Mod) deleteExtraRule(index int) {
-	state := m.store.Snapshot()
-	if index < 0 || index >= len(state.Settings.ExtraRules) {
+	rules := m.store.SettingsSnapshot().ExtraRules
+	if index < 0 || index >= len(rules) {
 		return
 	}
-	rules := append([]string(nil), state.Settings.ExtraRules...)
-	rules = append(rules[:index], rules[index+1:]...)
+	rules = slices.Delete(rules, index, index+1)
 	if err := m.engine.SetExtraRules(rules); err != nil {
 		m.setStatus("删除规则失败：" + err.Error())
 		return
@@ -3697,7 +3694,7 @@ func (m *Mod) deleteRuleFromMenu() {
 
 func (m *Mod) setDialogStatus(text string) {
 	if node, ok := m.document.FindByID("rule-dialog-status"); ok {
-		node.SetText(text)
+		node.SetText(emoji.Display(text))
 	}
 }
 
@@ -3857,17 +3854,20 @@ func (m *Mod) pollRulePointer(c *module.Context) {
 // renderRuleViews paints the merged rule list of the rules page: every rule of
 // the generated config in evaluation order, filtered by the search box.
 func (m *Mod) renderRuleViews() {
+	m.rules.list = m.store.RuleList()
+	m.renderRuleTypeFilter(m.rules.list)
+	m.filterRules()
+}
+
+func (m *Mod) filterRules() {
 	set := func(id, value string) {
 		if node, ok := m.document.FindByID(id); ok {
 			node.SetText(value)
 		}
 	}
-	allEntries := m.store.RuleEntries()
-	m.renderRuleTypeFilter(allEntries)
-	entries := m.visibleRuleEntries(allEntries)
 	m.closeRuleMenu()
 	m.selectedRule = -1
-	m.rules.reset(entries)
+	m.rules.filter(m.ruleQuery, m.ruleTypeFilter)
 	m.renderRuleRows()
 	if empty, ok := m.document.FindByID("rule-empty"); ok {
 		text := "还没有规则"
@@ -3875,19 +3875,19 @@ func (m *Mod) renderRuleViews() {
 			text = "没有匹配的规则"
 		}
 		empty.SetText(text)
-		empty.SetHidden(len(entries) > 0)
+		empty.SetHidden(m.rules.count > 0)
 	}
-	total := len(allEntries)
-	if total == len(entries) {
-		set("rule-list-count", strconv.Itoa(len(entries))+" 条")
+	total := m.rules.list.Len()
+	if total == m.rules.count {
+		set("rule-list-count", strconv.Itoa(m.rules.count)+" 条")
 		return
 	}
-	set("rule-list-count", fmt.Sprintf("%d / %d 条", len(entries), total))
+	set("rule-list-count", fmt.Sprintf("%d / %d 条", m.rules.count, total))
 }
 
 // renderRuleTypeFilter fills the type dropdown with every rule kind currently
 // on the table and keeps the chosen one selected across redraws.
-func (m *Mod) renderRuleTypeFilter(entries []core.RuleEntry) {
+func (m *Mod) renderRuleTypeFilter(entries core.RuleList) {
 	selectNode, ok := m.document.FindByID("rule-type-filter")
 	if !ok {
 		return
@@ -3923,11 +3923,11 @@ func (m *Mod) renderRuleTypeFilter(entries []core.RuleEntry) {
 }
 
 // ruleKinds lists the distinct rule kinds of the table, sorted.
-func ruleKinds(entries []core.RuleEntry) []string {
+func ruleKinds(entries core.RuleList) []string {
 	seen := map[string]bool{}
 	kinds := make([]string, 0, 8)
-	for _, entry := range entries {
-		kind := entry.Kind()
+	for i := range entries.Len() {
+		kind := entries.At(i).Kind()
 		if kind == "" || seen[kind] {
 			continue
 		}
@@ -3936,39 +3936,6 @@ func ruleKinds(entries []core.RuleEntry) []string {
 	}
 	sort.Strings(kinds)
 	return kinds
-}
-
-// visibleRuleEntries applies the search box and the type dropdown to the whole
-// rule table. The query is matched case-insensitively against the rendered
-// line, so typing a type, a payload, an outbound or an origin all work.
-func (m *Mod) visibleRuleEntries(entries []core.RuleEntry) []core.RuleEntry {
-	query := strings.ToLower(strings.TrimSpace(m.ruleQuery))
-	if query == "" && m.ruleTypeFilter == "" {
-		return entries
-	}
-	terms := strings.Fields(query)
-	var filtered []core.RuleEntry
-	for _, entry := range entries {
-		if m.ruleTypeFilter != "" && entry.Kind() != m.ruleTypeFilter {
-			continue
-		}
-		if query == "" {
-			filtered = append(filtered, entry)
-			continue
-		}
-		haystack := strings.ToLower(entry.Rule + " " + entry.Source + " " + entry.Origin)
-		matched := true
-		for _, term := range terms {
-			if !strings.Contains(haystack, term) {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			filtered = append(filtered, entry)
-		}
-	}
-	return filtered
 }
 
 func (m *Mod) ruleRow(index int, entry core.RuleEntry) module.HTMLNode {
@@ -3983,7 +3950,7 @@ func (m *Mod) ruleRow(index int, entry core.RuleEntry) module.HTMLNode {
 	kind = strings.TrimSpace(kind)
 	item.order.SetText(strconv.Itoa(index + 1))
 	item.kind.SetText(kind)
-	item.details.SetText(strings.TrimSpace(details))
+	item.details.SetText(emoji.Display(strings.TrimSpace(details)))
 	if entry.Origin == core.RuleOriginMatch {
 		item.details.SetAttribute("class", "rule-rule rule-match")
 	}
@@ -4000,7 +3967,7 @@ func (m *Mod) ruleRow(index int, entry core.RuleEntry) module.HTMLNode {
 	case core.RuleOriginMatch:
 		label = "终止"
 	}
-	item.origin.SetText(label)
+	item.origin.SetText(emoji.Display(label))
 	item.root.RemoveAttribute("id")
 	item.details.SetAttribute("title", entry.Rule)
 	item.kind.SetAttribute("title", kind)

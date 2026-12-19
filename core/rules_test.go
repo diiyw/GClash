@@ -308,3 +308,75 @@ func TestRuleSourceStoreRoundTrip(t *testing.T) {
 		t.Fatal("snapshot exposed mutable cached rules")
 	}
 }
+
+func TestRuleListPreservesSourceAndExtraIndices(t *testing.T) {
+	state := State{
+		Settings:      Settings{ExtraRules: []string{"DOMAIN,first,DIRECT", " ", "DOMAIN,third,REJECT", "DOMAIN,fourth,DIRECT"}},
+		RuleSources:   []RuleSubscription{{Name: "same", Enabled: true, Rules: []string{"DOMAIN,x,DIRECT", "MATCH,REJECT"}}},
+		Subscriptions: []Subscription{{Name: "same", Enabled: true, Rules: []string{"DOMAIN,y,DIRECT", "RULE-SET,missing,DIRECT"}}},
+	}
+	store := &Store{state: state}
+	list := store.RuleList()
+	want := RuleEntries(state)
+	if list.Len() != len(want) {
+		t.Fatalf("got %d rules, want %d", list.Len(), len(want))
+	}
+	for i, entry := range want {
+		if got := list.At(i); got != entry {
+			t.Errorf("rule %d = %+v, want %+v", i, got, entry)
+		}
+	}
+}
+
+func TestGeneratedRuleScalarsRoundTrip(t *testing.T) {
+	state := State{Settings: DefaultSettings()}
+	state.Settings.ExtraRules = []string{
+		"DOMAIN,例子.测试,🇯🇵 日本",
+		"DOMAIN-REGEX,^[a-z]+\\.example$,a: b #c",
+		"DOMAIN,quoted,\"test\"\n  - MATCH,REJECT",
+		"DOMAIN,control,\x00\v\a\x1b\u0085\u2028x",
+		"DOMAIN,bytes," + strings.Repeat("\xff", 120),
+	}
+	config, err := BuildConfig(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal([]byte(config), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	want := RuleEntries(state)
+	if len(decoded.Rules) != len(want) {
+		t.Fatalf("got %d rules, want %d", len(decoded.Rules), len(want))
+	}
+	for i, entry := range want {
+		if got := decoded.Rules[i]; got != entry.Rule {
+			t.Errorf("rule %d = %q, want %q", i, got, entry.Rule)
+		}
+	}
+}
+
+func TestNormalizeDecodedRulesAndPlainList(t *testing.T) {
+	const body = "proxies: [{name: test, type: http, server: example.com, port: 80}]\nrules:\n"
+	const first = "DOMAIN,example.com,GCLASH"
+	const second = "AND,((NETWORK,TCP),(DST-PORT,443)),DIRECT"
+	plain, err := ParseRules([]byte("# comment\r\n- DOMAIN, example.com, proxy\r\n\r\n" + second + "\r\n"))
+	if err != nil || len(plain) != 2 || plain[0] != first || plain[1] != second {
+		t.Fatalf("plain rules: %q, %v", plain, err)
+	}
+	for _, entries := range []string{
+		"  - '# comment'\n  - DOMAIN, example.com, proxy\n  - " + second,
+		"  - |\n    DOMAIN, example.com, proxy\n    " + second,
+	} {
+		_, _, rules, err := ParseSubscriptionDocument([]byte(body + entries))
+		if err != nil || len(rules) != 2 || rules[0] != first || rules[1] != second {
+			t.Fatalf("subscription rules: %q, %v", rules, err)
+		}
+	}
+	nodes, _, rules, err := ParseSubscriptionDocument([]byte(body + "  - " + first + "\n  - invalid"))
+	if err != nil || len(nodes) != 1 || len(rules) != 0 {
+		t.Fatal("invalid rule must discard the rule list but preserve usable nodes")
+	}
+}

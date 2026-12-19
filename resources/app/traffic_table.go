@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gclash/core"
+	"gclash/internal/emoji"
 	"github.com/onix-engine/onix/module"
 )
 
@@ -140,7 +141,7 @@ func (row *trafficRow) update(conn core.ConnectionRecord) {
 		conn.Address, strings.Join(conn.Chains, " → "), conn.Rule,
 		formatRate(conn.UploadRate) + "/s", formatRate(conn.DownloadRate) + "/s", conn.Start.Format("15:04:05"),
 	} {
-		row.cells[i].SetText(text)
+		row.cells[i].SetText(emoji.Display(text))
 		row.cells[i].SetAttribute("title", text)
 	}
 }
