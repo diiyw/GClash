@@ -314,7 +314,17 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 	}
 	m.pollAppUpdate()
 	m.pollTunAction()
-	drained := false
+	drained := m.session.TrayChanged
+	if drained {
+		m.session.TrayChanged = false
+		if group := m.session.TrayGroup; group != "" {
+			m.session.TrayGroup = ""
+			m.overviewGroup = group
+			m.persistUI()
+		}
+		m.setOverviewProxyError(m.session.TrayError)
+		m.refreshStatus()
+	}
 	rulesChanged := false
 	m.pollRulePointer(c)
 	m.pollNodePointer(c)

@@ -190,6 +190,7 @@ func ParseSystemProxyBypass(value string) ([]string, error) {
 func (e *Engine) SetSystemProxy(enabled bool) error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
+	defer e.routingRevision.Add(1)
 	if err := e.lifecycle.Err(); err != nil {
 		return err
 	}

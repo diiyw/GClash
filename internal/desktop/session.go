@@ -22,6 +22,11 @@ type Session struct {
 	Quit            func()
 	MinimizeOnClose bool
 
+	// Tray actions and window updates both run on the Onix UI thread.
+	TrayChanged bool
+	TrayGroup   string
+	TrayError   string
+
 	Started        bool
 	CoreVersion    string
 	TunResult      chan error
@@ -48,8 +53,8 @@ func Attach() (*Session, error) {
 }
 
 // Start binds successive windows to the same engine on the UI thread.
-// Call the returned function once the application event loop has stopped.
-func Start(tray bool, quit func()) (func() error, error) {
+// Call Stop once the application event loop has stopped.
+func Start(tray bool, quit func()) (*Session, error) {
 	if current != nil {
 		return nil, errors.New("gclash: desktop already running")
 	}
@@ -59,10 +64,15 @@ func Start(tray bool, quit func()) (func() error, error) {
 	}
 	s.MinimizeOnClose, s.Quit = !tray, quit
 	current = s
-	return func() error {
-		current = nil
-		return s.shutdown()
-	}, nil
+	return s, nil
+}
+
+func (s *Session) Stop() error {
+	if s != current {
+		return nil
+	}
+	current = nil
+	return s.shutdown()
 }
 
 // Detach releases a standalone UI's engine. The desktop keeps its engine

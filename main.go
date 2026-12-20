@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"path"
 	"runtime"
 	"runtime/debug"
 	"syscall"
@@ -42,12 +41,14 @@ func main() {
 }
 
 type desktopApp struct {
-	application onix.Application
-	tray        systray.Tray
-	window      *onix.App
-	plan        *project.CompiledProject
-	source      fs.FS
-	registry    module.Registry
+	application  onix.Application
+	tray         systray.Tray
+	window       *onix.App
+	plan         *project.CompiledProject
+	source       fs.FS
+	registry     module.Registry
+	session      *desktop.Session
+	menuRevision uint64
 }
 
 func run(ctx context.Context, quit func()) error {
@@ -64,7 +65,6 @@ func run(ctx context.Context, quit func()) error {
 		plan.Spec.Window.CornerRadius = 8
 	}
 	d := &desktopApp{plan: plan, source: source, registry: registry}
-	d.application.BetweenFrames = ctx.Err
 	// Create the application window before the tray so AppKit starts in
 	// regular desktop mode, with native window buttons and a Dock icon.
 	app, err := d.newWindow()
@@ -74,11 +74,7 @@ func run(ctx context.Context, quit func()) error {
 	d.tray.Title = plan.Spec.Window.Title
 	d.tray.KeepAliveOnWindowClose = true
 	d.tray.Menu = d.menu(true)
-	icon, err := fs.ReadFile(source, path.Join("resources", plan.Spec.Window.Icon))
-	if err == nil {
-		err = d.tray.SetIconData[windowsvg.Decoder[windowsvg.Size128]](icon)
-	}
-	if err != nil {
+	if err := d.tray.SetIconData[windowsvg.Decoder[trayIconSize]](trayIcon); err != nil {
 		log.Printf("加载托盘图标失败：%v", err)
 	}
 	err = d.tray.Open()
@@ -88,13 +84,13 @@ func run(ctx context.Context, quit func()) error {
 	} else {
 		log.Printf("系统托盘不可用，关闭窗口将最小化：%v", err)
 	}
-	shutdown, err := desktop.Start(hasTray, quit)
+	d.session, err = desktop.Start(hasTray, quit)
 	if err != nil {
 		app.Destroy()
 		return err
 	}
 	defer func() {
-		if err := shutdown(); err != nil {
+		if err := d.session.Stop(); err != nil {
 			log.Printf("关闭内核失败：%v", err)
 		}
 	}()
@@ -102,9 +98,17 @@ func run(ctx context.Context, quit func()) error {
 		return err
 	}
 	if !hasTray {
+		d.application.BetweenFrames = ctx.Err
 		stopWake := context.AfterFunc(ctx, app.RequestRender)
 		defer stopWake()
 		return d.application.Run()
+	}
+	d.updateMenu()
+	d.application.BetweenFrames = func() error {
+		if d.session.Engine.RoutingRevision() != d.menuRevision {
+			d.updateMenu()
+		}
+		return ctx.Err()
 	}
 	// BetweenFrames is not called while the tray has no window.
 	stopWake := context.AfterFunc(ctx, d.tray.Quit)
@@ -150,24 +154,6 @@ func (d *desktopApp) addWindow(app *onix.App) error {
 	// Drop temporary config and module-loading buffers before going idle.
 	debug.FreeOSMemory()
 	return nil
-}
-
-func (d *desktopApp) menu(open bool) []systray.Item {
-	label := "显示主窗口"
-	if open {
-		label = "关闭主窗口"
-	}
-	return []systray.Item{
-		{Label: label, Action: d.toggleWindow},
-		{Separator: true},
-		{Label: "退出 GClash", Action: d.tray.Quit},
-	}
-}
-
-func (d *desktopApp) updateMenu() {
-	if err := d.tray.SetMenu(d.menu(d.window != nil)); err != nil {
-		log.Printf("更新托盘菜单失败：%v", err)
-	}
 }
 
 func (d *desktopApp) toggleWindow() {

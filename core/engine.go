@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -32,6 +33,7 @@ const (
 type Engine struct {
 	// lifecycleMu serializes changes to the child process and system proxy.
 	lifecycleMu     sync.Mutex
+	routingRevision atomic.Uint64
 	lifecycle       context.Context
 	cancelLifecycle context.CancelFunc
 
@@ -442,6 +444,10 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, erro
 	return runtimeConfig{text: builder.String(), routingStart: routingStart}, nil
 }
 
+// RoutingRevision lets the tray skip fetching selectors on unchanged frames.
+// Publish after a routing operation, including any rollback, has finished.
+func (e *Engine) RoutingRevision() uint64 { return e.routingRevision.Load() }
+
 // SelectorGroups lists the picker's groups for the current mode. Prefer the
 // live members and choices, and fall back to the saved configuration offline.
 func (e *Engine) SelectorGroups(state State) []CoreProxy {
@@ -753,6 +759,7 @@ func (e *Engine) apply() error {
 }
 
 func (e *Engine) applyConfig(settings Settings) error {
+	defer e.routingRevision.Add(1)
 	if err := e.lifecycle.Err(); err != nil {
 		return err
 	}
@@ -929,6 +936,7 @@ func onOffText(enabled bool) string {
 func (e *Engine) SetMode(mode Mode) error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
+	defer e.routingRevision.Add(1)
 	client := e.Client()
 	previous := e.store.SettingsSnapshot().Mode
 	if err := e.store.SetMode(mode); err != nil {
@@ -1002,6 +1010,7 @@ type selectorChoice struct{ group, name string }
 func (e *Engine) SelectGroup(group, name string) error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
+	defer e.routingRevision.Add(1)
 	if group == "" {
 		group = GroupName
 	}
