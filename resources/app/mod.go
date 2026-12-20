@@ -22,6 +22,7 @@ import (
 
 	"gclash/core"
 	"gclash/internal/autostart"
+	"gclash/internal/desktop"
 	"gclash/internal/emoji"
 
 	"github.com/onix-engine/onix/input"
@@ -49,6 +50,7 @@ type subscriptionRefreshButton struct {
 
 // Mod owns the UI state of one GClash window.
 type Mod struct {
+	session     *desktop.Session
 	store       *core.Store
 	engine      *core.Engine
 	ratePlot    ratePlot
@@ -110,14 +112,7 @@ type Mod struct {
 	setIPv6      bool
 	setUnified   bool
 	networkDraft networkSettingsDraft
-	tunResult    chan error
-	tunProgress  string
 	wakeTun      func()
-
-	coreVersion string
-	// installing is set while the core is being downloaded; Update polls the
-	// installer so the progress bar keeps moving without blocking a frame.
-	installing bool
 
 	// currentView is the visible page, used to skip work for hidden views.
 	currentView string
@@ -151,15 +146,10 @@ type Mod struct {
 	// group label, so a collapse survives a redraw.
 	collapsed map[string]bool
 
-	mu             sync.Mutex
-	lastTick       time.Time
-	lastAutoUpdate time.Time
+	mu       sync.Mutex
+	lastTick time.Time
 
-	// fetchResults carries background subscription refreshes back to Update,
-	// so network work never blocks the render loop.
-	fetchResults               chan fetchResult
 	subscriptionRefreshButtons map[string]subscriptionRefreshButton
-	installResults             chan installResult
 	testResults                chan nodeTestResult
 	testProgress               chan [2]int
 }
@@ -167,10 +157,6 @@ type Mod struct {
 type nodeTestResult struct {
 	values map[string]int64
 	err    error
-}
-
-type installResult struct {
-	err error
 }
 
 type dnsResult struct {
@@ -205,13 +191,6 @@ type ruleSourceResult struct {
 	err    error
 }
 
-// fetchResult reports one finished subscription refresh.
-type fetchResult struct {
-	name  string
-	nodes int
-	err   error
-}
-
 // AutoInstallEnv disables the automatic core download when set to "0".
 const AutoInstallEnv = "GCLASH_NO_AUTO_INSTALL"
 
@@ -240,25 +219,22 @@ func (m *Mod) Install(c *module.Context) error {
 		return err
 	}
 	m.document = document
-	if err := m.initTitlebar(c.Host()); err != nil {
-		return err
-	}
-	store, err := core.Open("")
+	m.session, err = desktop.Attach()
 	if err != nil {
 		return err
 	}
-	m.store = store
-	m.engine = core.NewEngine(store)
+	m.store, m.engine = m.session.Store, m.session.Engine
+	if err := m.initTitlebar(c.Host()); err != nil {
+		return err
+	}
 	if host := c.Host(); host != nil {
 		m.wakeTun = host.RequestRender
 	}
-	m.settings = store.SettingsSnapshot()
+	m.settings = m.store.SettingsSnapshot()
 	m.applySettingsDraft(m.settings)
 	m.restoreUI()
 
-	m.fetchResults = make(chan fetchResult, 8)
 	m.subscriptionRefreshButtons = make(map[string]subscriptionRefreshButton)
-	m.installResults = make(chan installResult, 1)
 	m.testResults = make(chan nodeTestResult, 1)
 	m.dnsResults = make(chan dnsResult, 1)
 	m.ruleSourceResults = make(chan ruleSourceResult, 4)
@@ -293,29 +269,31 @@ func (m *Mod) Install(c *module.Context) error {
 		}
 		m.templates[id] = option
 	}
-	// The core is a separate executable, so its version comes from the
-	// binary itself. A missing core must not stop the window from opening.
-	if version, err := m.engine.DetectVersion(); err == nil {
-		m.coreVersion = version
-	} else {
-		m.setStatus(err.Error())
+	if !m.session.Started {
+		// Reuse the detected version when reopening the UI.
+		if version, err := m.engine.DetectVersion(); err == nil {
+			m.session.CoreVersion = version
+		} else {
+			m.setStatus(err.Error())
+		}
 	}
 	m.initAppUpdate(c)
 	m.renderCoreVersion()
 	if node, ok := document.FindByID("config-path"); ok {
-		node.SetText(emoji.Display("配置：" + store.Path()))
+		node.SetText(emoji.Display("配置：" + m.store.Path()))
 	}
 	m.showView("overview")
 
-	// Bring the core up immediately so the first window already shows state.
-	applyErr := m.engine.Apply()
-	if applyErr != nil {
-		m.setStatus("内核启动失败：" + applyErr.Error())
-	}
-	// A missing core is installed automatically: the window stays usable and
-	// the download progress is rendered in the banner and the settings card.
-	if m.engine.Enabled && m.engine.MissingCore() && os.Getenv(AutoInstallEnv) != "0" {
-		m.installCore()
+	// Reopening the UI must not reload mihomo or interrupt active connections.
+	if !m.session.Started {
+		m.session.Started = true
+		if err := m.engine.Apply(); err != nil {
+			m.setStatus("内核启动失败：" + err.Error())
+		}
+		if m.engine.Enabled && m.engine.MissingCore() && os.Getenv(AutoInstallEnv) != "0" {
+			m.installCore()
+		}
+		go m.session.RefreshSources()
 	}
 	m.renderCoreInstall()
 	m.renderAll()
@@ -340,18 +318,18 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 	rulesChanged := false
 	m.pollRulePointer(c)
 	m.pollNodePointer(c)
-	for len(m.fetchResults) > 0 {
-		result := <-m.fetchResults
+	for len(m.session.FetchResults) > 0 {
+		result := <-m.session.FetchResults
 		drained = true
 		rulesChanged = true
-		if result.err != nil {
-			m.setStatus("订阅更新失败：" + result.err.Error())
+		if result.Err != nil {
+			m.setStatus("订阅更新失败：" + result.Err.Error())
 			continue
 		}
-		m.setStatus(fmt.Sprintf("%s 更新完成，共 %d 个节点", result.name, result.nodes))
+		m.setStatus(fmt.Sprintf("%s 更新完成，共 %d 个节点", result.Name, result.Nodes))
 	}
-	for len(m.installResults) > 0 {
-		m.finishInstall(<-m.installResults)
+	for len(m.session.InstallResults) > 0 {
+		m.finishInstall(<-m.session.InstallResults)
 		drained = true
 	}
 	if len(m.testProgress) > 0 {
@@ -395,7 +373,7 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 	if m.testing {
 		m.tickTesting()
 	}
-	if m.installing {
+	if m.session.Installing {
 		m.renderCoreInstall()
 	}
 	m.refreshLogs()
@@ -414,16 +392,6 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 	m.mu.Unlock()
 	go m.engine.RefreshStats()
 	m.refreshStatus()
-	if time.Since(m.lastAutoUpdate) >= time.Minute {
-		m.lastAutoUpdate = time.Now()
-		go func() {
-			updated, failed := m.engine.RefreshDueSubscriptions(time.Now())
-			ruleUpdated, ruleFailed := m.engine.RefreshDueRuleSources(time.Now())
-			if updated+failed+ruleUpdated+ruleFailed > 0 {
-				m.fetchResults <- fetchResult{name: "自动更新", nodes: updated + ruleUpdated, err: nil}
-			}
-		}()
-	}
 	return nil
 }
 
@@ -431,6 +399,18 @@ func (m *Mod) initTitlebar(host *module.Host) error {
 	bar, ok := m.document.FindByID("titlebar")
 	if !ok {
 		return errors.New("gclash: missing titlebar")
+	}
+	if m.session.MinimizeOnClose {
+		// Without a tray the taskbar is the only way to restore the window.
+		if host != nil && host.OnCloseRequested != nil && host.Minimize != nil {
+			host.OnCloseRequested(func() bool {
+				host.Minimize()
+				return false
+			})
+		}
+		if button, ok := m.document.FindByID("app-quit"); ok {
+			button.SetHidden(false)
+		}
 	}
 	if runtime.GOOS == "darwin" {
 		// Onix keeps the native traffic lights over the full-size content view.
@@ -450,7 +430,7 @@ func (m *Mod) initTitlebar(host *module.Host) error {
 	return nil
 }
 
-// Destroy stops the core and removes system side effects.
+// Destroy releases window resources. The desktop owns the running core.
 func (m *Mod) Destroy(c *module.Context) error {
 	if host := c.Host(); host != nil && host.SetWindowDragRegion != nil {
 		host.SetWindowDragRegion(nil)
@@ -462,8 +442,8 @@ func (m *Mod) Destroy(c *module.Context) error {
 		m.testCancel()
 	}
 	var err error
-	if m.engine != nil {
-		err = m.engine.Shutdown()
+	if m.session != nil {
+		err = m.session.Detach()
 	}
 	if m.testDone != nil {
 		<-m.testDone
@@ -492,6 +472,11 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 				action = host.ToggleMaximize
 			case "window-close":
 				action = host.RequestClose
+				if m.session.MinimizeOnClose {
+					action = host.Minimize
+				}
+			case "app-quit":
+				action = m.session.Quit
 			}
 			if action != nil {
 				action()
@@ -600,7 +585,7 @@ func (m *Mod) onClick(id string) error {
 		m.openNetworkSettings("sysproxy")
 		return nil
 	case "open-tun-settings":
-		if m.tunResult == nil {
+		if m.session.TunResult == nil {
 			m.openNetworkSettings("tun")
 		}
 		return nil
@@ -1176,7 +1161,7 @@ func (m *Mod) persistUI() {
 }
 
 func (m *Mod) setTunStack(stack string) {
-	if m.tunResult != nil || m.settings.TunStackOrDefault() == stack {
+	if m.session.TunResult != nil || m.settings.TunStackOrDefault() == stack {
 		return
 	}
 	if err := m.engine.SetTunOptions(stack, nil); err != nil {
@@ -1791,7 +1776,7 @@ func (m *Mod) startRefresh(sub core.Subscription) {
 		defer cancel()
 		nodes, err := m.engine.RefreshSubscription(ctx, sub.ID)
 		select {
-		case m.fetchResults <- fetchResult{name: subDisplayName(refreshedSubscription(m.store, sub.ID, sub)), nodes: len(nodes), err: err}:
+		case m.session.FetchResults <- desktop.FetchResult{Name: subDisplayName(refreshedSubscription(m.store, sub.ID, sub)), Nodes: len(nodes), Err: err}:
 		default:
 		}
 	}()
@@ -2141,33 +2126,18 @@ func (m *Mod) updateAutostart(toggle bool) {
 // installCore starts the automatic download of a core build for this platform.
 // It runs in the background: Update polls the installer and renders progress.
 func (m *Mod) installCore() {
-	if m.installing {
+	if !m.session.StartInstall() {
 		return
 	}
-	installer := m.engine.Installer()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	if !installer.Start(ctx) {
-		cancel()
-		return
-	}
-	m.installing = true
 	m.setStatus("正在下载 mihomo 内核…")
-	go func() {
-		defer cancel()
-		err := installer.Wait(ctx)
-		select {
-		case m.installResults <- installResult{err: err}:
-		default:
-		}
-	}()
 	m.renderCoreInstall()
 }
 
-// finishInstall applies the freshly installed core.
-func (m *Mod) finishInstall(result installResult) {
-	m.installing = false
-	if result.err != nil {
-		m.setStatus("内核安装失败：" + result.err.Error())
+// finishInstall displays the result in the current window.
+func (m *Mod) finishInstall(result desktop.InstallResult) {
+	m.session.Installing = false
+	if result.Err != nil {
+		m.setStatus("内核安装失败：" + result.Err.Error())
 		m.renderCoreInstall()
 		return
 	}
@@ -2176,12 +2146,12 @@ func (m *Mod) finishInstall(result installResult) {
 		m.renderCoreInstall()
 		return
 	}
-	if version, err := m.engine.DetectVersion(); err == nil {
-		m.coreVersion = version
+	if result.Version != "" {
+		m.session.CoreVersion = result.Version
 	}
 	m.renderCoreVersion()
-	if err := m.engine.Apply(); err != nil {
-		m.setStatus("内核已安装，但启动失败：" + err.Error())
+	if result.ApplyErr != nil {
+		m.setStatus("内核已安装，但启动失败：" + result.ApplyErr.Error())
 		m.renderCoreInstall()
 		return
 	}
@@ -2198,7 +2168,7 @@ func (m *Mod) finishInstall(result installResult) {
 // install button state.
 func (m *Mod) renderCoreInstall() {
 	state := m.engine.Installer().Status()
-	visible := m.installing || state.Failed
+	visible := m.session.Installing || state.Failed
 	if node, ok := m.document.FindByID("core-progress-box"); ok {
 		node.SetHidden(!visible)
 	}
@@ -2234,7 +2204,7 @@ func (m *Mod) renderCoreInstall() {
 	}
 	if node, ok := m.document.FindByID("core-banner-text"); ok {
 		switch {
-		case m.installing:
+		case m.session.Installing:
 			node.SetText("正在下载 mihomo 内核 " + platformLabel() + "：" + progressText(state))
 		case state.Failed:
 			node.SetText(emoji.Display("内核安装失败：" + state.Message))
@@ -2248,7 +2218,7 @@ func (m *Mod) renderCoreInstall() {
 			continue
 		}
 		switch {
-		case m.installing:
+		case m.session.Installing:
 			node.SetText("下载中…")
 			node.SetAttribute("class", "ghost")
 		case state.Failed:
@@ -2507,7 +2477,7 @@ func (m *Mod) renderTraffic() {
 
 // renderCoreVersion writes the engine label in the sidebar.
 func (m *Mod) renderCoreVersion() {
-	version := m.coreVersion
+	version := m.session.CoreVersion
 	if live := m.engine.RuntimeVersion(); live != "" {
 		version = live
 	}
@@ -2520,12 +2490,12 @@ func (m *Mod) renderCoreVersion() {
 func (m *Mod) redetectCore() {
 	version, err := m.engine.DetectVersion()
 	if err != nil {
-		m.coreVersion = ""
+		m.session.CoreVersion = ""
 		m.renderCoreVersion()
 		m.setStatus(err.Error())
 		return
 	}
-	m.coreVersion = version
+	m.session.CoreVersion = version
 	m.renderCoreVersion()
 	m.setStatus("已检测到 mihomo 内核 " + version)
 }
@@ -3317,7 +3287,7 @@ func (m *Mod) refreshStatus() {
 	set("total-traffic", "↑ "+formatBytes(status.UploadTotal)+" · ↓ "+formatBytes(status.DownloadTotal))
 	dotClass, text := "dot", "未启动"
 	switch {
-	case m.installing:
+	case m.session.Installing:
 		dotClass, text = "dot warn", "安装内核中"
 	case status.Error != "":
 		dotClass, text = "dot warn", "内核异常"
@@ -3337,6 +3307,8 @@ func (m *Mod) refreshStatus() {
 	}
 	m.renderCoreVersion()
 	switch {
+	case m.session.Installing:
+		set("core-hint", "正在安装 mihomo 内核…")
 	case status.Error != "":
 		set("core-hint", status.Error)
 	case status.Running:

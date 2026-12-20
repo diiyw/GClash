@@ -31,18 +31,18 @@ type updateEvent struct {
 }
 
 type appUpdate struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	events      chan updateEvent
-	wake        func()
-	closeWindow func()
-	phase       updatePhase
-	release     *core.AppRelease
-	path        string
-	percent     int
-	message     string
-	dismissed   bool
-	nextCheck   time.Time
+	ctx       context.Context
+	cancel    context.CancelFunc
+	events    chan updateEvent
+	wake      func()
+	quit      func()
+	phase     updatePhase
+	release   *core.AppRelease
+	path      string
+	percent   int
+	message   string
+	dismissed bool
+	nextCheck time.Time
 }
 
 func (m *Mod) initAppUpdate(c *module.Context) {
@@ -51,7 +51,10 @@ func (m *Mod) initAppUpdate(c *module.Context) {
 	u.events = make(chan updateEvent, 4)
 	if host := c.Host(); host != nil {
 		u.wake = host.RequestRender
-		u.closeWindow = host.RequestClose
+		u.quit = m.session.Quit
+		if u.quit == nil {
+			u.quit = host.RequestClose
+		}
 		m.checkAppUpdate()
 	}
 	if node, ok := m.document.FindByID("app-version"); ok {
@@ -138,7 +141,7 @@ func (m *Mod) pollAppUpdate() {
 				u.phase = updateReady
 				u.message = "无法打开安装包：" + err.Error()
 			} else {
-				u.closeWindow()
+				u.quit()
 			}
 		}
 	}
@@ -171,7 +174,7 @@ func (m *Mod) appUpdateAction(id string) {
 				u.send(updateEvent{path: path, err: err})
 			}(u.release)
 		case updateReady:
-			if u.closeWindow == nil {
+			if u.quit == nil {
 				return
 			}
 			u.phase = updateInstalling

@@ -17,11 +17,11 @@ func (m *Mod) manageTunComponent() {
 // Authorization can take several minutes. Only the UI thread touches DOM
 // state and duplicate clicks must never produce a second prompt.
 func (m *Mod) runTunAction(progress string, action func() error) {
-	if m.tunResult != nil {
+	if m.session.TunResult != nil {
 		return
 	}
 	done := make(chan error, 1)
-	m.tunResult, m.tunProgress = done, progress
+	m.session.TunResult, m.session.TunProgress = done, progress
 	m.setOverviewProxyError("")
 	m.renderTunStatus(m.engine.Snapshot())
 	wake := m.wakeTun
@@ -35,8 +35,8 @@ func (m *Mod) runTunAction(progress string, action func() error) {
 
 func (m *Mod) pollTunAction() {
 	select {
-	case err := <-m.tunResult:
-		m.tunResult, m.tunProgress = nil, ""
+	case err := <-m.session.TunResult:
+		m.session.TunResult, m.session.TunProgress = nil, ""
 		if err != nil {
 			m.engine.Log("error", "TUN：%v", err)
 			m.setOverviewProxyError(err.Error())
@@ -71,12 +71,12 @@ func (m *Mod) renderTunStatus(status core.Status) {
 	if component.Supported {
 		for _, id := range []string{"tun-component", "toggle-tun", "open-tun-settings", "tun-stack"} {
 			if node, ok := m.document.FindByID(id); ok {
-				setDisabled(node, m.tunResult != nil)
+				setDisabled(node, m.session.TunResult != nil)
 			}
 		}
 	}
 	if node, ok := m.document.FindByID("tun-hint"); ok {
-		node.SetText(tunHint(component, status, m.settings.Tun, m.tunProgress))
+		node.SetText(tunHint(component, status, m.settings.Tun, m.session.TunProgress))
 	}
 }
 

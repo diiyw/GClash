@@ -78,6 +78,18 @@ func TestWindowTitlebar(t *testing.T) {
 			if !ok || button.X != right || button.Y != 0 || button.Height > bar.Height {
 				t.Fatalf("%s does not follow the drag area at width %g: %+v", id, width, button)
 			}
+			control, ok := htmlui.ControlByID(world, page, id)
+			if !ok || !htmlui.SetControlHover(world, control, true) {
+				t.Fatalf("could not hover %s", id)
+			}
+			if err := htmlui.Sync(world); err != nil {
+				t.Fatal(err)
+			}
+			control, _ = htmlui.ControlByID(world, page, id)
+			sprite, ok := world.Get[scene.Sprite2D](control)
+			if !ok || sprite.Shape.Radius != 0 {
+				t.Fatalf("%s hover must have a square background, got %+v", id, sprite.Shape)
+			}
 			right += button.Width
 		}
 		if right != width {

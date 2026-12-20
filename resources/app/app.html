@@ -26,7 +26,7 @@ button { border: 0; border-color: transparent; background: transparent; cursor: 
 .titlebar[data-native-buttons] .window-controls { display: none; }
 #titlebar-drag { flex: 1; }
 .window-controls { display: flex; flex-shrink: 0; }
-.window-controls button { display: flex; align-items: center; justify-content: center; width: 46px; height: 100%; cursor: default; }
+.window-controls button { display: flex; align-items: center; justify-content: center; width: 46px; height: 100%; border-radius: 0; cursor: default; }
 .window-controls button:focus-visible { outline-offset: -3px; }
 .window-controls button:hover { background: #e3eaf2; }
 .window-controls button:active { background: #d5e0ee; }
@@ -934,7 +934,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <section id="view-settings" class="view" hidden>
       <div class="view-head">
         <div><h1>设置</h1><p class="sub">启动、外观与网络配置</p></div>
-        <div class="row"><button id="set-save" class="primary">保存并应用</button></div>
+        <div class="row"><button id="app-quit" class="ghost" hidden>退出 GClash</button><button id="set-save" class="primary">保存并应用</button></div>
       </div>
       <div class="card">
         <div class="row"><h2 style="margin:0">GClash 更新</h2><span id="app-version" class="status-line"></span><span class="spacer"></span><button id="app-update-check" class="ghost">检查更新</button></div>
