@@ -12,9 +12,51 @@ import (
 	"gclash/core"
 	"gclash/internal/desktop"
 
+	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/systray"
+	"github.com/onix-engine/onix/text"
 	htmlui "github.com/onix-engine/onix/ui/html"
+	"github.com/onix-engine/onix/window/codec/svg"
 )
+
+type menuBarIconSize struct{}
+
+func (menuBarIconSize) SVGIconSize() (int, int) { return 36, 36 }
+
+func TestMenuBarTemplateIcon(t *testing.T) {
+	icon, err := (svg.Decoder[menuBarIconSize]{}).DecodeIcon(trayTemplateIcon)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// AppKit tints the alpha mask. Check both the open G and the separate dot.
+	for _, p := range []struct {
+		x, y   int
+		filled bool
+	}{{2, 18, false}, {5, 18, true}, {11, 18, false}, {30, 7, true}, {30, 12, false}} {
+		_, _, _, a := icon.At(p.x, p.y).RGBA()
+		if (a >= 0x8000) != p.filled {
+			t.Errorf("unexpected alpha %d at (%d, %d)", a, p.x, p.y)
+		}
+	}
+}
+
+func TestWindowMenuActionsDoNotToggleAfterReopen(t *testing.T) {
+	var d desktopApp
+	show := d.menu(false)[0]
+	// A Dock reopen wins the race with a previously queued tray click.
+	existing := &onix.App{}
+	d.window = existing
+	show.Action()
+	if d.window != existing {
+		t.Fatal("a second show request replaced the open window")
+	}
+	closeItem := d.menu(true)[0]
+	d.window = nil
+	closeItem.Action()
+	if d.window != nil {
+		t.Fatal("a late close request reopened the window")
+	}
+}
 
 func TestDesktopKeepsEngineAcrossWindows(t *testing.T) {
 	home := t.TempDir()
@@ -29,6 +71,14 @@ func TestDesktopKeepsEngineAcrossWindows(t *testing.T) {
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
+	cache := text.DefaultFont().GlyphCache(16, 72)
+	if !cache.Glyph('A').Visible() {
+		t.Fatal("missing initial glyph")
+	}
+	releaseWindowCaches()
+	if cache.AtlasCount() != 0 {
+		t.Fatal("tray-only mode retained the closed window's glyph atlas")
+	}
 	// Apply writes the runtime config even when the test disables mihomo.
 	// Reopening the window must not apply it again or restart the proxy.
 	config := filepath.Join(home, "config.yaml")
@@ -36,6 +86,9 @@ func TestDesktopKeepsEngineAcrossWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, second := openUI(t)
+	if fresh := text.DefaultFont().GlyphCache(16, 72); fresh == cache || !fresh.Glyph('A').Visible() {
+		t.Fatal("reopened window did not recreate its glyph atlas")
+	}
 	if _, err := os.Stat(config); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("reopening the UI regenerated the core config: %v", err)
 	}
@@ -88,9 +141,14 @@ func TestTrayShortcuts(t *testing.T) {
 	if !item("系统代理").Checked || !s.Engine.Snapshot().SystemProxy {
 		t.Fatal("tray did not enable system proxy")
 	}
+	item("切换节点", "默认出口", "手动").Action()
+	if s.Store.SettingsSnapshot().Selected != "手动" || !item("切换节点", "默认出口", "手动").Checked {
+		t.Fatal("tray did not update the default selector")
+	}
 	item("切换节点", "国内网站", "日本").Action()
-	if !item("切换节点", "国内网站", "日本").Checked {
-		t.Fatal("missing checkmark for selected node")
+	if !item("切换节点", "国内网站", "日本").Checked || item("切换节点", "默认出口", "日本").Checked ||
+		!item("切换节点", "默认出口", "手动").Checked {
+		t.Fatal("tray checkmarks should be independent for nodes in multiple groups")
 	}
 	settleUI(t, rt, world, 1)
 	if overviewControlValue(t, world, "overview-group") != "国内网站" ||
@@ -114,6 +172,10 @@ func TestTrayShortcuts(t *testing.T) {
 		t.Fatal(err)
 	}
 	item("代理模式", "全局").Action()
+	item("切换节点", "默认出口").Action()
+	if s.Store.SettingsSnapshot().GroupSelections[core.GlobalModeGroup] != core.GroupName || !item("切换节点", "默认出口").Checked {
+		t.Fatal("global mode did not select the underlying default group")
+	}
 	item("切换节点", "美国").Action()
 	if !item("代理模式", "全局").Checked || !item("切换节点", "美国").Checked {
 		t.Fatal("global mode did not update without a window")
@@ -133,20 +195,24 @@ func TestTrayLargeSelector(t *testing.T) {
 	}
 	group.Now = group.All[37]
 	d := &desktopApp{}
-	pages := d.nodeMenu([]core.CoreProxy{group})
-	if len(pages) != 3 || !pages[1].Checked {
-		t.Fatal("missing pages or selected page")
-	}
-	index := 0
-	for _, page := range pages {
-		for _, it := range page.Submenu {
-			if it.Label != group.All[index] || it.Checked != (it.Label == group.Now) || it.Action == nil {
-				t.Fatalf("invalid menu member %d: %+v", index, it)
+	checkMembers := func(items []systray.Item, current string) {
+		t.Helper()
+		if len(items) != len(group.All) {
+			t.Fatalf("got %d of %d nodes", len(items), len(group.All))
+		}
+		for i, it := range items {
+			if it.Label != group.All[i] || it.Checked != (it.Label == current) || it.Disabled || it.Action == nil || len(it.Submenu) != 0 {
+				t.Fatalf("invalid menu member %d: %+v", i, it)
 			}
-			index++
 		}
 	}
-	if index != len(group.All) {
-		t.Fatalf("got %d of %d nodes", index, len(group.All))
+	checkMembers(d.nodeMenu([]core.CoreProxy{group}), group.Now)
+
+	other := core.CoreProxy{Name: "节点选择", All: group.All, Now: "已移除"}
+	items := d.nodeMenu([]core.CoreProxy{group, other})
+	if len(items) != 2 || items[0].Label != "默认出口" || items[1].Label != "节点选择" || items[0].Disabled || items[1].Disabled {
+		t.Fatal("expected separate submenus for both selectors")
 	}
+	checkMembers(items[0].Submenu, group.Now)
+	checkMembers(items[1].Submenu, other.All[0])
 }

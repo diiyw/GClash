@@ -68,12 +68,13 @@ static CGGlyph emojiGlyph(CFDictionaryRef attrs, const char *bytes, CFIndex leng
 import "C"
 
 import (
+	"runtime"
 	"unsafe"
 
 	"github.com/onix-engine/onix/font"
 )
 
-// The Core Text attributes live as long as the shared UI font.
+// The Core Text attributes live as long as the emoji face.
 func platformFont() (*font.Face, shapeFunc) {
 	var path [4096]C.char
 	attrs := C.emojiAttributes(&path[0], C.size_t(len(path)))
@@ -96,7 +97,10 @@ func platformFont() (*font.Face, shapeFunc) {
 		C.CFRelease(C.CFTypeRef(attrs))
 		return nil, nil
 	}
+	runtime.AddCleanup(face, func(a C.CFDictionaryRef) { C.CFRelease(C.CFTypeRef(a)) }, attrs)
 	return face, func(cluster string) uint16 {
-		return uint16(C.emojiGlyph(attrs, (*C.char)(unsafe.Pointer(unsafe.StringData(cluster))), C.CFIndex(len(cluster))))
+		id := uint16(C.emojiGlyph(attrs, (*C.char)(unsafe.Pointer(unsafe.StringData(cluster))), C.CFIndex(len(cluster))))
+		runtime.KeepAlive(face)
+		return id
 	}
 }

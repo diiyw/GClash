@@ -330,6 +330,9 @@ func TestRuleDialogUI(t *testing.T) {
 	if got := serialize(t, world, page, "rule-dialog"); strings.Contains(got, "hidden=\"true\"") {
 		t.Fatalf("rule dialog did not open: %q", got)
 	}
+	if got := serialize(t, world, page, "rule-policy"); !strings.Contains(got, ">默认出口</option>") || strings.Contains(got, "GCLASH") {
+		t.Fatalf("default policy was not labeled: %s", got)
+	}
 	overlay, ok := boundsOf(world, page, "rule-dialog")
 	if !ok || overlay.X != 0 || overlay.Y != 0 || overlay.Width != 1100 || overlay.Height != 720 {
 		t.Fatalf("dialog overlay must cover the window, including the sidebar: %+v", overlay)
@@ -386,6 +389,20 @@ func TestRuleDialogUI(t *testing.T) {
 	click("extrarule-del-0")
 	if got := len(readState(t).Settings.ExtraRules); got != 0 {
 		t.Fatalf("extra rule was not deleted: %d", got)
+	}
+	click("rule-add")
+	change("rule-content", "proxy.example")
+	change("rule-policy", "2")
+	click("rule-dialog-save")
+	if got := readState(t).Settings.ExtraRules; !slices.Equal(got, []string{"DOMAIN-SUFFIX,proxy.example,GCLASH"}) {
+		t.Fatalf("default policy was not saved with its internal name: %v", got)
+	}
+	for _, query := range []string{"默认出口", "GCLASH"} {
+		change("rule-search", query)
+		got := serialize(t, world, page, "rule-list")
+		if !strings.Contains(got, ">proxy.example,默认出口</td>") || !strings.Contains(got, `title="MATCH,默认出口"`) || strings.Contains(got, "GCLASH") {
+			t.Fatalf("wrong default policies for %q: %s", query, got)
+		}
 	}
 }
 
@@ -1929,6 +1946,9 @@ func TestNodeCardClickSwitchesNode(t *testing.T) {
 	settleUI(t, rt, world, 3)
 	if selected := readState(t).Settings.Selected; selected != "日本" {
 		t.Fatalf("clicking the card selected %q", selected)
+	}
+	if !strings.Contains(markup, "点击将 默认出口 切换到 日本") || !strings.Contains(serialize(t, world, page, "node-status"), "默认出口 已切换到 日本") {
+		t.Fatal("node tooltip or selection status is missing the default group label")
 	}
 	// Without a core the persisted selection provides the highlight.
 	if strings.Contains(serialize(t, world, page, "node-groups"), "del-btn") {

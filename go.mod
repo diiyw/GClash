@@ -8,7 +8,7 @@ require (
 	github.com/go-text/typesetting v0.3.5
 	github.com/metacubex/sing v0.5.8
 	github.com/metacubex/sing-tun v0.4.28
-	github.com/onix-engine/onix v0.18.0
+	github.com/onix-engine/onix v0.22.0
 	github.com/sagernet/netlink v0.0.0-20240612041022-b9a21c07ac6a
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/mod v0.43.0

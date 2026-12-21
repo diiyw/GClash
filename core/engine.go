@@ -27,6 +27,15 @@ const (
 	GlobalModeGroup = "GLOBAL"
 )
 
+// ProxyLabel returns the user-facing name of an outbound. The controller,
+// routing rules and saved selections always use the original name.
+func ProxyLabel(name string) string {
+	if name == GroupName {
+		return "默认出口"
+	}
+	return name
+}
+
 // Engine starts and controls the mihomo process. The GUI never links the core:
 // configuration is written to a YAML file, mihomo is spawned as a child
 // process, and every runtime operation goes through its RESTful API.
@@ -37,20 +46,20 @@ type Engine struct {
 	lifecycle       context.Context
 	cancelLifecycle context.CancelFunc
 
-	mu        sync.RWMutex
-	store     *Store
-	config    runtimeConfig
-	configAt  string
-	binary    string
-	logPath   string
-	proc      *process
-	version   string
-	lastError string
-	proxy     *sysProxyState
-	client    *Client
-	status    CoreStatus
-	install   *Installer
-	refreshes map[string]subscriptionRefresh
+	mu             sync.RWMutex
+	store          *Store
+	downloadConfig string
+	configAt       string
+	binary         string
+	logPath        string
+	proc           *process
+	version        string
+	lastError      string
+	proxy          *sysProxyState
+	client         *Client
+	status         CoreStatus
+	install        *Installer
+	refreshes      map[string]subscriptionRefresh
 	// streamCancel stops the /traffic, /memory, /logs and /connections
 	// subscriptions of the running core.
 	streamCancel     context.CancelFunc
@@ -196,11 +205,15 @@ func NewEngine(store *Store) *Engine {
 	return engine
 }
 
-// Config renders the currently active YAML configuration.
+// Config reads the generated YAML on demand instead of retaining its rules.
 func (e *Engine) Config() string {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.config.text
+	data, err := os.ReadFile(e.configAt)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 // ConfigPath reports the generated configuration file handed to the core.
@@ -295,8 +308,7 @@ func BuildConfig(state State) (string, error) {
 	return config.text, err
 }
 
-// The download probe uses the applied configuration up to the routing
-// section. Keep its byte offset so the two views share one string.
+// Only the part before the routing section is needed by download probes.
 type runtimeConfig struct {
 	text         string
 	routingStart int
@@ -414,15 +426,10 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, erro
 			providers[alias] = provider
 		}
 	}
-	if len(providers) != 0 {
-		encoder := yaml.NewEncoder(&builder)
-		encoder.SetIndent(2)
-		if err := encoder.Encode(map[string]any{"rule-providers": providers}); err != nil {
-			return runtimeConfig{}, fmt.Errorf("gclash: encode rule providers: %w", err)
-		}
+	if err := writeRuleProviders(&builder, providers); err != nil {
+		return runtimeConfig{}, fmt.Errorf("gclash: encode rule providers: %w", err)
 	}
-	// The rules are a flat sequence of strings. Write double-quoted YAML
-	// scalars directly to avoid building an encoder event for every rule.
+	// Flat lists avoid allocating a YAML encoder event per rule.
 	builder.Grow(size)
 	builder.WriteString("rules:\n")
 	var quoted []byte
@@ -847,17 +854,26 @@ func (e *Engine) writeRuntimeConfig(state State) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(e.store.Dir(), "config.yaml")
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// A newly launched core may still be reading the previous version
+	// when a settings update writes another one. Publish only complete files.
+	file, err := os.CreateTemp(e.store.Dir(), ".config-*.tmp")
 	if err != nil {
 		return "", err
 	}
 	_, writeErr := file.WriteString(config.text)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(file.Name())
 		return "", err
 	}
 	e.mu.Lock()
-	e.config, e.configAt = config, path
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	if err := os.Rename(file.Name(), path); err != nil {
+		_ = os.Remove(file.Name())
+		return "", err
+	}
+	// A substring alone would pin all of the generated rule providers.
+	e.downloadConfig = strings.Clone(config.text[:config.routingStart])
+	e.configAt = path
 	return path, nil
 }
 
@@ -1051,7 +1067,7 @@ func (e *Engine) SelectGroup(group, name string) error {
 		for _, target := range changes {
 			proxy := proxies[target.group]
 			if !slices.Contains(proxy.All, target.name) {
-				return rollback(fmt.Errorf("分组 %s 中没有 %s", target.group, target.name))
+				return rollback(fmt.Errorf("分组 %s 中没有 %s", ProxyLabel(target.group), ProxyLabel(target.name)))
 			}
 			if proxy.Now == target.name {
 				continue
@@ -1069,7 +1085,7 @@ func (e *Engine) SelectGroup(group, name string) error {
 		}
 		for _, target := range changes {
 			if confirmed[target.group].Now != target.name {
-				return rollback(fmt.Errorf("内核未切换 %s 到 %s", target.group, target.name))
+				return rollback(fmt.Errorf("内核未切换 %s 到 %s", ProxyLabel(target.group), ProxyLabel(target.name)))
 			}
 		}
 	}
@@ -1098,7 +1114,7 @@ func readySelectors(ctx context.Context, client *Client, required string) (map[s
 			return proxies, err
 		}
 		if attempt == 20 {
-			return nil, fmt.Errorf("内核未加载分组 %s", required)
+			return nil, fmt.Errorf("内核未加载分组 %s", ProxyLabel(required))
 		}
 		select {
 		case <-ctx.Done():
@@ -1146,7 +1162,7 @@ func (e *Engine) selectGroups(parent context.Context, client *Client, settings S
 			continue
 		}
 		if !slices.Contains(selector.All, name) {
-			e.Log("warning", "分组 %s 的节点 %s 已不可用，保留当前选择", group, name)
+			e.Log("warning", "分组 %s 的节点 %s 已不可用，保留当前选择", ProxyLabel(group), ProxyLabel(name))
 			continue
 		}
 		if err := client.Select(ctx, group, name); err != nil && firstErr == nil {

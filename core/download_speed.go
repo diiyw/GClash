@@ -54,10 +54,10 @@ func (e *Engine) testDownloads(ctx context.Context, names []string, testURL stri
 	// Work from the running config and preserve selector choices used by
 	// dialer-proxy. The temporary selector only receives test downloads.
 	e.mu.RLock()
-	active := e.config
+	active := e.downloadConfig
 	e.mu.RUnlock()
 	var applied map[string]any
-	if err := yaml.Unmarshal([]byte(active.text[:active.routingStart]), &applied); err != nil {
+	if err := yaml.Unmarshal([]byte(active), &applied); err != nil {
 		return nil, err
 	}
 	groups, _ := applied["proxy-groups"].([]any)

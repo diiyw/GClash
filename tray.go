@@ -2,7 +2,6 @@ package main
 
 import (
 	_ "embed"
-	"fmt"
 	"log"
 	"slices"
 
@@ -14,14 +13,17 @@ import (
 //go:embed internal/desktop/tray.svg
 var trayIcon []byte
 
+//go:embed internal/desktop/tray-template.svg
+var trayTemplateIcon []byte
+
 type trayIconSize struct{}
 
 func (d *desktopApp) menu(open bool) []systray.Item {
-	label := "显示主窗口"
+	windowItem := systray.Item{Label: "显示主窗口", Action: d.showWindow}
 	if open {
-		label = "关闭主窗口"
+		windowItem = systray.Item{Label: "关闭主窗口", Action: d.closeWindow}
 	}
-	items := []systray.Item{{Label: label, Action: d.toggleWindow}, {Separator: true}}
+	items := []systray.Item{windowItem, {Separator: true}}
 	// The tray opens before the first window starts the engine.
 	if s := d.session; s != nil {
 		state := s.Store.NodeSnapshot()
@@ -65,7 +67,7 @@ func (d *desktopApp) nodeMenu(groups []core.CoreProxy) []systray.Item {
 		if len(groups) == 1 {
 			return members
 		}
-		items = append(items, systray.Item{Label: group.Name, Submenu: members, Disabled: len(members) == 0})
+		items = append(items, systray.Item{Label: core.ProxyLabel(group.Name), Submenu: members, Disabled: len(members) == 0})
 	}
 	return items
 }
@@ -75,29 +77,17 @@ func (d *desktopApp) memberMenu(group core.CoreProxy) []systray.Item {
 	if len(group.All) > 0 && !slices.Contains(group.All, current) {
 		current = group.All[0]
 	}
-	// Keep large subscriptions usable on short screens.
-	const pageSize = 24
-	var pages []systray.Item
-	for start := 0; start < len(group.All); start += pageSize {
-		end := min(start+pageSize, len(group.All))
-		items := make([]systray.Item, 0, end-start)
-		for _, name := range group.All[start:end] {
-			items = append(items, systray.Item{
-				Label: name, Checked: name == current,
-				Action: func() {
-					d.trayResult(group.Name, d.session.Engine.SelectGroup(group.Name, name))
-				},
-			})
-		}
-		if len(group.All) <= pageSize {
-			return items
-		}
-		pages = append(pages, systray.Item{
-			Label:   fmt.Sprintf("%d–%d  %s", start+1, end, group.All[start]),
-			Checked: slices.Contains(group.All[start:end], current), Submenu: items,
+	items := make([]systray.Item, 0, len(group.All))
+	groupName := group.Name
+	for _, name := range group.All {
+		items = append(items, systray.Item{
+			Label: core.ProxyLabel(name), Checked: name == current,
+			Action: func() {
+				d.trayResult(groupName, d.session.Engine.SelectGroup(groupName, name))
+			},
 		})
 	}
-	return pages
+	return items
 }
 
 func (d *desktopApp) trayResult(group string, err error) {
@@ -115,6 +105,7 @@ func (d *desktopApp) trayResult(group string, err error) {
 	}
 	// With the window closed there is no frame callback to refresh checkmarks.
 	d.updateMenu()
+	s.TrimIdleMemory()
 }
 
 func (d *desktopApp) updateMenu() {

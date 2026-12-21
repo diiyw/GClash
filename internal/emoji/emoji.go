@@ -103,8 +103,10 @@ func (s *shaper) display(value string) string {
 	return result.String()
 }
 
-// Install the display map once, before the first layout uses the shared font.
-var system = sync.OnceValue(func() *shaper {
+// All UI windows share one display map while they are open.
+var system = sync.OnceValue(loadShaper)
+
+func loadShaper() *shaper {
 	ui := text.DefaultFont()
 	if ui == nil {
 		return nil
@@ -121,7 +123,16 @@ var system = sync.OnceValue(func() *shaper {
 		}
 		return 0
 	}}
-})
+}
+
+// Release detaches the mapped emoji font and shaping tables. Call on the
+// UI thread only after the last window and its text layouts are gone.
+func Release() {
+	if system() != nil {
+		text.DefaultFont().UseFallback(nil)
+		system = sync.OnceValue(loadShaper)
+	}
+}
 
 func Display(value string) string { return system().display(value) }
 

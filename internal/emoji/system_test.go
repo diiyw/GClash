@@ -22,6 +22,29 @@ func requireEmoji(t *testing.T) {
 	}
 }
 
+func TestReopenRebuildsEmojiFont(t *testing.T) {
+	requireEmoji(t)
+	first := system()
+	encoded := Display("🚀")
+	r, _ := utf8.DecodeRuneInString(encoded)
+	ui := text.DefaultFont()
+	face, id := ui.ResolveGlyph(r)
+	if id == 0 || face == ui.Face {
+		t.Fatal("emoji fallback was not installed")
+	}
+	if err := ui.ReleaseGlyphCaches(); err != nil {
+		t.Fatal(err)
+	}
+	Release()
+	if Display("🚀") != encoded || system() == first {
+		t.Fatal("reopen did not restore the emoji display map")
+	}
+	reloaded, next := ui.ResolveGlyph(r)
+	if reloaded == face || next != id {
+		t.Fatal("reopen did not load a fresh fallback with the original glyph ID")
+	}
+}
+
 func TestSystemColorEmoji(t *testing.T) {
 	requireEmoji(t)
 	sequences := []string{"🚀", "✅", "👩🏽‍💻", "❤️", "1️⃣"}

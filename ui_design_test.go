@@ -742,6 +742,9 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 	}
 	world, page, rt := openUI(t)
 	card, _ := htmlui.NodeByID(world, page, "proxy-takeover")
+	if options := serialize(t, world, page, "overview-group"); !strings.Contains(options, ">默认出口</option>") || overviewControlValue(t, world, "overview-group") != core.GroupName {
+		t.Fatalf("default selector must retain its internal value: %s", options)
+	}
 	for _, name := range []string{"香港", "日本", "美国", "手动", "DIRECT", "海外AI", "国内网站"} {
 		button, found := card.FindByID(overviewPickID(name))
 		if !found {
@@ -810,6 +813,9 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 	event(overviewPickID("美国"), htmlui.EventClick, "")
 	check("海外AI", "美国")
 	event("mode-global", htmlui.EventClick, "")
+	if button := serialize(t, world, page, overviewPickID(core.GroupName)); !strings.Contains(button, `aria-label="默认出口"`) || !strings.Contains(button, ">默认出口<") {
+		t.Fatalf("global choice missing the default group label: %s", button)
+	}
 	event(overviewPickID("日本"), htmlui.EventClick, "")
 	check(core.GlobalModeGroup, "日本")
 	event("mode-direct", htmlui.EventClick, "")

@@ -38,6 +38,7 @@ func (t *ruleTable) filter(query, kind string) {
 		// A first keystroke can match almost every row in a large ruleset.
 		t.matches = slices.Grow(t.matches, t.count)
 		var line []byte
+		searchLabel := strings.ContainsAny(query, core.ProxyLabel(core.GroupName))
 		for i := range t.list.Len() {
 			entry := t.list.At(i)
 			if kind != "" && entry.Kind() != kind {
@@ -45,6 +46,11 @@ func (t *ruleTable) filter(query, kind string) {
 			}
 			if len(terms) != 0 {
 				line = appendLower(line[:0], entry.Rule)
+				if searchLabel {
+					if label := entry.DisplayRule(); label != entry.Rule {
+						line = appendLower(append(line, ' '), label)
+					}
+				}
 				line = appendLower(append(line, ' '), entry.Source)
 				line = appendLower(append(line, ' '), entry.Origin)
 				if !containsTerms(line, terms) {

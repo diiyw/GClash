@@ -126,6 +126,17 @@ func (m *Mod) newTrafficRow(id string) *trafficRow {
 	return row
 }
 
+func chainLabel(chain []string) string {
+	var label strings.Builder
+	for i, name := range chain {
+		if i > 0 {
+			label.WriteString(" → ")
+		}
+		label.WriteString(core.ProxyLabel(name))
+	}
+	return label.String()
+}
+
 func (row *trafficRow) update(conn core.ConnectionRecord) {
 	if conn.Closed {
 		row.root.SetAttribute("class", "closed")
@@ -138,7 +149,7 @@ func (row *trafficRow) update(conn core.ConnectionRecord) {
 	}
 	row.close.SetHidden(conn.Closed)
 	for i, text := range [...]string{
-		conn.Address, strings.Join(conn.Chains, " → "), conn.Rule,
+		conn.Address, chainLabel(conn.Chains), conn.Rule,
 		formatRate(conn.UploadRate) + "/s", formatRate(conn.DownloadRate) + "/s", conn.Start.Format("15:04:05"),
 	} {
 		row.cells[i].SetText(emoji.Display(text))

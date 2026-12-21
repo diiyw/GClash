@@ -1358,7 +1358,7 @@ func (m *Mod) pickNodeByID(group, id string) {
 		m.overviewGroup = m.settings.TunGroup
 		m.persistUI()
 	}
-	m.setStatus(group + " 已切换到 " + name)
+	m.setStatus(core.ProxyLabel(group) + " 已切换到 " + core.ProxyLabel(name))
 }
 
 func (m *Mod) deleteNodeByID(id string) {
@@ -1499,7 +1499,7 @@ func (m *Mod) testGroup(group nodeGroup, download bool) {
 		m.persistUI()
 		m.renderTesting()
 	}
-	m.startNodeTest(group.Nodes, group.Label, slug, download)
+	m.startNodeTest(group.Nodes, core.ProxyLabel(group.Label), slug, download)
 }
 
 func (m *Mod) setTestStatus(text string) {
@@ -1941,7 +1941,7 @@ func (m *Mod) renderOverviewProxy() {
 		option := m.templates["dialog-option-template"].Clone()
 		option.RemoveAttribute("id")
 		option.SetAttribute("value", group.Name)
-		option.SetText(emoji.Display(group.Name))
+		option.SetText(emoji.Display(core.ProxyLabel(group.Name)))
 		selectNode.Append(option)
 	}
 	selectNode.SetSelectedIndex(selected)
@@ -2004,7 +2004,8 @@ func (m *Mod) renderOverviewCards() {
 		label, _ := card.FindByID("choice-name")
 		delay, _ := card.FindByID("choice-delay")
 		download, _ := card.FindByID("choice-download")
-		label.SetText(emoji.Display(name))
+		displayName := core.ProxyLabel(name)
+		label.SetText(emoji.Display(displayName))
 		releaseIDs(card, label)
 		if node.ID != "" {
 			m.renderNodeMetric(cards, delay, node, false)
@@ -2014,8 +2015,8 @@ func (m *Mod) renderOverviewCards() {
 			download.Remove()
 		}
 		button.SetAttribute("id", "overview-pick-"+url.PathEscape(name))
-		button.SetAttribute("title", name)
-		button.SetAttribute("aria-label", name)
+		button.SetAttribute("title", displayName)
+		button.SetAttribute("aria-label", displayName)
 		button.SetAttribute("aria-pressed", strconv.FormatBool(name == selected))
 		class := "node-card overview-choice clickable"
 		if name == selected {
@@ -2038,7 +2039,7 @@ func (m *Mod) pickOverviewNode(name string) {
 		} else {
 			m.setOverviewProxyError("")
 			m.settings = m.store.SettingsSnapshot()
-			m.setStatus(group.Name + " 已切换到 " + name)
+			m.setStatus(core.ProxyLabel(group.Name) + " 已切换到 " + core.ProxyLabel(name))
 		}
 	}
 	m.renderOverviewProxy()
@@ -2385,7 +2386,7 @@ func (m *Mod) showConnectionDetails(id string) {
 		}
 		text := fmt.Sprintf("ID：%s\n状态：%s\n协议：%s\n来源：%s\n目标：%s\n目标 IP：%s\n代理链路：%s\n规则：%s %s\n开始：%s\n上传总量：%s\n下载总量：%s\n上传速率：%s/s\n下载速率：%s/s",
 			conn.ID, status, conn.Network, conn.Source, conn.Address, cmp.Or(conn.Destination, "—"),
-			strings.Join(conn.Chains, " → "), conn.Rule, conn.RulePayload, conn.Start.Format("2006-01-02 15:04:05"),
+			chainLabel(conn.Chains), conn.Rule, conn.RulePayload, conn.Start.Format("2006-01-02 15:04:05"),
 			formatBytes(conn.Upload), formatBytes(conn.Download), formatRate(conn.UploadRate), formatRate(conn.DownloadRate))
 		if details, ok := m.document.FindByID("traffic-details"); ok {
 			details.SetText(text)
@@ -2453,6 +2454,9 @@ func (m *Mod) renderTraffic() {
 		filtered := connections[:0]
 		for _, conn := range connections {
 			haystack := strings.ToLower(conn.Address + " " + conn.Destination + " " + strings.Join(conn.Chains, " ") + " " + conn.Rule)
+			if slices.Contains(conn.Chains, core.GroupName) {
+				haystack += " " + core.ProxyLabel(core.GroupName)
+			}
 			if strings.Contains(haystack, query) {
 				filtered = append(filtered, conn)
 			}
@@ -2680,7 +2684,7 @@ func (m *Mod) renderNodeList() {
 			group.Nodes = available
 		}
 		m.sortGroupNodes(group.Nodes, order)
-		if query != "" && !strings.Contains(strings.ToLower(group.Label), query) {
+		if query != "" && !strings.Contains(strings.ToLower(group.Label), query) && !strings.Contains(strings.ToLower(core.ProxyLabel(group.Selector)), query) {
 			matches := group.Nodes[:0]
 			for _, node := range group.Nodes {
 				if strings.Contains(strings.ToLower(node.Name+" "+node.Type), query) {
@@ -2813,14 +2817,15 @@ func (m *Mod) groupSection(group nodeGroup, active map[string]string, order int,
 	}
 	head.SetAttribute("aria-controls", scrollID)
 	head.SetAttribute("aria-expanded", strconv.FormatBool(!collapsed))
-	head.SetAttribute("aria-label", group.Label)
-	head.SetAttribute("title", "展开或折叠 "+group.Label)
+	label := core.ProxyLabel(group.Label)
+	head.SetAttribute("aria-label", label)
+	head.SetAttribute("title", "展开或折叠 "+label)
 	caretIcon := "icons/caret-down.svg"
 	if collapsed {
 		caretIcon = "icons/caret-right.svg"
 	}
 	caret.SetAttribute("src", caretIcon)
-	name.SetText(emoji.Display(group.Label))
+	name.SetText(emoji.Display(label))
 	count.SetText(strconv.Itoa(len(group.Nodes)) + " 个")
 	rendered.selector = group.Selector
 	rendered.active = active[group.Selector]
@@ -3015,7 +3020,7 @@ func (m *Mod) nodeRow(node *core.Node, group *renderedNodeGroup) row {
 	item.root.RemoveAttribute("id")
 	item.root.SetAttribute("class", class)
 	item.pick.SetAttribute("id", "pick-"+group.selector+"|"+node.ID)
-	item.pick.SetAttribute("title", "点击将 "+group.selector+" 切换到 "+node.Name)
+	item.pick.SetAttribute("title", "点击将 "+core.ProxyLabel(group.selector)+" 切换到 "+node.Name)
 	item.pick.SetAttribute("aria-label", node.Name)
 	return item
 }
@@ -3540,7 +3545,7 @@ func (m *Mod) openRuleDialog() {
 			option.SetAttribute("value", strconv.Itoa(index))
 			// A policy without a hint shows its bare name, with no trailing
 			// space and no group type glued to it.
-			label := entry.Name
+			label := core.ProxyLabel(entry.Name)
 			if entry.Hint != "" {
 				label += " " + entry.Hint
 			}
@@ -3579,7 +3584,7 @@ func (m *Mod) policyOptions() []rulePolicy {
 	options := []rulePolicy{
 		{Name: "DIRECT", Hint: "直连 不经代理"},
 		{Name: "REJECT", Hint: "拒绝 断开连接"},
-		{Name: core.GroupName, Hint: "GClash 主分组"},
+		{Name: core.GroupName},
 	}
 	seen := map[string]bool{core.GroupName: true}
 	for _, sub := range state.Subscriptions {
@@ -3928,7 +3933,8 @@ func (m *Mod) ruleRow(index int, entry core.RuleEntry) module.HTMLNode {
 	item.origin, _ = item.root.FindByID("rule-origin")
 	item.del, _ = item.root.FindByID("rule-delete")
 
-	kind, details, _ := strings.Cut(entry.Rule, ",")
+	rule := entry.DisplayRule()
+	kind, details, _ := strings.Cut(rule, ",")
 	kind = strings.TrimSpace(kind)
 	item.order.SetText(strconv.Itoa(index + 1))
 	item.kind.SetText(kind)
@@ -3951,7 +3957,7 @@ func (m *Mod) ruleRow(index int, entry core.RuleEntry) module.HTMLNode {
 	}
 	item.origin.SetText(emoji.Display(label))
 	item.root.RemoveAttribute("id")
-	item.details.SetAttribute("title", entry.Rule)
+	item.details.SetAttribute("title", rule)
 	item.kind.SetAttribute("title", kind)
 	item.origin.SetAttribute("title", label)
 	releaseIDs(item.order, item.kind, item.details, item.origin)

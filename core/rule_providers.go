@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"maps"
@@ -21,7 +22,38 @@ type ruleProvider struct {
 	Interval  int                 `json:"interval,omitempty" yaml:"interval,omitempty"`
 	SizeLimit int64               `json:"size-limit,omitempty" yaml:"size-limit,omitempty"`
 	Header    map[string][]string `json:"header,omitempty" yaml:"header,omitempty"`
-	Payload   []string            `json:"payload,omitempty" yaml:"payload,omitempty"`
+	Payload   rulePayload         `json:"payload,omitzero" yaml:"payload,omitempty"`
+}
+
+// Keep the YAML encoder for arbitrary provider names, headers and options.
+// Append the large flat payload separately, one provider at a time.
+func writeRuleProviders(builder *strings.Builder, providers map[string]ruleProvider) error {
+	if len(providers) == 0 {
+		return nil
+	}
+	builder.WriteString("rule-providers:\n")
+	var buf bytes.Buffer
+	for _, name := range slices.Sorted(maps.Keys(providers)) {
+		provider := providers[name]
+		payload := provider.Payload
+		provider.Payload = rulePayload{}
+		buf.Reset()
+		enc := yaml.NewEncoder(&buf)
+		enc.SetIndent(2)
+		if err := enc.Encode(map[string]ruleProvider{name: provider}); err != nil {
+			return err
+		}
+		for line := range bytes.Lines(buf.Bytes()) {
+			builder.WriteString("  ")
+			builder.Write(line)
+		}
+		if !payload.IsZero() {
+			if err := payload.writeYAML(builder); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func parseSubscriptionRuleProviders(node yaml.Node) map[string]ruleProvider {
@@ -59,7 +91,7 @@ func parseSubscriptionRuleProviders(node yaml.Node) map[string]ruleProvider {
 				continue
 			}
 		case "inline":
-			if len(provider.Payload) == 0 {
+			if provider.Payload.IsZero() {
 				continue
 			}
 		default:
@@ -75,7 +107,6 @@ func parseSubscriptionRuleProviders(node yaml.Node) map[string]ruleProvider {
 func cloneRuleProviders(providers map[string]ruleProvider) map[string]ruleProvider {
 	cloned := maps.Clone(providers)
 	for name, provider := range cloned {
-		provider.Payload = slices.Clone(provider.Payload)
 		provider.Header = maps.Clone(provider.Header)
 		for key, values := range provider.Header {
 			provider.Header[key] = slices.Clone(values)

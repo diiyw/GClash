@@ -4,6 +4,9 @@ package desktop
 import (
 	"context"
 	"errors"
+	"runtime"
+	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"gclash/core"
@@ -21,6 +24,7 @@ type Session struct {
 	cancel          context.CancelFunc
 	Quit            func()
 	MinimizeOnClose bool
+	detached        atomic.Bool
 
 	// Tray actions and window updates both run on the Onix UI thread.
 	TrayChanged bool
@@ -39,6 +43,7 @@ type Session struct {
 // Attach returns the desktop session, or a private one for a standalone UI.
 func Attach() (*Session, error) {
 	if current != nil {
+		current.detached.Store(false)
 		return current, nil
 	}
 	store, err := core.Open("")
@@ -79,9 +84,21 @@ func (s *Session) Stop() error {
 // until the event loop exits, even after the last window closes.
 func (s *Session) Detach() error {
 	if s == current {
+		s.detached.Store(true)
 		return nil
 	}
 	return s.shutdown()
+}
+
+// TrimIdleMemory drops temporary configuration and download buffers after
+// a tray action or background refresh. No UI frame is needed to trigger it.
+func (s *Session) TrimIdleMemory() {
+	if s.detached.Load() {
+		// Pooled JSON and texture buffers can survive one collection.
+		// FreeOSMemory runs a second one before returning idle pages.
+		runtime.GC()
+		debug.FreeOSMemory()
+	}
 }
 
 func (s *Session) shutdown() error {
@@ -97,6 +114,7 @@ func (s *Session) RefreshSources() {
 		updated, failed := s.Engine.RefreshDueSubscriptions(time.Now())
 		rules, ruleFailed := s.Engine.RefreshDueRuleSources(time.Now())
 		if updated+failed+rules+ruleFailed > 0 {
+			s.TrimIdleMemory()
 			select {
 			case s.FetchResults <- FetchResult{Name: "自动更新", Nodes: updated + rules}:
 			default: // No window may be draining notifications.
@@ -142,6 +160,7 @@ func (s *Session) StartInstall() bool {
 			result.Version, _ = s.Engine.DetectVersion()
 			result.ApplyErr = s.Engine.Apply()
 		}
+		s.TrimIdleMemory()
 		s.InstallResults <- result
 	}()
 	return true

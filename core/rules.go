@@ -435,6 +435,23 @@ func (entry RuleEntry) Kind() string {
 	return rule
 }
 
+// DisplayRule labels only the outbound, leaving match values and options intact.
+func (entry RuleEntry) DisplayRule() string {
+	if !strings.Contains(entry.Rule, GroupName) {
+		return entry.Rule
+	}
+	fields := splitLogicalRule(entry.Rule)
+	policy := 2
+	if fields[0] == "MATCH" || fields[0] == "FINAL" {
+		policy = 1
+	}
+	if len(fields) <= policy || strings.TrimSpace(fields[policy]) != GroupName {
+		return entry.Rule
+	}
+	fields[policy] = ProxyLabel(GroupName)
+	return strings.Join(fields, ",")
+}
+
 // SubscriptionLabel is the human-readable name of a subscription, falling back
 // to the URL-derived one so a nameless subscription still has a label.
 func SubscriptionLabel(sub Subscription) string {

@@ -37,6 +37,20 @@ func TestParseRulesFormats(t *testing.T) {
 	}
 }
 
+func TestDisplayRuleOnlyLabelsTheOutbound(t *testing.T) {
+	for rule, want := range map[string]string{
+		"MATCH,GCLASH":                         "MATCH,默认出口",
+		"DOMAIN-KEYWORD,GCLASH,DIRECT":         "DOMAIN-KEYWORD,GCLASH,DIRECT",
+		"DOMAIN,example.com,GCLASH-2":          "DOMAIN,example.com,GCLASH-2",
+		"IP-CIDR,10.0.0.0/8,GCLASH,no-resolve": "IP-CIDR,10.0.0.0/8,默认出口,no-resolve",
+		"NOT,((DOMAIN-KEYWORD,GCLASH)),GCLASH": "NOT,((DOMAIN-KEYWORD,GCLASH)),默认出口",
+	} {
+		if got := (RuleEntry{Rule: rule}).DisplayRule(); got != want {
+			t.Errorf("display %q = %q, want %q", rule, got, want)
+		}
+	}
+}
+
 func TestParseRulesRejectsInvalidDocument(t *testing.T) {
 	if _, err := ParseRules([]byte("not a rule\n")); err == nil {
 		t.Fatal("invalid rule was accepted")

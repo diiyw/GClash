@@ -15,9 +15,11 @@ import (
 	"gclash/internal/emoji"
 
 	"github.com/onix-engine/onix"
+	"github.com/onix-engine/onix/font"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
 	"github.com/onix-engine/onix/systray"
+	"github.com/onix-engine/onix/text"
 	windowsvg "github.com/onix-engine/onix/window/codec/svg"
 )
 
@@ -73,8 +75,18 @@ func run(ctx context.Context, quit func()) error {
 	}
 	d.tray.Title = plan.Spec.Window.Title
 	d.tray.KeepAliveOnWindowClose = true
+	d.tray.OnTrayOnly = func() {
+		d.updateMenu()
+		releaseWindowCaches()
+		d.session.TrimIdleMemory()
+	}
 	d.tray.Menu = d.menu(true)
-	if err := d.tray.SetIconData[windowsvg.Decoder[trayIconSize]](trayIcon); err != nil {
+	icon := trayIcon
+	if runtime.GOOS == "darwin" {
+		icon = trayTemplateIcon
+		d.tray.TemplateIcon = true
+	}
+	if err := d.tray.SetIconData[windowsvg.Decoder[trayIconSize]](icon); err != nil {
 		log.Printf("加载托盘图标失败：%v", err)
 	}
 	err = d.tray.Open()
@@ -104,6 +116,7 @@ func run(ctx context.Context, quit func()) error {
 		return d.application.Run()
 	}
 	d.updateMenu()
+	d.application.OnReopen = d.showWindow
 	d.application.BetweenFrames = func() error {
 		if d.session.Engine.RoutingRevision() != d.menuRevision {
 			d.updateMenu()
@@ -114,6 +127,15 @@ func run(ctx context.Context, quit func()) error {
 	stopWake := context.AfterFunc(ctx, d.tray.Quit)
 	defer stopWake()
 	return d.application.RunWithTray(openedTray{&d.tray})
+}
+
+// The last window, its layouts and the renderer must be gone before this runs.
+func releaseWindowCaches() {
+	if err := text.DefaultFont().ReleaseGlyphCaches(); err != nil {
+		log.Printf("释放字形缓存失败：%v", err)
+	}
+	emoji.Release()
+	font.TrimSystemFallbackCaches()
 }
 
 // Probe tray availability before loading the UI. Onix owns dispatch and
@@ -143,10 +165,7 @@ func (d *desktopApp) addWindow(app *onix.App) error {
 		app.Destroy()
 		return err
 	}
-	if err := d.application.Add(app, func() {
-		d.window = nil
-		d.updateMenu()
-	}); err != nil {
+	if err := d.application.Add(app, func() { d.window = nil }); err != nil {
 		app.Destroy()
 		return err
 	}
@@ -156,9 +175,15 @@ func (d *desktopApp) addWindow(app *onix.App) error {
 	return nil
 }
 
-func (d *desktopApp) toggleWindow() {
+func (d *desktopApp) closeWindow() {
 	if d.window != nil {
 		d.window.RequestClose()
+	}
+}
+
+func (d *desktopApp) showWindow() {
+	// The Dock and tray can request the same window in quick succession.
+	if d.window != nil {
 		return
 	}
 	app, err := d.newWindow()

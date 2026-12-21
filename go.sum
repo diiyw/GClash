@@ -60,8 +60,8 @@ github.com/mewkiz/pkg v0.0.0-20260703220044-4fb89b18cc87 h1:fpWNLIg7nX2f+D+6ZveQ
 github.com/mewkiz/pkg v0.0.0-20260703220044-4fb89b18cc87/go.mod h1:wohiqwTwXA5twjDES74xIJLGjAxo3/0pHSbTXLbSDW8=
 github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985 h1:h8O1byDZ1uk6RUXMhj1QJU3VXFKXHDZxr4TXRPGeBa8=
 github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985/go.mod h1:uiPmbdUbdt1NkGApKl7htQjZ8S7XaGUAVulJUJ9v6q4=
-github.com/onix-engine/onix v0.18.0 h1:gI2M1UApygMOOLP5hhYk2bogk1DJW2B/lySfcBD1Gxw=
-github.com/onix-engine/onix v0.18.0/go.mod h1:gvZltPhY6nV/A4sI48w5IWrHdvH6XJwitOUbooiXb8k=
+github.com/onix-engine/onix v0.22.0 h1:OfY8OL65I56z6Juq0UvHakh8BsW0r34cfMxuTQw1b5U=
+github.com/onix-engine/onix v0.22.0/go.mod h1:gvZltPhY6nV/A4sI48w5IWrHdvH6XJwitOUbooiXb8k=
 github.com/oov/psd v0.0.0-20160830175917-fe6d1f744881/go.mod h1:GHI1bnmAcbp96z6LNfBJvtrjxhaXGkbsk967utPlvL8=
 github.com/qmuntal/gltf v0.21.0/go.mod h1:7FR0CRHoOehIgKTBVq/QVyvPn0i6tzp2AdIghb2bPg4=
 github.com/sagernet/netlink v0.0.0-20240612041022-b9a21c07ac6a h1:ObwtHN2VpqE0ZNjr6sGeT00J8uU7JF4cNUdb44/Duis=
