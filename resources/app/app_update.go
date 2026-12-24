@@ -82,7 +82,7 @@ func (m *Mod) checkAppUpdate() {
 	u.nextCheck = time.Now().Add(6 * time.Hour)
 	u.message = "正在检查更新…"
 	go func() {
-		release, err := core.CheckAppUpdate(u.ctx)
+		release, err := m.engine.CheckAppUpdate(u.ctx)
 		u.send(updateEvent{release: release, err: err})
 	}()
 	m.renderAppUpdate()
@@ -168,7 +168,7 @@ func (m *Mod) appUpdateAction(id string) {
 			u.percent = 0
 			dir := filepath.Join(m.store.Dir(), "updates")
 			go func(release *core.AppRelease) {
-				path, err := release.Download(u.ctx, dir, func(p int) {
+				path, err := m.engine.DownloadAppUpdate(u.ctx, release, dir, func(p int) {
 					u.send(updateEvent{progress: true, percent: p})
 				})
 				u.send(updateEvent{path: path, err: err})

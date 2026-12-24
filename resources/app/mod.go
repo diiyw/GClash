@@ -277,7 +277,6 @@ func (m *Mod) Install(c *module.Context) error {
 			m.setStatus(err.Error())
 		}
 	}
-	m.initAppUpdate(c)
 	m.renderCoreVersion()
 	if node, ok := document.FindByID("config-path"); ok {
 		node.SetText(emoji.Display("配置：" + m.store.Path()))
@@ -295,6 +294,8 @@ func (m *Mod) Install(c *module.Context) error {
 		}
 		go m.session.RefreshSources()
 	}
+	// The startup update check can now retry through the applied mixed port.
+	m.initAppUpdate(c)
 	m.renderCoreInstall()
 	m.renderAll()
 	m.refreshStatus()

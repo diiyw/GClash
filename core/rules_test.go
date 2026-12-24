@@ -394,3 +394,20 @@ func TestNormalizeDecodedRulesAndPlainList(t *testing.T) {
 		t.Fatal("invalid rule must discard the rule list but preserve usable nodes")
 	}
 }
+
+func TestRuleSubscriptionProxyRetry(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusBadGateway)
+	}))
+	defer origin.Close()
+	engine := engineWithProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI != origin.URL+"/rules" {
+			t.Errorf("unexpected proxy request %q", r.RequestURI)
+		}
+		w.Write([]byte("DOMAIN,example.com,DIRECT\n"))
+	})
+	rules, err := engine.fetchRules(t.Context(), RuleSubscription{URL: origin.URL + "/rules"})
+	if err != nil || len(rules) != 1 || rules[0] != "DOMAIN,example.com,DIRECT" {
+		t.Fatalf("rules=%v err=%v", rules, err)
+	}
+}

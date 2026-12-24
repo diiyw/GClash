@@ -2,11 +2,13 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -84,28 +86,52 @@ func downloadSubscription(ctx context.Context, client *http.Client, sub Subscrip
 }
 
 func (e *Engine) downloadSubscription(ctx context.Context, sub Subscription) (parsedSubscription, string, SubscriptionUserInfo, error) {
-	document, file, info, err := downloadSubscription(ctx, fetchClient, sub)
-	if err == nil || ctx.Err() != nil || !e.ProcessAlive() {
-		return document, file, info, err
+	var document parsedSubscription
+	var file string
+	var info SubscriptionUserInfo
+	err := e.withProxyRetry(ctx, fetchClient, "订阅 "+sub.Name, func(client *http.Client) error {
+		var err error
+		document, file, info, err = downloadSubscription(ctx, client, sub)
+		return err
+	})
+	return document, file, info, err
+}
+
+// withProxyRetry repeats the entire fetch, including reading and validating
+// the body. Each attempt gets its own timeout within the caller's context.
+func (e *Engine) withProxyRetry(ctx context.Context, client *http.Client, operation string, fetch func(*http.Client) error) error {
+	firstErr := fetch(client)
+	if firstErr == nil || ctx.Err() != nil || e == nil || !e.ProcessAlive() {
+		return firstErr
+	}
+	// A different route cannot fix a local file write or rename failure.
+	if _, ok := errors.AsType[*os.PathError](firstErr); ok {
+		return firstErr
+	}
+	if _, ok := errors.AsType[*os.LinkError](firstErr); ok {
+		return firstErr
 	}
 	e.mu.RLock()
 	port := e.appliedPort
 	e.mu.RUnlock()
 	if port <= 0 {
-		return document, file, info, err
+		return firstErr
 	}
 
-	e.Log("info", "订阅 %s 首次拉取失败，正在通过当前代理重试", sub.Name)
+	e.Log("info", "%s 首次请求失败，正在通过当前代理重试", operation)
 	proxy := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(port)}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = http.ProxyURL(proxy)
-	client := &http.Client{Transport: transport, Timeout: subscriptionFetchTimeout}
-	defer client.CloseIdleConnections()
-	document, file, info, retryErr := downloadSubscription(ctx, client, sub)
-	if retryErr != nil {
-		retryErr = fmt.Errorf("首次请求失败（%w），当前代理重试失败（%w）", err, retryErr)
+	transport := &http.Transport{}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
 	}
-	return document, file, info, retryErr
+	transport.Proxy = http.ProxyURL(proxy)
+	retry := *client
+	retry.Transport = transport
+	defer retry.CloseIdleConnections()
+	if err := fetch(&retry); err != nil {
+		return fmt.Errorf("首次请求失败（%w），当前代理重试失败（%w）", firstErr, err)
+	}
+	return nil
 }
 
 // parseSubscriptionUserinfo reads the quota header most subscription servers

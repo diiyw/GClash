@@ -11,6 +11,16 @@ import (
 	"testing"
 )
 
+func engineWithProxy(t *testing.T, handler http.HandlerFunc) *Engine {
+	t.Helper()
+	proxy := httptest.NewServer(handler)
+	t.Cleanup(proxy.Close)
+	return &Engine{
+		proc:        &process{exited: make(chan struct{})},
+		appliedPort: proxy.Listener.Addr().(*net.TCPAddr).Port,
+	}
+}
+
 func TestSubscriptionProxyRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -37,7 +47,7 @@ func TestSubscriptionProxyRetry(t *testing.T) {
 			}))
 			defer origin.Close()
 			sub := Subscription{URL: origin.URL + "/sub?token=test"}
-			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			engine := engineWithProxy(t, func(w http.ResponseWriter, r *http.Request) {
 				proxyCalls.Add(1)
 				if r.RequestURI != sub.URL || r.UserAgent() != "GClash/1.0 (mihomo)" {
 					t.Errorf("unexpected proxy request: %s, %q", r.RequestURI, r.UserAgent())
@@ -49,12 +59,7 @@ func TestSubscriptionProxyRetry(t *testing.T) {
 				w.Header().Set("Content-Disposition", "attachment; filename=retry.yaml")
 				w.Header().Set("Subscription-Userinfo", "total=1024")
 				io.WriteString(w, subscriptionDocument)
-			}))
-			defer proxy.Close()
-			engine := &Engine{
-				proc:        &process{exited: make(chan struct{})},
-				appliedPort: proxy.Listener.Addr().(*net.TCPAddr).Port,
-			}
+			})
 			if tc.coreStopped {
 				close(engine.proc.exited)
 			}

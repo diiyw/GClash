@@ -41,9 +41,23 @@ type AppRelease struct {
 }
 
 func CheckAppUpdate(ctx context.Context) (*AppRelease, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	doc, err := fetchRelease(ctx, http.DefaultClient, appReleaseAPI, "GClash")
+	return checkAppUpdate(ctx, nil, appReleaseAPI)
+}
+
+// CheckAppUpdate retries a failed version check through the running core.
+func (e *Engine) CheckAppUpdate(ctx context.Context) (*AppRelease, error) {
+	return checkAppUpdate(ctx, e, appReleaseAPI)
+}
+
+func checkAppUpdate(ctx context.Context, e *Engine, apiURL string) (*AppRelease, error) {
+	var doc release
+	err := e.withProxyRetry(ctx, http.DefaultClient, "检查 GClash 更新", func(client *http.Client) error {
+		attempt, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		var err error
+		doc, err = fetchRelease(attempt, client, apiURL, "GClash")
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -110,13 +124,33 @@ func selectAppRelease(doc release, current, system, arch string) (*AppRelease, e
 // Download writes a private temporary file. Only a complete, verified installer
 // gets its final extension, which the desktop installer uses to open it.
 func (r *AppRelease) Download(ctx context.Context, dir string, progress func(int)) (string, error) {
+	return r.download(ctx, http.DefaultClient, dir, progress)
+}
+
+// DownloadAppUpdate starts a fresh, independently verified download on retry.
+func (e *Engine) DownloadAppUpdate(ctx context.Context, r *AppRelease, dir string, progress func(int)) (string, error) {
+	var path string
+	retrying := false
+	err := e.withProxyRetry(ctx, http.DefaultClient, "下载 GClash 更新", func(client *http.Client) error {
+		if retrying {
+			progress(0)
+		}
+		retrying = true
+		var err error
+		path, err = r.download(ctx, client, dir, progress)
+		return err
+	})
+	return path, err
+}
+
+func (r *AppRelease) download(ctx context.Context, client *http.Client, dir string, progress func(int)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.asset.URL, nil)
 	if err != nil {
 		return "", err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}

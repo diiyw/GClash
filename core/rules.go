@@ -109,12 +109,26 @@ func normalizeRule(rule string) (string, error) {
 // FetchRules downloads and validates one public rule document. Downloads use
 // the same direct HTTP client as subscriptions and are bounded to 16 MiB.
 func FetchRules(ctx context.Context, source RuleSubscription) ([]string, error) {
+	return downloadRules(ctx, fetchClient, source)
+}
+
+func (e *Engine) fetchRules(ctx context.Context, source RuleSubscription) ([]string, error) {
+	var rules []string
+	err := e.withProxyRetry(ctx, fetchClient, "规则订阅 "+source.Name, func(client *http.Client) error {
+		var err error
+		rules, err = downloadRules(ctx, client, source)
+		return err
+	})
+	return rules, err
+}
+
+func downloadRules(ctx context.Context, client *http.Client, source RuleSubscription) ([]string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, source.URL, nil)
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("User-Agent", "GClash/1.0 (mihomo)")
-	response, err := fetchClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +185,7 @@ func (e *Engine) AddRuleSource(ctx context.Context, source RuleSubscription) ([]
 		}
 		return nil, nil
 	}
-	rules, err := FetchRules(ctx, source)
+	rules, err := e.fetchRules(ctx, source)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +240,7 @@ func (e *Engine) RefreshRuleSource(ctx context.Context, id string) ([]string, er
 		e.Log("info", "规则已由内核更新：%s", target.Name)
 		return nil, nil
 	}
-	rules, err := FetchRules(ctx, target)
+	rules, err := e.fetchRules(ctx, target)
 	if err != nil {
 		_ = e.store.SetRuleSourceError(id, err)
 		e.Log("error", "规则更新失败：%s：%v", target.Name, err)
