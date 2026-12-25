@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,8 +38,20 @@ func TestAppUpdateUI(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	defer finish()
+	var checks atomic.Int32
 	mux.HandleFunc("/repos/diiyw/GClash/releases/latest", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"tag_name":"v2.10.0","assets":[{"name":%q,"browser_download_url":%q,"size":8,"digest":"sha256:%x"}]}`, name, server.URL+"/download", sha256.Sum256([]byte("download")))
+		if r.Header.Get("Cache-Control") != "no-cache" {
+			t.Error("release check did not request cache revalidation")
+		}
+		version := "2.10.0"
+		switch checks.Add(1) {
+		case 1:
+			version = "2.9.0"
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintf(w, `{"tag_name":"v%s","assets":[{"name":"GClash_%s_%s","browser_download_url":%q,"size":8,"digest":"sha256:%x"}]}`, version, version, suffix, server.URL+"/download", sha256.Sum256([]byte("download")))
 	})
 	mux.HandleFunc("/download", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "down")
@@ -84,11 +97,24 @@ func TestAppUpdateUI(t *testing.T) {
 		}
 		t.Fatalf("%s: wanted %q in %s", id, content, serialize(t, world, page, id))
 	}
-	waitFor("app-update-message", "v2.10.0")
+	waitFor("app-update-message", "v2.9.0")
 	click("app-update-later")
 	waitFor("app-update-banner", `hidden=""`)
 	click("nav-settings")
 	click("app-update-check")
+	waitFor("app-update-status", "检查失败")
+	if status := serialize(t, world, page, "app-update-status"); strings.Contains(status, "v2.9.0") {
+		t.Fatalf("manual check offered a stale release: %s", status)
+	}
+	click("app-update-check")
+	waitFor("app-update-status", "v2.10.0")
+	waitFor("app-update-check", "检查更新")
+	click("app-update-later")
+	click("app-update-check")
+	waitFor("app-update-message", "v2.10.0")
+	if got := checks.Load(); got != 4 {
+		t.Fatalf("expected startup and three manual checks, got %d", got)
+	}
 	if box, ok := boundsOf(world, page, "app-update-action"); !ok || box.Width == 0 {
 		if err := htmlui.Sync(world); err != nil {
 			t.Fatal(err)

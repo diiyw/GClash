@@ -156,11 +156,13 @@ func (m *Mod) appUpdateAction(id string) {
 	case "app-update-later":
 		u.dismissed = true
 	case "app-update-check":
-		if u.phase == updateIdle {
+		u.dismissed = false
+		if u.phase == updateIdle || u.phase == updateAvailable {
+			// Only background checks may fall back to a previous release on failure.
+			u.release = nil
 			m.checkAppUpdate()
 			return
 		}
-		u.dismissed = false
 	case "app-update-action":
 		switch u.phase {
 		case updateAvailable:
@@ -201,7 +203,7 @@ func (m *Mod) renderAppUpdate() {
 	}
 	check, _ := m.document.FindByID("app-update-check")
 	check.SetHidden(u.phase == updateChecking)
-	if u.phase < updateAvailable {
+	if u.phase <= updateAvailable {
 		check.SetText("检查更新")
 	} else {
 		check.SetText("查看更新")

@@ -284,6 +284,7 @@ func fetchRelease(ctx context.Context, client *http.Client, url, name string) (r
 		return release{}, err
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
+	request.Header.Set("Cache-Control", "no-cache")
 	request.Header.Set("User-Agent", "GClash")
 	response, err := client.Do(request)
 	if err != nil {
