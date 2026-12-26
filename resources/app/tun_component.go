@@ -53,7 +53,7 @@ func (m *Mod) pollTunAction() {
 
 func (m *Mod) renderTunStatus(status core.Status) {
 	component := m.engine.TunComponentStatus()
-	m.renderSwitch("toggle-tun", status.Tun)
+	m.renderTakeover("tun", status.Tun)
 	if button, ok := m.document.FindByID("tun-component"); ok {
 		button.SetHidden(!component.Supported)
 		if component.Supported {
@@ -76,6 +76,12 @@ func (m *Mod) renderTunStatus(status core.Status) {
 		}
 	}
 	if node, ok := m.document.FindByID("tun-hint"); ok {
+		// Wide layouts already show the enabled state next to the switch.
+		if status.Tun && m.session.TunProgress == "" {
+			node.SetAttribute("data-redundant", "")
+		} else {
+			node.RemoveAttribute("data-redundant")
+		}
 		node.SetText(tunHint(component, status, m.settings.Tun, m.session.TunProgress))
 	}
 }

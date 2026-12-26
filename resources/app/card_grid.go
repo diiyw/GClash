@@ -38,7 +38,7 @@ func (g *cardGrid) windowAt(width float32, overview bool) cardWindow {
 	columns, pitch, gap := 4, 70, 8
 	switch {
 	case overview:
-		columns, pitch, gap = 3, 42, 6
+		columns, pitch, gap = 3, 54, 8
 		if width <= 650 {
 			columns = 1
 		} else if width <= 900 {

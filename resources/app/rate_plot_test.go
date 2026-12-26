@@ -23,17 +23,17 @@ func TestRatePlotReusesTextureAndClearsPreviousStroke(t *testing.T) {
 	}
 	texture, pixels := p.texture, p.pixels
 	defer texture.Dispose()
-	if peak := pixels.NRGBAAt(80, 2); peak.A == 0 || peak.B <= peak.G {
+	if peak := pixels.NRGBAAt(plotWidth/2, 2); peak.A == 0 || peak.B <= peak.G {
 		t.Fatalf("missing blue upload peak: %v", peak)
 	}
 	samples[1].Up = 0
 	if !p.update(samples, now, true) || texture != p.texture || pixels != p.pixels {
 		t.Fatal("plot buffers were replaced on a theme change")
 	}
-	if pixels.NRGBAAt(80, 2).A != 0 {
+	if pixels.NRGBAAt(plotWidth/2, 2).A != 0 {
 		t.Fatal("previous upload peak was not cleared")
 	}
-	if base := pixels.NRGBAAt(80, 52); base.A == 0 || base.G <= base.B || base.G < 180 {
+	if base := pixels.NRGBAAt(plotWidth/2, plotHeight-2); base.A == 0 || base.G <= base.B || base.G < 180 {
 		t.Fatalf("missing dark theme download baseline: %v", base)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"gclash/core"
+	"gclash/internal/logview"
 
 	"github.com/onix-engine/onix/ecs"
 	"github.com/onix-engine/onix/input"
@@ -141,8 +142,8 @@ func TestWindowLayoutFollowsViewport(t *testing.T) {
 
 	checkGrid := func(columns int) {
 		t.Helper()
-		left := bounds("overview-nodes-label")
-		for _, id := range []string{"overview-sort", "overview-ping", "overview-download", "overview-group"} {
+		left := bounds("overview-group")
+		for _, id := range []string{"overview-nodes-label", "overview-sort", "overview-ping", "overview-download"} {
 			right := bounds(id)
 			if left.X+left.Width > right.X || right.Y >= left.Y+left.Height || left.Y >= right.Y+right.Height {
 				t.Fatalf("overview toolbar overlaps or wraps at %s: %+v, %+v", id, left, right)
@@ -254,8 +255,9 @@ func TestOverviewNodeListScrollsWithinWindow(t *testing.T) {
 		pane, _ := list.Bounds()
 		group, _ := boundsOf(world, page, "overview-group")
 		last, _ := boundsOf(world, page, overviewPickID("DIRECT"))
-		if math.Abs(float64(card.Y+card.Height-view.Y-view.Height)) > 1 || pane.Height < 36 || pane.Y < group.Y+group.Height || pane.Y+pane.Height > card.Y+card.Height {
-			t.Fatalf("at %v: overview %+v, card %+v, list %+v, group %+v", size, view, card, pane, group)
+		trend, ok := boundsOf(world, page, "overview-traffic")
+		if !ok || card.Y+card.Height > trend.Y || math.Abs(float64(trend.Y+trend.Height-view.Y-view.Height)) > 1 || pane.Height < 46 || pane.Y < group.Y+group.Height || pane.Y+pane.Height > card.Y+card.Height {
+			t.Fatalf("at %v: overview %+v, card %+v, list %+v, group %+v, trend %+v", size, view, card, pane, group, trend)
 		}
 		area, ok := list.ScrollContainer()
 		if !ok || last.Y+last.Height <= pane.Y+pane.Height {
@@ -583,7 +585,7 @@ func TestDynamicIconsDeclaredForPackaging(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"caret-down", "caret-right", "node-expand-all", "node-collapse-all", "group-sort-default", "group-sort-name", "group-sort-result", "group-ping", "group-download", "group-stop", "takeover-settings", "tun-install", "tun-uninstall"} {
+	for _, name := range []string{"caret-down", "caret-right", "node-expand-all", "node-collapse-all", "group-sort-default", "group-sort-name", "group-sort-result", "group-ping", "group-download", "group-stop", "takeover-settings", "tun-install", "tun-uninstall", "sysproxy", "tun", "selected"} {
 		path := "resources/app/icons/" + name + ".svg"
 		if !declared[path] {
 			t.Errorf("%s is not declared for packaging", path)
@@ -639,15 +641,20 @@ func TestTunComponentFitsBesideSettings(t *testing.T) {
 	}
 	// Exercise the macOS layout on other build hosts without installing anything.
 	component.SetHidden(false)
-	if err := htmlui.Sync(world); err != nil {
-		t.Fatal(err)
-	}
-	button, visible := boundsOf(world, page, "tun-component")
-	settings, _ := boundsOf(world, page, "open-tun-settings")
-	toggle, _ := boundsOf(world, page, "toggle-tun")
-	if !visible || button.Width < 16 || button.Y != settings.Y ||
-		button.X+button.Width > settings.X || settings.X+settings.Width > toggle.X {
-		t.Fatalf("component, settings, toggle: %+v, %+v, %+v", button, settings, toggle)
+	for _, width := range []float32{1100, 936, 820, 740, 600, 520, 480} {
+		world.InsertResource(scene.ViewportSize{Width: width, Height: 720})
+		if err := htmlui.Sync(world); err != nil {
+			t.Fatal(err)
+		}
+		button, visible := boundsOf(world, page, "tun-component")
+		settings, _ := boundsOf(world, page, "open-tun-settings")
+		toggle, _ := boundsOf(world, page, "toggle-tun")
+		option, _ := boundsOf(world, page, "tun-option")
+		if !visible || button.Width < 16 || button.Y != settings.Y ||
+			button.X+button.Width > settings.X || settings.X+settings.Width > toggle.X ||
+			toggle.X+toggle.Width > option.X+option.Width {
+			t.Fatalf("component, settings, toggle at %g: %+v, %+v, %+v in %+v", width, button, settings, toggle, option)
+		}
 	}
 }
 
@@ -788,6 +795,9 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 		if value := overviewControlValue(t, world, "overview-group"); value != group {
 			t.Fatalf("overview group = %q, want %q", value, group)
 		}
+		if summary := serialize(t, world, page, "overview-nodes-label"); !strings.Contains(summary, ">"+core.ProxyLabel(node)+"<") {
+			t.Fatalf("current selection should show %q in %s", node, summary)
+		}
 		list := serialize(t, world, page, "overview-nodes")
 		button := serialize(t, world, page, overviewPickID(node))
 		if strings.Count(list, `aria-pressed="true"`) != 1 || !strings.Contains(button, `aria-pressed="true"`) {
@@ -867,8 +877,8 @@ func TestLogoLoadsInNativeSidebarAndWindow(t *testing.T) {
 	nav, _ := boundsOf(world, page, "nav-overview")
 	version, ok := boundsOf(world, page, "core-version")
 	if !ok || box.Y < bar.Y+bar.Height || box.Y+box.Height > nav.Y ||
-		version.X < box.X+box.Width || version.X+version.Width > nav.X+nav.Width || version.Y+version.Height > nav.Y {
-		t.Fatalf("sidebar branding must fit between the titlebar and navigation: logo %+v, version %+v", box, version)
+		version.X < nav.X || version.X+version.Width > nav.X+nav.Width || version.Y < nav.Y+nav.Height || version.Y+version.Height > 720 {
+		t.Fatalf("sidebar logo and footer must surround the navigation: logo %+v, version %+v", box, version)
 	}
 	surface, _ := world.Get[htmlui.Surface](page)
 	if surface.Images == nil || surface.Images.Provider == nil {
@@ -937,5 +947,167 @@ func TestThemeSelectionSurvivesOtherPreferencesAndRestart(t *testing.T) {
 	check("light", "nav-settings", "-active-light")
 	if got := readState(t).Settings.UIState; got["theme"] != "light" || got["hideUnavailable"] != "1" {
 		t.Fatalf("unexpected saved preferences: %v", got)
+	}
+}
+
+func TestLogLevelSpansFollowNativeText(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
+	}
+	readLabel := func() *scene.Text2D {
+		t.Helper()
+		if err := logview.System().Run(world); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range world.Query2[htmlui.ControlText, scene.Text2D]().All {
+			control := world.GetRef[htmlui.Control](row.A.Ref().Control)
+			if control != nil && control.ID == "log-list" {
+				return row.B.Ref()
+			}
+		}
+		t.Fatal("missing native log label")
+		return nil
+	}
+	click("mode-global")
+	click("nav-logs")
+	label := readLabel()
+	content := label.Value.String()
+	levels := make(map[string]scene.TextSpan2D)
+	for _, span := range label.Spans {
+		if span.Start < 0 || span.Start >= span.End || span.End > len(content) {
+			t.Fatalf("invalid log span %+v for %q", span, content)
+		}
+		levels[content[span.Start:span.End]] = span
+	}
+	info, ok := levels["INFO"]
+	if !ok {
+		t.Fatalf("missing level after mixed-language log text: %q, spans %v", content, levels)
+	}
+	if warning, ok := levels["WARNING"]; ok && warning.Color == info.Color {
+		t.Fatal("warnings and info use the same color")
+	}
+	click("log-clear")
+	if label := readLabel(); len(label.Spans) != 0 {
+		t.Fatalf("stale level spans after clearing logs: %v", label.Spans)
+	}
+}
+
+func TestSettingsSectionsKeepDraftsSeparateFromImmediateActions(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	event := func(id string, kind htmlui.EventKind, value string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: kind, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
+	}
+	click := func(id string) { t.Helper(); event(id, htmlui.EventClick, "") }
+	checkSection := func(current string) {
+		t.Helper()
+		for _, name := range []string{"general", "network", "core"} {
+			_, visible := boundsOf(world, page, "settings-"+name)
+			tab, _ := htmlui.NodeByID(world, page, "settings-tab-"+name)
+			pressed, _ := tab.Attribute("aria-pressed")
+			if visible != (current == name) || (pressed == "true") != visible {
+				t.Fatalf("selected %s but %s visible=%t pressed=%s", current, name, visible, pressed)
+			}
+		}
+	}
+	click("nav-settings")
+	checkSection("general")
+	if _, ok := boundsOf(world, page, "set-save"); ok {
+		t.Fatal("immediate preferences should not need saving")
+	}
+	click("settings-tab-network")
+	checkSection("network")
+	event("set-port", htmlui.EventInput, "65536")
+	click("set-save")
+	if !strings.Contains(serialize(t, world, page, "set-status"), "65535") {
+		t.Fatal("invalid port needs an actionable error")
+	}
+	event("set-port", htmlui.EventInput, "8123")
+	click("set-ipv6")
+	click("settings-tab-core")
+	checkSection("core")
+	click("settings-tab-general")
+	click("theme-dark")
+	got := readState(t).Settings
+	if got.IPv6 || got.MixedPort == 8123 || got.UIState["theme"] != "dark" {
+		t.Fatal("changing the theme applied the network draft or lost the theme")
+	}
+	if _, ok := boundsOf(world, page, "set-save"); !ok || !strings.Contains(serialize(t, world, page, "settings-hint"), "未保存") {
+		t.Fatal("pending network edits are invisible on the general tab")
+	}
+	click("nav-overview")
+	click("nav-settings")
+	click("settings-tab-network")
+	if value := overviewControlValue(t, world, "set-port"); value != "8123" {
+		t.Fatalf("draft port = %q", value)
+	}
+	click("settings-tab-general")
+	click("set-record-traffic")
+	if readState(t).Settings.RecordTraffic {
+		t.Fatal("recording preference should take effect immediately")
+	}
+	click("set-save")
+	if saved := readState(t).Settings; !saved.IPv6 || saved.MixedPort != 8123 || saved.RecordTraffic || saved.UIState["theme"] != "dark" {
+		t.Fatal("saving the network draft lost changes to the port, IPv6, recording or theme")
+	}
+	if strings.Contains(serialize(t, world, page, "settings-hint"), "未保存") {
+		t.Fatal("saved edits are still marked dirty")
+	}
+	click("nav-traffic")
+	if !strings.Contains(serialize(t, world, page, "traffic-hint"), "网络记录已关闭") {
+		t.Fatal("an empty table must distinguish disabled recording from zero connections")
+	}
+}
+
+func TestRuleProvidersAndTrafficLayout(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
+	}
+	click("nav-rules")
+	initial, _ := boundsOf(world, page, "rule-scroll")
+	if _, ok := boundsOf(world, page, "rule-source-url"); ok {
+		t.Fatal("providers must start collapsed")
+	}
+	click("rule-sources-toggle")
+	panel, ok := boundsOf(world, page, "rule-sources")
+	pane, _ := boundsOf(world, page, "rule-scroll")
+	if !ok || panel.Y+panel.Height > pane.Y || pane.Height >= initial.Height {
+		t.Fatalf("provider panel %+v should reserve its own space above %+v", panel, pane)
+	}
+	click("rule-sources-toggle")
+	pane, _ = boundsOf(world, page, "rule-scroll")
+	if pane.Height != initial.Height {
+		t.Fatalf("table did not reclaim space: %+v vs %+v", pane, initial)
+	}
+	click("nav-traffic")
+	for _, width := range []float32{1100, 800, 480} {
+		world.InsertResource(scene.ViewportSize{Width: width, Height: 720})
+		settleUI(t, rt, world, 2)
+		table, _ := boundsOf(world, page, "traffic-head-host")
+		for _, id := range []string{"traffic-up-rate", "traffic-down-rate", "traffic-up-total", "traffic-down-total"} {
+			box, ok := boundsOf(world, page, id)
+			if !ok || box.Height < 10 || box.Y+box.Height > table.Y || box.X+box.Width > width {
+				t.Fatalf("%s overlaps the table at %g: %+v, header %+v", id, width, box, table)
+			}
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"gclash/internal/desktop"
 	"gclash/internal/emoji"
+	"gclash/internal/logview"
 
 	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/font"
@@ -148,6 +149,9 @@ func (d *desktopApp) newWindow() (*onix.App, error) {
 	app := onix.NewApp()
 	app.SetRenderMode(onix.RenderOnDemand)
 	if err := OnixInstallSystems(app); err != nil {
+		return nil, err
+	}
+	if err := app.AddSystem(onix.StagePostUpdate, logview.System()); err != nil {
 		return nil, err
 	}
 	if err := emoji.Install(app); err != nil {

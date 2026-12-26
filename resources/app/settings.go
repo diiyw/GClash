@@ -1,0 +1,241 @@
+package app
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"gclash/core"
+	"gclash/internal/autostart"
+	"gclash/internal/emoji"
+
+	"github.com/onix-engine/onix/module"
+)
+
+type dnsResult struct {
+	answers []core.DNSAnswer
+	err     error
+}
+
+// dnsRecordType names the common resource-record numbers mihomo reports. The
+// numeric value stays visible for types outside this table.
+func dnsRecordType(kind uint16) string {
+	switch kind {
+	case 1:
+		return "A"
+	case 2:
+		return "NS"
+	case 5:
+		return "CNAME"
+	case 12:
+		return "PTR"
+	case 28:
+		return "AAAA"
+	case 65:
+		return "HTTPS"
+	default:
+		return fmt.Sprintf("TYPE%d", kind)
+	}
+}
+
+// importConfig restores a pasted backup document and re-applies everything:
+// settings, nodes, subscriptions, rule sources and the UI state.
+func (m *Mod) importConfig() {
+	payload := strings.TrimSpace(m.importDraft)
+	if payload == "" {
+		m.setStatus("请先粘贴备份 JSON")
+		return
+	}
+	if err := m.store.WriteBackup(); err != nil {
+		m.setStatus("导入前备份失败：" + err.Error())
+		return
+	}
+	if err := m.store.ImportJSON([]byte(payload)); err != nil {
+		m.setStatus(err.Error())
+		return
+	}
+	m.settings = m.store.SettingsSnapshot()
+	m.applySettingsDraft(m.settings)
+	m.restoreUI()
+	if err := m.engine.Apply(); err != nil {
+		m.setStatus("备份已导入，但内核未能应用：" + err.Error())
+	} else {
+		m.setStatus("备份已导入并应用")
+	}
+	m.importDraft = ""
+	m.resetInput("config-import-slot", "config-import", "粘贴备份 JSON 后点击导入恢复")
+	m.renderSettingsForm()
+	m.renderAll()
+}
+
+func (m *Mod) applySettingsDraft(settings core.Settings) {
+	m.setPort = strconv.Itoa(settings.MixedPort)
+	m.setControl = settings.Controller
+	m.setSecret = settings.Secret
+	m.setLog = settings.LogLevel
+	m.setTestURL = settings.TestURL
+	m.setTimeout = strconv.Itoa(settings.TestTimeout)
+	m.setCore = settings.CoreBinary
+	m.setAllowLan = settings.AllowLan
+	m.setIPv6 = settings.IPv6
+	m.setUnified = settings.UnifiedDelay
+}
+
+func (m *Mod) saveSettings() {
+	port, err := strconv.Atoi(strings.TrimSpace(m.setPort))
+	if err != nil || port < 1 || port > 65535 {
+		m.setStatus("请在「网络」中填写 1 到 65535 之间的混合端口")
+		return
+	}
+	timeout, err := strconv.Atoi(strings.TrimSpace(m.setTimeout))
+	if err != nil || timeout <= 0 {
+		m.setStatus("请在「网络」中填写大于 0 的超时时间（毫秒）")
+		return
+	}
+	// Preserve immediate preferences and tray actions made while editing.
+	settings := m.store.SettingsSnapshot()
+	settings.MixedPort = port
+	settings.TestTimeout = timeout
+	settings.Controller = strings.TrimSpace(m.setControl)
+	if settings.Controller == "" {
+		settings.Controller = core.DefaultSettings().Controller
+	}
+	settings.Secret = strings.TrimSpace(m.setSecret)
+	if level := strings.TrimSpace(m.setLog); level != "" {
+		settings.LogLevel = level
+	}
+	if url := strings.TrimSpace(m.setTestURL); url != "" {
+		settings.TestURL = url
+	}
+	settings.AllowLan = m.setAllowLan
+	settings.IPv6 = m.setIPv6
+	settings.UnifiedDelay = m.setUnified
+	settings.CoreBinary = strings.TrimSpace(m.setCore)
+	applyErr := m.engine.ApplySettings(settings)
+	m.settings = settings
+	m.applySettingsDraft(settings)
+	if applyErr != nil {
+		// The values are saved, so the form has to show them; only the
+		// application failed (a missing binary, a busy port).
+		m.redetectCore()
+		m.renderSettingsForm()
+		m.setStatus("设置已保存，但内核未能应用：" + applyErr.Error())
+		return
+	}
+	m.renderCoreVersion()
+	m.renderSettingsForm()
+	m.setStatus("设置已保存并应用")
+}
+
+func (m *Mod) renderSwitches() {
+	m.settings = m.store.SettingsSnapshot()
+	m.setNetworkSelect("tun-stack", tunStacks, m.settings.TunStackOrDefault())
+	m.renderSwitch("set-lan", m.setAllowLan)
+	m.renderSwitch("set-ipv6", m.setIPv6)
+	m.renderSwitch("set-unified", m.setUnified)
+}
+
+func (m *Mod) renderSwitch(id string, on bool) {
+	node, ok := m.document.FindByID(id)
+	if ok {
+		setSwitch(node, on)
+	}
+}
+
+func setSwitch(node module.HTMLNode, on bool) {
+	class := "switch"
+	if on {
+		class = "switch on"
+	}
+	node.SetAttribute("class", class)
+	node.SetAttribute("aria-checked", strconv.FormatBool(on))
+}
+
+func (m *Mod) renderSettingsSection() {
+	if m.settingsTab == "" {
+		m.settingsTab = "general"
+	}
+	for _, name := range []string{"general", "network", "core"} {
+		selected := name == m.settingsTab
+		panel, _ := m.document.FindByID("settings-" + name)
+		panel.SetHidden(!selected)
+		tab, _ := m.document.FindByID("settings-tab-" + name)
+		class := "pill"
+		if selected {
+			class += " active"
+		}
+		tab.SetAttribute("class", class)
+		tab.SetAttribute("aria-pressed", strconv.FormatBool(selected))
+	}
+	m.renderSettingsHint()
+}
+
+func (m *Mod) settingsEdited() {
+	m.setPageStatus("set-status", "")
+	m.renderSettingsHint()
+}
+
+// Only network and core fields need saving. The other preferences apply immediately.
+func (m *Mod) renderSettingsHint() {
+	s := m.settings
+	dirty := m.setPort != strconv.Itoa(s.MixedPort) || m.setControl != s.Controller ||
+		m.setLog != s.LogLevel || m.setSecret != s.Secret || m.setTestURL != s.TestURL ||
+		m.setTimeout != strconv.Itoa(s.TestTimeout) || m.setAllowLan != s.AllowLan ||
+		m.setIPv6 != s.IPv6 || m.setUnified != s.UnifiedDelay || m.setCore != s.CoreBinary
+	save, _ := m.document.FindByID("set-save")
+	save.SetHidden(m.settingsTab == "general" && !dirty)
+	hint, _ := m.document.FindByID("settings-hint")
+	if !dirty {
+		hint.RemoveAttribute("data-dirty")
+	}
+	switch {
+	case dirty:
+		hint.SetAttribute("data-dirty", "")
+		hint.SetText("有未保存的更改")
+	case m.settingsTab == "network":
+		hint.SetText("网络配置保存后生效")
+	case m.settingsTab == "core":
+		hint.SetText("内核路径保存后生效")
+	default:
+		hint.SetText("")
+	}
+}
+
+func (m *Mod) renderSettingsForm() {
+	m.renderSettingsSection()
+	set := func(id, value string) {
+		if node, ok := m.document.FindByID(id); ok {
+			node.SetAttribute("value", value)
+		}
+	}
+	set("set-port", m.setPort)
+	set("set-controller", m.setControl)
+	set("set-secret", m.setSecret)
+	set("set-log", m.setLog)
+	set("set-test-url", m.setTestURL)
+	set("set-timeout", m.setTimeout)
+	set("set-core", m.setCore)
+	m.renderSwitch("set-lan", m.setAllowLan)
+	m.renderSwitch("set-ipv6", m.setIPv6)
+	m.renderSwitch("set-unified", m.setUnified)
+	m.renderTrafficSwitch()
+	m.updateAutostart(false)
+}
+
+// Startup is a per-user OS setting. Apply it immediately, without saving
+// unrelated form drafts or reloading mihomo.
+func (m *Mod) updateAutostart(toggle bool) {
+	enabled, err := autostart.Enabled()
+	if err == nil && toggle {
+		if err = autostart.SetEnabled(!enabled); err == nil {
+			enabled = !enabled
+		}
+	}
+	m.renderSwitch("set-autostart", enabled)
+	if status, ok := m.document.FindByID("autostart-error"); ok {
+		status.SetHidden(err == nil)
+		if err != nil {
+			status.SetText(emoji.Display("无法设置开机启动：" + err.Error()))
+		}
+	}
+}

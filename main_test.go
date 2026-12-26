@@ -444,49 +444,44 @@ func TestSidebarReportsCoreVersion(t *testing.T) {
 	}
 }
 
-// The sidebar holds only the combined real-time rate curve card.
-func TestSidebarRateCurveCard(t *testing.T) {
+// Keep a single history plot on the overview and compact rates elsewhere.
+func TestOverviewAndSidebarRates(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
-	world, page, _ := openUI(t)
+	world, page, rt := openUI(t)
+	checkOverview := func() {
+		t.Helper()
+		if _, visible := boundsOf(world, page, "net-stats"); visible {
+			t.Fatal("overview duplicates the rates in the sidebar")
+		}
+		card, ok := boundsOf(world, page, "overview-traffic")
+		plot, visible := boundsOf(world, page, "rate-lines")
+		if !ok || !visible || plot.Height < 50 || plot.Width < 250 || plot.Y < card.Y || plot.Y+plot.Height > card.Y+card.Height {
+			t.Fatalf("overview curve outside its card: plot %+v, card %+v", plot, card)
+		}
+	}
+	click := func(id string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 2)
+	}
+	checkOverview()
+	click("nav-nodes")
+	if _, visible := boundsOf(world, page, "rate-lines"); visible {
+		t.Fatal("chart should be hidden on the nodes page")
+	}
 	stats, ok := boundsOf(world, page, "net-stats")
-	if !ok {
-		t.Fatal("sidebar stats are missing")
+	up, upOK := boundsOf(world, page, "up-rate")
+	down, downOK := boundsOf(world, page, "down-rate")
+	status, statusOK := boundsOf(world, page, "status-text")
+	if !ok || !upOK || !downOK || !statusOK || down.Y < stats.Y || up.Y < down.Y+down.Height ||
+		up.Y+up.Height > stats.Y+stats.Height+1 || status.Y < stats.Y+stats.Height {
+		t.Fatalf("sidebar rates must fit above the footer: stats %+v up %+v down %+v status %+v", stats, up, down, status)
 	}
-	card, ok := boundsOf(world, page, "rate-card")
-	if !ok || card.Width <= 0 || card.Height < 100 {
-		t.Fatalf("rate card is not visible: %+v", card)
-	}
-	plot, ok := boundsOf(world, page, "rate-lines")
-	if !ok || plot.Width <= 0 || plot.Height < 40 {
-		t.Fatalf("rate chart is not visible: %+v", plot)
-	}
-	up, ok := boundsOf(world, page, "up-rate")
-	if !ok || up.Height <= 0 {
-		t.Fatalf("upload rate has no visible value box: %+v", up)
-	}
-	down, ok := boundsOf(world, page, "down-rate")
-	if !ok || down.Height <= 0 {
-		t.Fatalf("download rate has no visible value box: %+v", down)
-	}
-	if up.Y != down.Y || up.X >= down.X {
-		t.Fatalf("rate values are not on one row: up %+v down %+v", up, down)
-	}
-	for _, value := range []htmlui.Rect{up, down} {
-		if value.Y < stats.Y || value.Y+value.Height > stats.Y+stats.Height {
-			t.Fatalf("rate value is outside the stats grid: value %+v grid %+v", value, stats)
-		}
-	}
-	markup := serialize(t, world, page, "net-stats")
-	for _, text := range []string{"活动连接", "上传总量", "下载总量", "上传速率", "下载速率", "实时速率"} {
-		if strings.Contains(markup, text) {
-			t.Fatalf("removed text is still present: %s", markup)
-		}
-	}
-	status, ok := boundsOf(world, page, "status-text")
-	if !ok || status.Y < stats.Y+stats.Height {
-		t.Fatalf("status footer overlaps the stats grid: status %+v grid %+v", status, stats)
-	}
+	click("nav-overview")
+	checkOverview()
 }
 
 // Without a core binary the window still opens and the label says so.
@@ -1681,7 +1676,7 @@ func TestSubscriptionCardsRenderGrid(t *testing.T) {
 	if !strings.Contains(markup, "sub-card-plan") || !strings.Contains(markup, "套餐流量") {
 		t.Fatalf("the plan line is missing: %s", markup)
 	}
-	for _, quota := range []string{"8.0 GiB / 128.0 GiB", "已用 512.0 MiB"} {
+	for _, quota := range []string{"剩余 120.0 GiB", "8.0 GiB / 128.0 GiB", "已用 512.0 MiB"} {
 		if !strings.Contains(markup, quota) {
 			t.Errorf("missing subscription quota %q", quota)
 		}

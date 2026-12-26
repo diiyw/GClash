@@ -90,7 +90,7 @@ func openRateUI(t *testing.T, connections []core.Connection) (*ecs.World, ecs.En
 	return openUI(t)
 }
 
-func TestSidebarRateCurvesUpdateLive(t *testing.T) {
+func TestOverviewRateCurvesUpdateLive(t *testing.T) {
 	world, page, rt := openRateUI(t, nil)
 	surface, _ := world.Get[htmlui.Surface](page)
 	var firstRevision uint64
@@ -105,12 +105,12 @@ func TestSidebarRateCurvesUpdateLive(t *testing.T) {
 			t.Fatal(err)
 		}
 		curve := serialize(t, world, page, "rate-curve")
-		if !strings.Contains(curve, `src="gclash:sidebar-rates"`) || strings.Contains(curve, "hidden=") {
+		if !strings.Contains(curve, `src="gclash:overview-rates"`) || strings.Contains(curve, "hidden=") {
 			continue
 		}
-		texture, ok := surface.Images.Provider.ResolveHTMLImage("gclash:sidebar-rates", 160, 54)
+		texture, ok := surface.Images.Provider.ResolveHTMLImage("gclash:overview-rates", 560, 78)
 		if !ok || texture == nil || !texture.Valid() {
-			t.Fatal("visible sidebar curve has no valid texture")
+			t.Fatal("visible overview curve has no valid texture")
 		}
 		revision := texture.ContentRevision()
 		if sawCurve && revision != firstRevision {
@@ -120,7 +120,7 @@ func TestSidebarRateCurvesUpdateLive(t *testing.T) {
 		sawCurve, firstRevision = true, revision
 	}
 	if !updated {
-		t.Fatal("sidebar curve never received a second frame")
+		t.Fatal("overview curve never received a second frame")
 	}
 	markup := serialize(t, world, page, "rate-lines")
 	if !strings.Contains(markup, `id="rate-empty" hidden=""`) && !strings.Contains(markup, `hidden="" id="rate-empty"`) {

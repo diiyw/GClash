@@ -27,7 +27,7 @@ type BinaryMissingError struct {
 
 func (e *BinaryMissingError) Error() string {
 	return "未找到 mihomo 内核：" + strings.Join(e.Tried, "、") +
-		"\n请把 mihomo 可执行文件放到上述任意位置，或在「设置 → 内核路径」中指定。"
+		"\n请把 mihomo 可执行文件放到上述任意位置，或在「设置 → 内核与诊断」中指定。"
 }
 
 // ResolveBinary finds the mihomo executable GClash should start. The settings

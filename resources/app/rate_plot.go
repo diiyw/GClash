@@ -13,7 +13,11 @@ import (
 	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
-const ratePlotSource = "gclash:sidebar-rates"
+const (
+	ratePlotSource = "gclash:overview-rates"
+	plotWidth      = 560
+	plotHeight     = 78
+)
 
 var (
 	uploadInk       = image.NewUniform(color.NRGBA{0x38, 0x6b, 0xc1, 255})
@@ -105,7 +109,7 @@ func strokeSegment(mask *image.Alpha, a, b ratePoint) {
 }
 
 func (p *ratePlot) update(samples []core.HistorySample, now time.Time, dark bool) bool {
-	const width, height = 160, 54
+	const width, height = plotWidth, plotHeight
 	start := now.Add(-core.HistorySpan)
 	// Keep one predecessor for the stroke crossing the left edge.
 	for len(samples) > 1 && samples[1].At.Before(start) {
@@ -150,6 +154,12 @@ func (p *ratePlot) update(samples []core.HistorySample, now time.Time, dark bool
 }
 
 func (m *Mod) renderRateLines(status core.Status) {
+	if m.currentView != "overview" {
+		return
+	}
+	if scale, ok := m.document.FindByID("rate-chart-max"); ok {
+		scale.SetText(formatRate(ratePeak(status.History)) + "/s")
+	}
 	visible := m.ratePlot.update(status.History, time.Now(), m.settings.UIState["theme"] == "dark")
 	if curve, ok := m.document.FindByID("rate-curve"); ok {
 		curve.SetHidden(!visible)
