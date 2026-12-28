@@ -42,9 +42,6 @@ func (m *Mod) pollTunAction() {
 			m.setOverviewProxyError(err.Error())
 		}
 		m.renderSwitches()
-		if m.engine.Snapshot().Tun && m.settings.TunGroup != "" {
-			m.overviewGroup = m.settings.TunGroup
-		}
 		m.renderOverviewProxy()
 		m.refreshStatus()
 	default:

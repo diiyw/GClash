@@ -472,7 +472,7 @@ func (e *Engine) SelectorGroups(state State) []CoreProxy {
 		}
 		selected := settings.GroupSelections[group.Name]
 		if group.Name == GroupName {
-			selected = settings.ruleOutbound()
+			selected = settings.Selected
 		}
 		selectors = append(selectors, CoreProxy{Name: group.Name, All: group.Proxies, Now: selected})
 	}
@@ -497,6 +497,18 @@ func configuredSelectors(state State) []Group {
 	for _, group := range groups {
 		if group.Type == "select" {
 			selectors = append(selectors, group)
+		}
+	}
+	// Lead with the selector used by MATCH, including in the tray.
+	target := state.MatchTarget
+	if target == "" {
+		target, _ = state.matchOutbound()
+	}
+	for i, group := range selectors {
+		if group.Name == target {
+			copy(selectors[1:i+1], selectors[:i])
+			selectors[0] = group
+			break
 		}
 	}
 	return selectors
@@ -1012,17 +1024,21 @@ func (e *Engine) ApplySettings(settings Settings) error {
 	return e.apply()
 }
 
-func (s Settings) ruleOutbound() string {
-	if s.Tun && s.TunGroup != "" && s.TunGroup != GroupName {
-		return s.TunGroup
-	}
-	return s.Selected
-}
-
 type selectorChoice struct{ group, name string }
 
-// SelectGroup updates the selected group and, for TUN in rule mode, also
-// points MATCH,GCLASH at it. Explicit routing policies remain independent.
+func (s *Settings) rememberChoice(group, name string) {
+	if group == GroupName {
+		s.Selected = name
+		return
+	}
+	if s.GroupSelections == nil {
+		s.GroupSelections = map[string]string{}
+	}
+	s.GroupSelections[group] = name
+}
+
+// SelectGroup commits the requested choice and any parent switch together.
+// Both system proxy and TUN use the same rule-mode selection.
 func (e *Engine) SelectGroup(group, name string) error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
@@ -1032,21 +1048,8 @@ func (e *Engine) SelectGroup(group, name string) error {
 	}
 	previous := e.store.SettingsSnapshot()
 	next := previous.clone()
-	if group == GroupName {
-		next.Selected = name
-	} else {
-		if next.GroupSelections == nil {
-			next.GroupSelections = map[string]string{}
-		}
-		next.GroupSelections[group] = name
-	}
-	if previous.Mode == ModeRule && group != GlobalModeGroup {
-		next.TunGroup = group
-	}
+	next.rememberChoice(group, name)
 	changes := []selectorChoice{{group, name}}
-	if previous.Mode == ModeRule && e.tunActive && group != GroupName && group != GlobalModeGroup {
-		changes = append(changes, selectorChoice{GroupName, group})
-	}
 	client := e.Client()
 	var undo []selectorChoice
 	rollback := func(cause error) error {
@@ -1063,6 +1066,12 @@ func (e *Engine) SelectGroup(group, name string) error {
 		proxies, err := readySelectors(ctx, client, group)
 		if err != nil {
 			return err
+		}
+		if next.Mode == ModeRule && !next.DisableAutoFollow && group != GroupName && group != GlobalModeGroup {
+			if parent := e.followParent(ctx, client, proxies, group); parent != "" {
+				next.rememberChoice(parent, group)
+				changes = append(changes, selectorChoice{parent, group})
+			}
 		}
 		for _, target := range changes {
 			proxy := proxies[target.group]
@@ -1092,7 +1101,6 @@ func (e *Engine) SelectGroup(group, name string) error {
 	save := func(settings Settings) error {
 		return e.store.Update(func(state *State) error {
 			state.Settings.Selected = settings.Selected
-			state.Settings.TunGroup = settings.TunGroup
 			state.Settings.GroupSelections = settings.GroupSelections
 			return nil
 		})
@@ -1133,7 +1141,9 @@ func (e *Engine) selectGroups(parent context.Context, client *Client, settings S
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	required := ""
-	if settings.Tun && settings.ruleOutbound() != GroupName {
+	if settings.Mode == ModeGlobal && settings.GroupSelections[GlobalModeGroup] != "" {
+		required = GlobalModeGroup
+	} else if settings.Selected != GroupName || len(settings.GroupSelections) > 0 {
 		required = GroupName
 	}
 	proxies, err := readySelectors(ctx, client, required)
@@ -1144,14 +1154,7 @@ func (e *Engine) selectGroups(parent context.Context, client *Client, settings S
 	for group, name := range settings.GroupSelections {
 		selections[group] = name
 	}
-	outbound := settings.ruleOutbound()
-	if members := proxies[GroupName].All; len(members) > 0 && !slices.Contains(members, outbound) && settings.TunGroup != "" {
-		outbound = settings.Selected
-		if !slices.Contains(members, outbound) {
-			outbound = members[0]
-		}
-	}
-	selections[GroupName] = outbound
+	selections[GroupName] = settings.Selected
 	var firstErr error
 	for group, name := range selections {
 		if name == "" || (group == GroupName && name == GroupName) {

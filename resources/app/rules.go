@@ -615,6 +615,9 @@ func (m *Mod) ruleRow(index int, entry core.RuleEntry) module.HTMLNode {
 		label = entry.Source
 	case core.RuleOriginMatch:
 		label = "终止"
+		if entry.Source != "GClash" {
+			label = "订阅 · " + entry.Source
+		}
 	}
 	item.origin.SetText(emoji.Display(label))
 	item.root.RemoveAttribute("id")

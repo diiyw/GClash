@@ -239,8 +239,8 @@ func TestTunRoutesSelectedGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkSniffer(false)
-	if got := engine.GroupName(); got != "A" {
-		t.Fatalf("ordinary proxy default = %q, want A", got)
+	if got := engine.GroupName(); got != "节点选择" {
+		t.Fatalf("ordinary proxy default = %q, want 节点选择", got)
 	}
 	if err := engine.SetTun(true); err != nil {
 		t.Fatal(err)

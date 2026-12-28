@@ -38,11 +38,11 @@ func ParseRules(body []byte) ([]string, error) {
 	if len(entries) == 0 {
 		entries = strings.Split(string(body), "\n")
 	}
-	return normalizeRules(entries)
+	return normalizeRules(entries, nil)
 }
 
 // normalizeRules consumes the decoded list and compacts it in place.
-func normalizeRules(entries []string) ([]string, error) {
+func normalizeRules(entries []string, groups []Group) ([]string, error) {
 	rules := entries[:0]
 	for index, entry := range entries {
 		entry = strings.TrimSpace(entry)
@@ -50,7 +50,7 @@ func normalizeRules(entries []string) ([]string, error) {
 			continue
 		}
 		entry = strings.TrimSpace(strings.TrimPrefix(entry, "- "))
-		rule, err := normalizeRule(entry)
+		rule, err := normalizeRule(entry, groups)
 		if err != nil {
 			return nil, fmt.Errorf("gclash: rule %d: %w", index+1, err)
 		}
@@ -63,7 +63,7 @@ func normalizeRules(entries []string) ([]string, error) {
 	return rules, nil
 }
 
-func normalizeRule(rule string) (string, error) {
+func normalizeRule(rule string, groups []Group) (string, error) {
 	first, _, _ := strings.Cut(rule, ",")
 	kind := strings.ToUpper(strings.TrimSpace(first))
 	var fields [4]string
@@ -100,7 +100,15 @@ func normalizeRule(rule string) (string, error) {
 	switch strings.ToUpper(parts[actionIndex]) {
 	case "DIRECT", "REJECT", "REJECT-DROP", "PASS":
 		parts[actionIndex] = strings.ToUpper(parts[actionIndex])
-	case "PROXY", "GCLASH":
+	case "PROXY":
+		// In a full profile PROXY can be a real selector, not a placeholder.
+		for _, group := range groups {
+			if group.Name == parts[actionIndex] {
+				return strings.Join(parts, ","), nil
+			}
+		}
+		parts[actionIndex] = GroupName
+	case "GCLASH":
 		parts[actionIndex] = GroupName
 	}
 	return strings.Join(parts, ","), nil
@@ -402,8 +410,7 @@ func forEachRule(state State, publicProviders map[string]ruleProvider, emit func
 			}
 		}
 	}
-	// Subscription rules run next; PROXY outbounds were already rewritten to
-	// the GCLASH selector when the document was parsed.
+	// Defer subscription catch-alls until all specific rules have run.
 	for _, sub := range state.Subscriptions {
 		if !sub.Enabled {
 			continue
@@ -418,7 +425,7 @@ func forEachRule(state State, publicProviders map[string]ruleProvider, emit func
 		}
 	}
 	for index, rule := range state.Settings.ExtraRules {
-		rule = strings.TrimSpace(rule)
+		rule = trimmedRule(rule)
 		if rule == "" {
 			continue
 		}
@@ -435,9 +442,8 @@ func forEachRule(state State, publicProviders map[string]ruleProvider, emit func
 			add(RuleOriginBuiltin, builtin, rule)
 		}
 	}
-	emit(RuleEntry{
-		Rule: "MATCH," + GroupName, Source: "GClash", Origin: RuleOriginMatch, Index: -1,
-	})
+	target, source := state.matchOutbound()
+	add(RuleOriginMatch, source, "MATCH,"+target)
 }
 
 // Kind is the rule type of the entry, e.g. DOMAIN-SUFFIX or MATCH.
@@ -478,11 +484,66 @@ func SubscriptionLabel(sub Subscription) string {
 	return "订阅"
 }
 
-// Skip foreign terminal rules so the generated MATCH stays last.
+// Merge profiles in subscription order. Only one catch-all can be effective.
+// Validate against the same surviving nodes and groups that mihomo will see.
+func (state State) matchOutbound() (target, source string) {
+	var nodes []Node
+	var groups []Group
+	for _, sub := range state.Subscriptions {
+		if !sub.Enabled {
+			continue
+		}
+		for _, rule := range sub.Rules {
+			kind, name, ok := strings.Cut(rule, ",")
+			if !ok || !terminalKind(kind) {
+				continue
+			}
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			if builtinProxy(name) {
+				return strings.ToUpper(name), SubscriptionLabel(sub)
+			}
+			if name == GroupName {
+				return GroupName, SubscriptionLabel(sub)
+			}
+			if nodes == nil {
+				nodes = configNodes(state)
+				groups = configGroups(state, nodes)
+			}
+			for _, group := range groups {
+				if name == group.Name {
+					return name, SubscriptionLabel(sub)
+				}
+			}
+			// Renaming a node or importing two providers with the same node
+			// name must not send this profile's catch-all to the other one.
+			for _, node := range nodes {
+				if node.SubID == sub.ID && node.Original == name {
+					return node.Name, SubscriptionLabel(sub)
+				}
+			}
+			for _, node := range nodes {
+				if name == node.Name {
+					return name, SubscriptionLabel(sub)
+				}
+			}
+		}
+	}
+	return GroupName, "GClash"
+}
+
+func terminalKind(kind string) bool {
+	kind = strings.TrimSpace(kind)
+	return strings.EqualFold(kind, "MATCH") || strings.EqualFold(kind, "FINAL")
+}
+
+// Skip terminal rules in-place so the single merged MATCH stays last.
 func trimmedRule(rule string) string {
 	rule = strings.TrimSpace(rule)
 	kind, _, hasArgs := strings.Cut(rule, ",")
-	if hasArgs && (strings.EqualFold(kind, "MATCH") || strings.EqualFold(kind, "FINAL")) {
+	if hasArgs && terminalKind(kind) {
 		return ""
 	}
 	return rule

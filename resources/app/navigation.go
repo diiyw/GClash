@@ -126,9 +126,6 @@ func (m *Mod) restoreUI() {
 	}
 	m.renderTesting()
 	m.overviewGroup = ui["overviewGroup"]
-	if m.settings.Tun && m.settings.TunGroup != "" {
-		m.overviewGroup = m.settings.TunGroup
-	}
 	m.hideUnavailable = ui["hideUnavailable"] == "1"
 	m.logSource = ui["logSource"]
 	if m.logSource != "core" && m.logSource != "gui" {

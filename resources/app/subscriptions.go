@@ -258,9 +258,19 @@ func setSubscriptionSwitch(toggle module.HTMLNode, enabled bool) {
 // activeSubscriptionID finds the subscription whose node is currently
 // selected, so its card can be highlighted as the one in use.
 func (m *Mod) activeSubscriptionID(state core.State) string {
-	name := m.activeGroups(state.Settings)[core.GroupName]
-	if name == "" {
+	active := m.activeGroups(state.Settings)
+	name := state.MatchTarget
+	switch state.Settings.Mode {
+	case core.ModeGlobal:
+		name = core.GlobalModeGroup
+	case core.ModeDirect:
 		return ""
+	}
+	for range len(active) {
+		if active[name] == "" {
+			break
+		}
+		name = active[name]
 	}
 	for _, node := range state.Nodes {
 		if node.Name == name {

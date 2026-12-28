@@ -45,10 +45,6 @@ func (m *Mod) pickNodeByID(group, id string) {
 		return
 	}
 	m.settings = m.store.SettingsSnapshot()
-	if m.settings.Mode == core.ModeRule && m.engine.Snapshot().Tun {
-		m.overviewGroup = m.settings.TunGroup
-		m.persistUI()
-	}
 	m.setStatus(core.ProxyLabel(group) + " 已切换到 " + core.ProxyLabel(name))
 }
 

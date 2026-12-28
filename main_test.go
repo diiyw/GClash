@@ -235,6 +235,10 @@ func TestProjectUI(t *testing.T) {
 
 	// Settings round-trip through the form fields.
 	click("nav-settings")
+	if !strings.Contains(serialize(t, world, page, "set-follow"), `aria-checked="true"`) {
+		t.Fatal("automatic parent selection should be enabled by default")
+	}
+	click("set-follow")
 	change("set-port", "8123")
 	change("set-test-url", "https://example.com/2048")
 	if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "set-lan", Kind: htmlui.EventClick}); err != nil {
@@ -245,7 +249,7 @@ func TestProjectUI(t *testing.T) {
 	}
 	click("set-save")
 	state = readState(t)
-	if state.Settings.MixedPort != 8123 || !state.Settings.AllowLan {
+	if state.Settings.MixedPort != 8123 || !state.Settings.AllowLan || !state.Settings.DisableAutoFollow {
 		t.Fatalf("settings did not persist: %#v", state.Settings)
 	}
 	if state.Settings.TestURL != "https://example.com/2048" {

@@ -224,7 +224,9 @@ type Settings struct {
 	TestURL     string `json:"testUrl"`
 	TestTimeout int    `json:"testTimeout"`
 	Selected    string `json:"selected"`
-	// TunGroup is the last explicit rule-mode selection for the TUN fallback.
+	// DisableAutoFollow opts out of switching an unused group's parent.
+	DisableAutoFollow bool `json:"disableAutoFollow,omitempty"`
+	// TunGroup is read only to migrate the old TUN-specific choice.
 	TunGroup string `json:"tunGroup,omitempty"`
 	// GroupSelections remembers each proxy-group's own choice. Selected is kept
 	// as the GCLASH/default-selector choice for compatibility with old configs.
@@ -246,6 +248,8 @@ type Settings struct {
 
 // State is the whole persisted document.
 type State struct {
+	// MatchTarget is populated on node snapshots, which omit the rule lists.
+	MatchTarget   string             `json:"-"`
 	Settings      Settings           `json:"settings"`
 	Nodes         []Node             `json:"nodes"`
 	Subscriptions []Subscription     `json:"subscriptions"`
@@ -292,6 +296,8 @@ type Store struct {
 	// hasRecordTraffic remembers whether the loaded document contained the
 	// recordTraffic key, so the setting can default to on.
 	hasRecordTraffic bool
+	// Node lists refresh much more frequently than the routing data.
+	matchTarget string
 }
 
 // Path reports the JSON document backing the store.
@@ -371,9 +377,13 @@ func (s *Store) normalize() bool {
 		changed = true
 		s.state.Settings.Selected = GroupName
 	}
-	// In older stores only the overview knew which selector the user chose.
-	if group := s.state.Settings.UIState["overviewGroup"]; s.state.Settings.TunGroup == "" && group != "" && group != GlobalModeGroup && s.state.Settings.GroupSelections[group] != "" {
-		s.state.Settings.TunGroup = group
+	// Preserve the active TUN fallback on upgrade, then use a single choice
+	// for both kinds of ingress. A view preference never changes routing.
+	if group := s.state.Settings.TunGroup; group != "" {
+		if s.state.Settings.Tun && group != GroupName && group != GlobalModeGroup {
+			s.state.Settings.Selected = group
+		}
+		s.state.Settings.TunGroup = ""
 		changed = true
 	}
 	// Documents written before the switch existed carry no recordTraffic key.
@@ -544,11 +554,15 @@ func (s *Store) NodeSnapshot() State {
 	}
 	settings := s.state.Settings
 	out := State{
-		Settings:      Settings{Mode: settings.Mode, Tun: settings.Tun, TunGroup: settings.TunGroup, Selected: settings.Selected, GroupSelections: maps.Clone(settings.GroupSelections)},
+		Settings:      Settings{Mode: settings.Mode, Tun: settings.Tun, Selected: settings.Selected, GroupSelections: maps.Clone(settings.GroupSelections)},
 		Nodes:         slices.Clone(s.state.Nodes),
 		Groups:        groups(s.state.Groups),
 		Subscriptions: slices.Clone(s.state.Subscriptions),
 	}
+	if s.matchTarget == "" {
+		s.matchTarget, _ = s.state.matchOutbound()
+	}
+	out.MatchTarget = s.matchTarget
 	for i := range out.Nodes {
 		out.Nodes[i].Config = nil
 	}
@@ -632,6 +646,7 @@ func (s *Store) Update(fn func(*State) error) error {
 		return err
 	}
 	s.normalize()
+	s.matchTarget = ""
 	s.mu.Unlock()
 	return s.save()
 }

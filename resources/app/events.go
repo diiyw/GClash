@@ -274,6 +274,11 @@ func (m *Mod) onClick(id string) error {
 		m.renderSwitch("set-ipv6", m.setIPv6)
 		m.settingsEdited()
 		return nil
+	case "set-follow":
+		m.setFollow = !m.setFollow
+		m.renderSwitch("set-follow", m.setFollow)
+		m.settingsEdited()
+		return nil
 	case "set-unified":
 		m.setUnified = !m.setUnified
 		m.renderSwitch("set-unified", m.setUnified)

@@ -79,6 +79,7 @@ func (m *Mod) applySettingsDraft(settings core.Settings) {
 	m.setAllowLan = settings.AllowLan
 	m.setIPv6 = settings.IPv6
 	m.setUnified = settings.UnifiedDelay
+	m.setFollow = !settings.DisableAutoFollow
 }
 
 func (m *Mod) saveSettings() {
@@ -110,6 +111,7 @@ func (m *Mod) saveSettings() {
 	settings.AllowLan = m.setAllowLan
 	settings.IPv6 = m.setIPv6
 	settings.UnifiedDelay = m.setUnified
+	settings.DisableAutoFollow = !m.setFollow
 	settings.CoreBinary = strings.TrimSpace(m.setCore)
 	applyErr := m.engine.ApplySettings(settings)
 	m.settings = settings
@@ -133,6 +135,7 @@ func (m *Mod) renderSwitches() {
 	m.renderSwitch("set-lan", m.setAllowLan)
 	m.renderSwitch("set-ipv6", m.setIPv6)
 	m.renderSwitch("set-unified", m.setUnified)
+	m.renderSwitch("set-follow", m.setFollow)
 }
 
 func (m *Mod) renderSwitch(id string, on bool) {
@@ -181,7 +184,7 @@ func (m *Mod) renderSettingsHint() {
 	dirty := m.setPort != strconv.Itoa(s.MixedPort) || m.setControl != s.Controller ||
 		m.setLog != s.LogLevel || m.setSecret != s.Secret || m.setTestURL != s.TestURL ||
 		m.setTimeout != strconv.Itoa(s.TestTimeout) || m.setAllowLan != s.AllowLan ||
-		m.setIPv6 != s.IPv6 || m.setUnified != s.UnifiedDelay || m.setCore != s.CoreBinary
+		m.setIPv6 != s.IPv6 || m.setUnified != s.UnifiedDelay || m.setFollow != !s.DisableAutoFollow || m.setCore != s.CoreBinary
 	save, _ := m.document.FindByID("set-save")
 	save.SetHidden(m.settingsTab == "general" && !dirty)
 	hint, _ := m.document.FindByID("settings-hint")
@@ -218,6 +221,7 @@ func (m *Mod) renderSettingsForm() {
 	m.renderSwitch("set-lan", m.setAllowLan)
 	m.renderSwitch("set-ipv6", m.setIPv6)
 	m.renderSwitch("set-unified", m.setUnified)
+	m.renderSwitch("set-follow", m.setFollow)
 	m.renderTrafficSwitch()
 	m.updateAutostart(false)
 }

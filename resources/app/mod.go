@@ -85,6 +85,7 @@ type Mod struct {
 	setAllowLan  bool
 	setIPv6      bool
 	setUnified   bool
+	setFollow    bool
 	networkDraft networkSettingsDraft
 	wakeTun      func()
 

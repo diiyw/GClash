@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -504,4 +506,113 @@ func TestClientRequiresController(t *testing.T) {
 	if _, err := client.Version(ctx); err == nil {
 		t.Skip("something answers on port 9090")
 	}
+}
+
+// Use local CONNECT endpoints to verify the route taken by a new request,
+// independently of the controller's saved group names.
+func TestSubscriptionMatchRouting(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts mihomo")
+	}
+	t.Setenv(CoreBinaryEnv, coreBinary(t))
+	t.Setenv("GCLASH_NO_CORE", "")
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const jp, nl = "Japan 03", "Netherlands 02"
+	var nodes []Node
+	for _, name := range []string{jp, nl} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			fmt.Fprint(rw, "HTTP/1.1 200 Connection established\r\n\r\n")
+			_ = rw.Flush()
+			if _, err := http.ReadRequest(rw.Reader); err != nil {
+				t.Error(err)
+				return
+			}
+			fmt.Fprintf(rw, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(name), name)
+			_ = rw.Flush()
+		}))
+		defer server.Close()
+		nodes = append(nodes, Node{ID: name, Name: name, Type: "http", Server: "127.0.0.1", Port: server.Listener.Addr().(*net.TCPAddr).Port})
+	}
+	port := freePort(t)
+	err = store.Update(func(s *State) error {
+		s.Settings.Controller = "127.0.0.1:" + itoa(freePort(t))
+		s.Settings.MixedPort = port
+		s.Settings.Selected = jp
+		s.Settings.GroupSelections = map[string]string{"节点选择": nl, "AI": jp}
+		s.Nodes = nodes
+		s.Subscriptions = []Subscription{{Enabled: true, Name: "profile",
+			Groups: []Group{
+				{Name: "节点选择", Type: "select", Proxies: []string{jp, nl, "欧洲", "AI"}},
+				{Name: "欧洲", Type: "select", Proxies: []string{jp, nl}},
+				{Name: "AI", Type: "select", Proxies: []string{jp, nl}},
+			},
+			Rules: []string{"DOMAIN,ai.example,AI", "MATCH,节点选择"},
+		}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store)
+	defer engine.Shutdown()
+	apply := func() {
+		t.Helper()
+		if err := engine.Apply(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pick := func(group, name string) {
+		t.Helper()
+		if err := engine.SelectGroup(group, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proxy, err := url.Parse("http://127.0.0.1:" + itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	check := func(host, want string) {
+		t.Helper()
+		resp, err := client.Get("http://" + host + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil || string(data) != want {
+			t.Fatalf("%s went through %q, want %q: %v, %+v", host, data, want, err, engine.ActiveGroups())
+		}
+	}
+	apply()
+	check("web.example", nl)
+	check("ai.example", jp)
+	pick("AI", nl)
+	check("web.example", nl)
+	pick("节点选择", jp)
+	check("web.example", jp)
+	check("ai.example", nl)
+	pick("欧洲", nl)
+	check("web.example", nl)
+	if got := store.SettingsSnapshot(); got.GroupSelections["节点选择"] != "欧洲" || got.Selected != jp {
+		t.Fatalf("wrong parent selected: %+v", got)
+	}
+	apply()
+	check("web.example", nl)
+	pick("节点选择", jp)
+	if err := store.Update(func(s *State) error { s.Settings.DisableAutoFollow = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	pick("欧洲", nl)
+	check("web.example", jp)
 }

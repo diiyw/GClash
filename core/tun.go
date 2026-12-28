@@ -277,7 +277,7 @@ func (e *Engine) patchTun(client *Client, settings Settings) error {
 	if config.Tun.Enable != settings.Tun {
 		return errors.New("内核未能应用 TUN 设置，请检查网卡权限和内核日志")
 	}
-	if settings.TunGroup != "" {
+	if settings.Tun && (settings.Selected != GroupName || len(settings.GroupSelections) > 0) {
 		return e.selectGroups(ctx, client, settings)
 	}
 	return nil

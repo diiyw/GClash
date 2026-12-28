@@ -78,7 +78,7 @@ func parseProxyDocument(body []byte) (parsedSubscription, error) {
 			break
 		}
 	}
-	rules, err := normalizeRules(entries)
+	rules, err := normalizeRules(entries, groups)
 	if err != nil {
 		// A bad rule in the document must not take the whole subscription
 		// down: the nodes are still usable, the rules are simply skipped.

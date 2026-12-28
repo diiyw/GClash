@@ -209,7 +209,7 @@ func (m *Mod) renderOverviewCards() {
 			class += " active"
 		}
 		card.SetAttribute("class", class)
-		// A single-member rule group can still become the TUN default.
+		// Even a single-member group can be selected by its parent.
 		if len(cards.nodes) == 1 && (m.settings.Mode != core.ModeRule || cards.selector == core.GroupName) {
 			button.SetAttribute("disabled", "")
 		}

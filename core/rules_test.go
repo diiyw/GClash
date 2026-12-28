@@ -193,7 +193,7 @@ func TestBuildConfigRuleOrder(t *testing.T) {
 			t.Fatalf("disabled or unavailable rule reached the config: %q", rule)
 		}
 	}
-	if document.Rules[len(document.Rules)-1] != "MATCH,GCLASH" {
+	if document.Rules[len(document.Rules)-1] != "MATCH,REJECT" {
 		t.Fatalf("terminal rule missing: %#v", document.Rules)
 	}
 }
@@ -409,5 +409,93 @@ func TestRuleSubscriptionProxyRetry(t *testing.T) {
 	rules, err := engine.fetchRules(t.Context(), RuleSubscription{URL: origin.URL + "/rules"})
 	if err != nil || len(rules) != 1 || rules[0] != "DOMAIN,example.com,DIRECT" {
 		t.Fatalf("rules=%v err=%v", rules, err)
+	}
+}
+
+func TestSubscriptionMatchOrderAndFallback(t *testing.T) {
+	state := State{
+		Settings: DefaultSettings(),
+		Subscriptions: []Subscription{
+			{Name: "disabled", Rules: []string{"MATCH,REJECT"}},
+			{Name: "pruned", Enabled: true, Rules: []string{"MATCH,missing"}, Groups: []Group{
+				{Name: "missing", Type: "select", Proxies: []string{"gone"}},
+			}},
+			{Name: "first", Enabled: true, Rules: []string{"FINAL,节点选择"}, Groups: []Group{
+				{Name: "节点选择", Type: "select", Proxies: []string{"DIRECT"}},
+			}},
+			{Name: "second", Enabled: true, Rules: []string{"DOMAIN,later.example,REJECT", "MATCH,DIRECT"}},
+		},
+	}
+	state.Settings.ExtraRules = []string{"DOMAIN,extra.example,DIRECT", "MATCH,REJECT"}
+	check := func(target, source string) {
+		t.Helper()
+		config, err := BuildConfig(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct{ Rules []string }
+		if err := yaml.Unmarshal([]byte(config), &doc); err != nil {
+			t.Fatal(err)
+		}
+		store := &Store{state: state}
+		list := store.RuleList()
+		last := list.At(list.Len() - 1)
+		if last.Rule != "MATCH,"+target || last.Origin != RuleOriginMatch || last.Source != source ||
+			doc.Rules[len(doc.Rules)-1] != last.Rule || store.NodeSnapshot().MatchTarget != target {
+			t.Fatalf("inconsistent terminal rule: %+v, %v", last, doc.Rules)
+		}
+		for _, rule := range doc.Rules[:len(doc.Rules)-1] {
+			if trimmedRule(rule) == "" {
+				t.Fatalf("early catch-all: %q", rule)
+			}
+		}
+	}
+	check("节点选择", "first")
+	if selectors := configuredSelectors((&Store{state: state}).NodeSnapshot()); selectors[0].Name != "节点选择" {
+		t.Fatalf("picker did not start with the subscription selector: %+v", selectors)
+	}
+	state.Subscriptions[2].Enabled = false
+	check("DIRECT", "second")
+	state.Subscriptions[3].Enabled = false
+	check(GroupName, "GClash")
+}
+
+func TestSubscriptionPreservesNamedProxySelector(t *testing.T) {
+	_, _, rules, err := ParseSubscriptionDocument([]byte(`proxies:
+  - {name: n, type: socks5, server: 127.0.0.1, port: 1080}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [n]}
+rules:
+  - DOMAIN,x.example,Proxy
+  - MATCH,Proxy
+`))
+	if err != nil || strings.Join(rules, "|") != "DOMAIN,x.example,Proxy|MATCH,Proxy" {
+		t.Fatalf("named selector lost: %v, %v", rules, err)
+	}
+}
+
+func TestSubscriptionMatchRenamedNode(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(s *State) error {
+		s.Subscriptions = []Subscription{{ID: "sub", Enabled: true, Rules: []string{"MATCH,Japan"}}}
+		s.Nodes = []Node{
+			{Name: "Japan", Type: "http", Server: "localhost"},
+			{Name: "Japan 2", Original: "Japan", SubID: "sub", Type: "http", Server: "localhost"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.NodeSnapshot().MatchTarget; got != "Japan 2" {
+		t.Fatalf("resolved to a different provider's node: %s", got)
+	}
+	if err := store.SetSubscriptionEnabled("sub", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.NodeSnapshot().MatchTarget; got != GroupName {
+		t.Fatalf("stale catch-all after disabling the subscription: %s", got)
 	}
 }
