@@ -30,15 +30,15 @@ func (m *Mod) refreshStatus() {
 			node.SetText(emoji.Display(value))
 		}
 	}
-	setRate := func(direction, arrow string, rate int64) {
+	setRate := func(direction string, rate int64) {
 		label := formatRate(rate) + "/s"
 		value, unit, _ := strings.Cut(label, " ")
-		set(direction+"-rate", arrow+" "+label)
+		set(direction+"-rate", label)
 		set("overview-"+direction, value)
 		set("overview-"+direction+"-unit", unit)
 	}
-	setRate("up", "↑", status.UploadRate)
-	setRate("down", "↓", status.DownloadRate)
+	setRate("up", status.UploadRate)
+	setRate("down", status.DownloadRate)
 	m.renderRateLines(status)
 	// The memory figure is the resident size of the mihomo process, not of the
 	// GUI, so an unknown value is shown as a dash instead of a misleading 0.

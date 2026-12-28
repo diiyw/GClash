@@ -468,6 +468,7 @@ func TestOverviewAndSidebarRates(t *testing.T) {
 		settleUI(t, rt, world, 2)
 	}
 	checkOverview()
+	overviewStatus, _ := boundsOf(world, page, "status-text")
 	click("nav-nodes")
 	if _, visible := boundsOf(world, page, "rate-lines"); visible {
 		t.Fatal("chart should be hidden on the nodes page")
@@ -479,6 +480,14 @@ func TestOverviewAndSidebarRates(t *testing.T) {
 	if !ok || !upOK || !downOK || !statusOK || down.Y < stats.Y || up.Y < down.Y+down.Height ||
 		up.Y+up.Height > stats.Y+stats.Height+1 || status.Y < stats.Y+stats.Height {
 		t.Fatalf("sidebar rates must fit above the footer: stats %+v up %+v down %+v status %+v", stats, up, down, status)
+	}
+	if status.Y != overviewStatus.Y {
+		t.Fatalf("showing rates moved the status row: overview %+v, nodes %+v", overviewStatus, status)
+	}
+	mem, visible := boundsOf(world, page, "mem-value")
+	right := mem.X + mem.Width
+	if !visible || math.Abs(float64(up.X+up.Width-right)) > 1 || math.Abs(float64(down.X+down.Width-right)) > 1 {
+		t.Fatalf("sidebar values must align on the right: up %+v down %+v memory %+v", up, down, mem)
 	}
 	click("nav-overview")
 	checkOverview()

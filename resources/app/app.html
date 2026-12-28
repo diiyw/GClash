@@ -43,7 +43,6 @@ button { border: 0; border-color: transparent; background: transparent; cursor: 
 .mark { display: block; flex: 0 0 34px; width: 34px; height: 34px; object-fit: contain; }
 .brand > div { min-width: 0; }
 .brand b { display: block; font-size: 21px; line-height: 28px; font-weight: 700; }
-#core-version { display: block; font-size: 11px; color: #b3c3da; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 nav { display: flex; flex-direction: column; gap: 4px; }
 .nav { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 14px; border-radius: 8px; text-align: left; color: #c4d0e1; font-size: 14px; }
 .nav:hover { background: #23354e; color: #ffffff; }
@@ -51,20 +50,23 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .nav-divider { height: 1px; background: #324158; margin: 9px 12px; }
 .nav-icon { display: block; flex: 0 0 18px; width: 18px; height: 18px; object-fit: contain; }
 .nav-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.side-foot { display: flex; flex-direction: column; gap: 6px; padding: 14px 8px 2px; border-top: 1px solid #34435b; font-size: 12px; color: #cad5e6; }
-.side-mem { margin-left: auto; color: #b2c3da; white-space: nowrap; }
+.side-bottom { margin-top: auto; padding-top: 12px; }
+.side-foot { padding: 12px; border-radius: 10px; background: #1d2b40; font-size: 12px; line-height: 18px; white-space: nowrap; }
+.side-foot .row { gap: 6px; }
+.side-value { margin-left: auto; }
+#mem-value { color: #b2c3da; }
+#core-version { display: block; margin-top: 8px; text-align: center; font-size: 11px; color: #9cacc3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 4px; background: #8d9cb1; }
 .dot.on { background: #169775; }
 .dot.warn { background: #dfa038; }
 .side-foot .dot.on { background: #63e1c4; }
 /* Rates on other pages share the same samples as the overview. */
-.side-bottom { margin-top: auto; padding-top: 12px; }
-#net-stats { display: flex; flex-direction: column; gap: 5px; padding: 0 8px 12px; font-size: 12px; }
+#net-stats { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid #37475e; margin-bottom: 10px; }
 #net-stats[hidden] { display: none; }
-#up-rate, .reading-label.up { color: #2864d7; }
-#down-rate, .reading-label.down { color: #037e6b; }
-.theme-dark #up-rate, .theme-dark .reading-label.up { color: #9cbeff; }
-.theme-dark #down-rate, .theme-dark .reading-label.down { color: #63e1c4; }
+.reading-label.up { color: #2864d7; }
+.reading-label.down { color: #037e6b; }
+.theme-dark .reading-label.up { color: #9cbeff; }
+.theme-dark .reading-label.down { color: #63e1c4; }
 
 /* Page layout and shared controls */
 .content { flex: 1; min-width: 0; min-height: 0; padding: 20px 22px; display: flex; flex-direction: column; }
@@ -140,7 +142,7 @@ button:active { opacity: .8; }
 button:disabled, select:disabled { opacity: .5; cursor: default; }
 input[type=text]:focus, input[type=password]:focus, textarea:focus, select:focus { border-color: #3166b9; }
 input::placeholder, textarea::placeholder { color: #677a91; }
-.status-line, .delay, .stats, .side-mem, #net-stats { font-variant-numeric: tabular-nums; }
+.status-line, .delay, .stats, .side-value { font-variant-numeric: tabular-nums; }
 .list-empty { padding: 24px 16px; text-align: center; color: #576b86; background: #f6f8fb; border: 1px dashed #bacadb; border-radius: 8px; }
 
 /* Dialogs */
@@ -491,12 +493,13 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 /* Both themes use the same layout. Native Onix resolves literal paint values. */
 .theme-light { color-scheme: light; }
 .theme-light .sidebar { background: #fafbfd; color: #1c304b; border-right: 1px solid #d8e2ee; }
-.theme-light #core-version, .theme-light .side-mem { color: #596e88; }
+.theme-light #core-version, .theme-light #mem-value { color: #596e88; }
 .theme-light .nav { color: #405673; }
 .theme-light .nav:hover { background: #eaf0f7; color: #314966; }
 .theme-light .nav.active { background: #e5efff; color: #265ec9; }
 .theme-light .nav-divider { background: #dce4ed; }
-.theme-light .side-foot { color: #415772; border-color: #d8e2ee; }
+.theme-light .side-foot { background: #edf2f8; }
+.theme-light #net-stats { border-color: #d3ddea; }
 .theme-light .side-foot .dot.on { background: #16846b; }
 .theme-dark { color: #e6edf6; color-scheme: dark; }
 .theme-dark .titlebar { background: #141f2f; border-color: #35455b; }
@@ -598,6 +601,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 
 @media (max-width: 1050px) {
   .sidebar { flex-basis: 152px; padding-right: 10px; padding-left: 10px; }
+  .side-foot { padding: 10px 8px; }
   .brand { gap: 8px; padding-right: 0; padding-left: 0; }
   .content { padding: 20px; }
   .node-grid { grid-template-columns: repeat(3, 1fr); }
@@ -635,11 +639,14 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 @media (max-width: 740px) {
   .sidebar { flex-basis: 76px; padding: 16px 7px; }
   .brand { justify-content: center; padding: 0 0 14px; }
-  .brand > div, .side-mem, #core-version, #net-stats { display: none; }
+  .brand > div, #mem-value, #core-version, #net-stats { display: none; }
   .nav { justify-content: center; padding: 0 4px; gap: 4px; font-size: 11px; }
   .nav-label { flex: 0 0 auto; }
-  .side-foot { padding: 10px 0 0; font-size: 11px; }
+  .side-foot { padding: 7px 0; font-size: 11px; }
   .side-foot .row { justify-content: center; gap: 4px; }
+  .side-foot .dot.warn { display: none; }
+  .side-foot .dot.warn + #status-text { color: #865612; }
+  .theme-dark .side-foot .dot.warn + #status-text { color: #efc580; }
   .content { padding: 14px; }
 }
 
@@ -695,6 +702,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 }
 
 @media (max-height: 620px) {
+  .side-foot { padding-top: 6px; padding-bottom: 6px; }
+  .sidebar { padding-bottom: 10px; }
   .trend-card { padding: 10px 14px; }
   .trend-summary { display: flex; align-items: center; flex: 1; gap: 14px; }
   .trend-readings { margin: 0; flex: 1; }
@@ -708,13 +717,15 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   #overview-nodes { margin-top: 8px; }
   .side-bottom { padding-top: 0; }
   .sidebar { padding-bottom: 5px; }
-  .side-foot { padding-top: 6px; }
   .nav { height: 31px; }
   .nav-divider { margin: 3px 10px; }
   .sidebar { padding-top: 12px; }
   .brand { padding-bottom: 10px; }
   nav { gap: 2px; }
+}
 
+@media (max-height: 400px) {
+  #core-version { display: none; }
 }
 </style>
 </head>
@@ -744,11 +755,14 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       <button id="nav-settings" class="nav"><img id="nav-settings-icon" class="nav-icon" alt="" src="icons/nav-settings.svg"><span class="nav-label">设置</span></button>
     </nav>
     <div class="side-bottom">
-      <div id="net-stats" hidden><span id="down-rate">↓ 0.0 kB/s</span><span id="up-rate">↑ 0.0 kB/s</span></div>
       <div class="side-foot">
-        <div class="row"><span id="status-dot" class="dot"></span><span id="status-text">未启动</span><span id="mem-value" class="side-mem">-</span></div>
-        <span id="core-version">MIHOMO 内核 未运行</span>
+        <div id="net-stats" hidden>
+          <div class="row"><span class="reading-label down">↓ 下载</span><span id="down-rate" class="side-value">0.0 kB/s</span></div>
+          <div class="row"><span class="reading-label up">↑ 上传</span><span id="up-rate" class="side-value">0.0 kB/s</span></div>
+        </div>
+        <div class="row"><span id="status-dot" class="dot"></span><span id="status-text">未启动</span><span id="mem-value" class="side-value" title="内核内存占用">-</span></div>
       </div>
+      <span id="core-version">MIHOMO 内核 未运行</span>
     </div>
   </aside>
 
