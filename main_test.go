@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -209,6 +210,10 @@ func TestProjectUI(t *testing.T) {
 	if got := text("node-count"); !strings.Contains(got, "1") {
 		t.Fatalf("node was not imported: %q", got)
 	}
+	if !strings.Contains(text("node-list"), "直连模式") || !hidden("node-groups") {
+		t.Fatal("direct mode should allow imports but hide proxy selection")
+	}
+	click("mode-rule")
 	// Imported nodes are filed under the manual group, so the grouped pane is
 	// what carries them; the flat grid only holds the empty placeholder.
 	if got := text("node-groups"); !strings.Contains(got, "测试节点") {
@@ -257,6 +262,7 @@ func TestProjectUI(t *testing.T) {
 	}
 
 	// Deleting the imported node updates the list through its context menu.
+	click("mode-rule")
 	click("nav-nodes")
 	ids := nodeIDsOf(t)
 	if len(ids) != 1 {
@@ -622,6 +628,7 @@ func TestUIWithRealCore(t *testing.T) {
 		}
 		state.Nodes[0].Delay = 316
 		state.Groups = []core.Group{{Name: "手动分组", Type: "select", Proxies: []string{"DIRECT", "REJECT", "组内节点"}}}
+		state.Settings.ExtraRules = []string{"DOMAIN,group.example,手动分组"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -652,8 +659,6 @@ func TestUIWithRealCore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	event := func(id string, kind htmlui.EventKind, value string) {
 		t.Helper()
 		if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: kind, Value: value}); err != nil {
@@ -667,22 +672,48 @@ func TestUIWithRealCore(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		proxies, err := client.Proxies(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if current := proxies[group].Now; current != name {
-			t.Fatalf("core selected %q in %s, want %q", current, group, name)
+		var current string
+		for {
+			if err := runtime.Update(1.0 / 60); err != nil {
+				t.Fatal(err)
+			}
+			if err := htmlui.Sync(world); err != nil {
+				t.Fatal(err)
+			}
+			proxy, err := client.Proxy(ctx, group)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current = proxy.Now
+			if current == name {
+				// The core applies the PUT before the UI receives its result.
+				settleUI(t, runtime, world, 1)
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("core selected %q in %s, want %q", current, group, name)
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
 	}
 	event("overview-group", htmlui.EventChange, "手动分组")
+	event(overviewPickID("组内节点"), htmlui.EventClick, "")
+	event(overviewPickID("DIRECT"), htmlui.EventClick, "")
 	event(overviewPickID("REJECT"), htmlui.EventClick, "")
 	checkSelection("手动分组", "REJECT")
+	if selected := serialize(t, world, page, overviewPickID("REJECT")); !strings.Contains(selected, `aria-pressed="true"`) {
+		t.Fatalf("last click not reflected on the card: %s", selected)
+	}
 	event("mode-global", htmlui.EventClick, "")
+	checkSelection(core.GlobalModeGroup, "手动分组")
+	event("overview-level-0", htmlui.EventClick, "")
 	event(overviewPickID(core.GroupName), htmlui.EventClick, "")
 	checkSelection(core.GlobalModeGroup, core.GroupName)
 	// The mode pill has to reach the core process through the API.
 	event("mode-direct", htmlui.EventClick, "")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	live, err := client.Configs(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -692,17 +723,19 @@ func TestUIWithRealCore(t *testing.T) {
 	}
 	event("mode-rule", htmlui.EventClick, "")
 	event("nav-nodes", htmlui.EventClick, "")
+	event("group-toggle-手动分组", htmlui.EventClick, "")
 	event("pick-GCLASH|组外节点", htmlui.EventClick, "")
-	event("node-ping-GCLASH|组内节点", htmlui.EventClick, "")
-	if cells := delayCellsOf(t, world, page); len(cells) != 2 || !containsSpinner(cells[:1]) || cells[1] != "-" {
-		t.Fatalf("expected only the clicked node to be testing: %q", cells)
+	pingID := "node-ping-" + url.PathEscape("手动分组") + "|组内节点"
+	event(pingID, htmlui.EventClick, "")
+	if cells := delayCellsOf(t, world, page); !containsSpinner(cells) || strings.Count(serialize(t, world, page, "node-groups"), "testing") != 1 {
+		t.Fatalf("only the clicked node should be testing: %q", cells)
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && containsSpinner(delayCellsOf(t, world, page)) {
 		settleUI(t, runtime, world, 1)
 	}
-	if cells := delayCellsOf(t, world, page); !slices.Equal(cells, []string{"超时", "-"}) {
-		t.Fatalf("unexpected results after clicking a delay: %q", cells)
+	if cell := serialize(t, world, page, pingID); !strings.Contains(cell, "错误") {
+		t.Fatalf("expected rejected HTTP test to show an error: %s", cell)
 	}
 	checkSelection(core.GroupName, "组外节点")
 	event("nav-overview", htmlui.EventClick, "")
@@ -725,7 +758,7 @@ func TestUIWithRealCore(t *testing.T) {
 	event("overview-download", htmlui.EventClick, "")
 	waitForOne("下载测速")
 	for _, node := range readState(t).Nodes {
-		if node.Name == "组内节点" && (node.Delay != -1 || node.DownloadRate != -1) ||
+		if node.Name == "组内节点" && (node.Delay != core.DelayError || node.DownloadRate != -1) ||
 			node.Name == "组外节点" && (node.Delay != 0 || node.DownloadRate != 0) {
 			t.Errorf("unexpected group test results for %s: delay %d, download %d", node.Name, node.Delay, node.DownloadRate)
 		}
@@ -734,7 +767,7 @@ func TestUIWithRealCore(t *testing.T) {
 	event("overview-group", htmlui.EventChange, core.GroupName)
 	event(overviewPickID("组内节点"), htmlui.EventClick, "")
 	for _, probe := range []struct{ action, label, result string }{
-		{"ping", "延迟测试", "超时"}, {"download", "下载测速", "↓ 失败"},
+		{"ping", "延迟测试", "错误"}, {"download", "下载测速", "↓ 失败"},
 	} {
 		id := "node-" + probe.action + "-GCLASH|组外节点"
 		event(id, htmlui.EventClick, "")
@@ -1620,6 +1653,7 @@ func TestNodePageSelectsGlobalOutbound(t *testing.T) {
 	}
 
 	click("nav-nodes")
+	click("node-toggle-all")
 	click("pick-国内网站|n1")
 	click("pick-GCLASH|n4")
 	click("nav-overview")
@@ -2126,9 +2160,7 @@ func TestDelayTestReportsMissingCoreWithoutBlocking(t *testing.T) {
 	}
 }
 
-// TestDelayTestAnimatesWhileRunning starts a real core with unreachable nodes:
-// the sweep has to leave the window responsive, show the running state, cycle
-// the spinner in the delay cells and only then write the numbers.
+// Hold the two local probes until the window has painted its running state.
 func TestDelayTestAnimatesWhileRunning(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a mihomo process")
@@ -2146,15 +2178,24 @@ func TestDelayTestAnimatesWhileRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	release := make(chan struct{}, 2)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+			w.WriteHeader(http.StatusBadGateway)
+		case <-r.Context().Done():
+		}
+	}))
+	defer proxy.Close()
+	defer close(release)
 	if err := store.Update(func(state *core.State) error {
-		// A blackholed address plus a long probe timeout keeps the sweep
-		// running long enough to observe; a refused connection would finish
-		// before the first frame is drawn.
+		state.Settings.MixedPort = freeTCPPort(t)
+		state.Settings.Controller = "127.0.0.1:" + strconv.Itoa(freeTCPPort(t))
 		state.Settings.TestTimeout = 20000
+		state.Settings.TestURL = "http://127.0.0.1/test"
 		for _, name := range []string{"香港", "日本"} {
 			state.Nodes = append(state.Nodes, core.Node{
-				ID: name, Name: name, Type: "ss", Server: "10.255.255.1", Port: 1,
-				Config: map[string]any{"cipher": "aes-128-gcm", "password": "pw"},
+				ID: name, Name: name, Type: "http", Server: "127.0.0.1", Port: proxy.Listener.Addr().(*net.TCPAddr).Port,
 			})
 		}
 		return nil
@@ -2194,8 +2235,8 @@ func TestDelayTestAnimatesWhileRunning(t *testing.T) {
 	if status := serialize(t, world, page, "node-status"); !strings.Contains(status, "正在测试") {
 		t.Fatalf("status does not show the running sweep: %q", status)
 	}
-	if button := serialize(t, world, page, "node-test"); !strings.Contains(button, `aria-label="测试中"`) ||
-		!strings.Contains(button, "group-ping.svg") ||
+	if button := serialize(t, world, page, "node-test"); !strings.Contains(button, `aria-label="停止测速"`) ||
+		!strings.Contains(button, "group-stop.svg") ||
 		!strings.Contains(button, "testing") {
 		t.Fatalf("the button does not animate: %q", button)
 	}
@@ -2215,7 +2256,9 @@ func TestDelayTestAnimatesWhileRunning(t *testing.T) {
 		t.Fatalf("the spinner never advanced: %q", first)
 	}
 	// And the result must land once the core answers.
-	deadline := time.Now().Add(120 * time.Second)
+	release <- struct{}{}
+	release <- struct{}{}
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
 		if err := rt.Update(1.0 / 60); err != nil {
@@ -2231,6 +2274,21 @@ func TestDelayTestAnimatesWhileRunning(t *testing.T) {
 	if cells := delayCellsOf(t, world, page); containsSpinner(cells) {
 		t.Fatalf("the spinner survived the result: %q", cells)
 	}
+	for _, id := range []string{"group-ping-未分组", "node-test"} {
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Dispatch(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		settleUI(t, rt, world, 1)
+		if strings.Contains(serialize(t, world, page, "node-status"), "已停止延迟测试") && !containsSpinner(delayCellsOf(t, world, page)) {
+			return
+		}
+	}
+	t.Fatalf("cancel did not stop the running sweep: %s", serialize(t, world, page, "node-status"))
 }
 
 func TestNodeSpeedModes(t *testing.T) {
@@ -2270,10 +2328,6 @@ func TestNodeSpeedModes(t *testing.T) {
 	event("nav-nodes", htmlui.EventClick, "")
 	check([]string{"100 ms", "200 ms", "150 ms"})
 	event("group-sort-未分组", htmlui.EventClick, "")
-	if button := serialize(t, world, page, "group-sort-未分组"); !strings.Contains(button, "group-sort-name.svg") {
-		t.Fatalf("sort button did not show name order: %s", button)
-	}
-	event("group-sort-未分组", htmlui.EventClick, "")
 	check([]string{"100 ms", "150 ms", "200 ms"})
 	if button := serialize(t, world, page, "group-sort-未分组"); !strings.Contains(button, "group-sort-result.svg") {
 		t.Fatalf("sort button did not show result order: %s", button)
@@ -2294,6 +2348,10 @@ func TestNodeSpeedModes(t *testing.T) {
 	if button := serialize(t, world, page, "node-test"); !strings.Contains(button, "group-ping.svg") ||
 		!strings.Contains(button, `aria-label="测试全部延迟"`) {
 		t.Fatalf("toolbar button did not switch to ping mode: %s", button)
+	}
+	event("group-sort-未分组", htmlui.EventClick, "")
+	if button := serialize(t, world, page, "group-sort-未分组"); !strings.Contains(button, "group-sort-name.svg") {
+		t.Fatalf("sort button did not show name order: %s", button)
 	}
 	event("group-sort-未分组", htmlui.EventClick, "")
 	check([]string{"100 ms", "200 ms", "150 ms"})
@@ -2396,6 +2454,10 @@ func TestNodePageGroupsBySubscription(t *testing.T) {
 	}
 	settleUI(t, rt, world, 2)
 
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "node-toggle-all", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
 	markup := serialize(t, world, page, "node-groups")
 	for _, label := range []string{"国内网站", "海外AI", "未分组"} {
 		if !strings.Contains(markup, label) {
@@ -2460,13 +2522,18 @@ func TestNodeGroupCollapseAndExpand(t *testing.T) {
 			t.Fatalf("group toggle hint should show %q: %s", label, hint)
 		}
 	}
+	checkToggle("全部展开", "node-expand-all.svg")
+	if initial := serialize(t, world, page, "node-groups"); strings.Count(initial, "collapsed") != 2 || !strings.Contains(initial, "pick-GCLASH|n4") {
+		t.Fatalf("new subscription groups must be folded and ungrouped imports visible: %s", initial)
+	}
+	click("node-toggle-all")
 	checkToggle("全部折叠", "node-collapse-all.svg")
 	markup := serialize(t, world, page, "node-groups")
 	if !strings.Contains(markup, "caret-down.svg") || strings.Contains(markup, "collapsed") {
-		t.Fatalf("groups do not start expanded: %s", markup)
+		t.Fatalf("expand all failed: %s", markup)
 	}
 	click("group-sort-国内网站")
-	if sortButton := serialize(t, world, page, "group-sort-国内网站"); !strings.Contains(sortButton, "group-sort-name.svg") {
+	if sortButton := serialize(t, world, page, "group-sort-国内网站"); !strings.Contains(sortButton, "group-sort-result.svg") {
 		t.Fatalf("sort button did not change: %s", sortButton)
 	}
 	if other := serialize(t, world, page, "group-sort-海外AI"); !strings.Contains(other, "group-sort-default.svg") {
@@ -2532,6 +2599,7 @@ func TestGroupedNodeActionsUseNodeID(t *testing.T) {
 		settleUI(t, rt, world, 2)
 	}
 	click("nav-nodes")
+	click("node-toggle-all")
 
 	// Collapse the first group; the remaining cards must still be addressable.
 	click("group-toggle-国内网站")
@@ -2578,6 +2646,7 @@ func TestGroupsKeepIndependentSelections(t *testing.T) {
 		settleUI(t, rt, world, 2)
 	}
 	click("nav-nodes")
+	click("node-toggle-all")
 	click("pick-国内网站|n1")
 	click("pick-海外AI|n3")
 	click("pick-GCLASH|n4")
@@ -2668,6 +2737,7 @@ func TestNodeGroupsDoNotOverlapWhenExpanded(t *testing.T) {
 		settleUI(t, rt, world, 2)
 	}
 	click("nav-nodes")
+	click("node-toggle-all")
 
 	labels := []string{"国内网站", "海外AI", "大组一", "大组二", "未分组"}
 	previousBottom := float32(0)

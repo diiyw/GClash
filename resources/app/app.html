@@ -203,7 +203,9 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .node-action-hint { display: none; position: absolute; top: 39px; right: 0; z-index: 10; padding: 4px 8px; border-radius: 5px; background: #141f2f; color: #f2f6ff; font-size: 12px; white-space: nowrap; pointer-events: none; }
 .node-action:enabled:hover + .node-action-hint, .node-action:focus-visible + .node-action-hint { display: block; }
 .group-caret { flex: 0 0 auto; width: 12px; height: 12px; display: block; }
-.group-current { max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: #2864d7; }
+.group-current { max-width: 27%; min-width: 0; height: 28px; padding: 0 5px; border-radius: 6px; background: transparent; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: #2864d7; }
+.group-current:enabled:hover { background: #dae5f1; }
+.theme-dark .group-current:enabled:hover { background: #344b6e; }
 .theme-dark .group-current { color: #a6c9ff; }
 .group-head .group-action { width: auto; flex-basis: auto; min-width: 28px; gap: 5px; padding: 0 7px; color: #40516c; font-size: 12px; }
 .theme-dark .group-head .group-action { color: #c7d4e5; }
@@ -249,7 +251,15 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 /* Keep the top edge of the grid on a whole pixel across fonts. */
 .node-heading .sub { line-height: 16px; }
 #node-search { height: 38px; }
+#group-tools-dialog .network-dialog { overflow-y: auto; }
+#group-tools-dialog .pill { flex: 1; min-width: 0; padding: 0 4px; }
+#group-tools-title { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.group-head .group-action.filtered { color: #2864d7; background: #dfebff; }
 .node-card-line .tag { line-height: 12px; }
+.pin-mark { display: none; }
+.pinned .pin-mark { display: block; flex-shrink: 0; padding: 2px 4px; border-radius: 4px; font-size: 10px; color: #805113; background: #fff0d5; }
+.theme-dark .pinned .pin-mark { color: #f5cd8a; background: #4b3922; }
+.node-card-hit:disabled { cursor: default; }
 .choice-mark { width: 15px; height: 15px; flex-shrink: 0; border-radius: 8px; border: 1px solid #b7c4d5; }
 .choice-mark img { display: none; }
 .active .choice-mark { border: 0; }
@@ -302,6 +312,9 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 #overview-test-status[hidden], #overview-proxy-error[hidden], #overview-direct[hidden] { display: none; }
 #overview-group { width: 168px; max-width: 36%; min-width: 0; height: 32px; font-size: 13px; font-weight: 600; }
 #overview-group:disabled { opacity: 1; }
+#overview-path { margin-top: 9px; flex-shrink: 0; min-width: 0; }
+#overview-path[hidden] { display: none; }
+#overview-path .pill { min-width: 0; flex: 1; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #overview-nodes { margin-top: 13px; height: 46px; flex: 1 0 auto; overflow-y: auto; overflow-x: hidden; }
 #overview-grid { display: grid; grid-template-columns: repeat(3, 1fr); align-content: start; gap: 8px; }
 .overview-choice { height: 46px; gap: 2px; padding: 0 8px 0 10px; border-radius: 8px; }
@@ -830,6 +843,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
               <button class="group-action" id="overview-download" aria-label="测试下载速度" title="测试下载速度"><img id="overview-download-icon" src="icons/group-download.svg" alt=""><span id="overview-download-label">测下载</span></button>
             </div>
           </div>
+          <div id="overview-path" class="pills" role="group" aria-label="当前出口路径，点击分组切换成员" hidden></div>
           <span id="overview-direct" class="status-line" hidden>进入 GClash 的连接将直接访问目标，无需选择节点。</span>
           <span id="overview-test-status" class="status-line" role="status" hidden></span>
           <div id="overview-nodes" role="group" aria-labelledby="overview-nodes-label"><div id="overview-grid"></div></div>
@@ -886,7 +900,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
         </div>
       </div>
       <div class="row">
-        <input id="node-search" type="text" placeholder="搜索节点、协议或分组">
+        <input id="node-search" type="text" placeholder="搜索节点、协议、分组或 delay&lt;200">
         <button id="node-hide-unavailable" class="ghost">隐藏不可用</button>
       </div>
       <div id="node-groups" class="group-list"></div>
@@ -1088,13 +1102,18 @@ input::placeholder, textarea::placeholder { color: #677a91; }
             <div class="row"><button class="switch" role="switch" id="set-ipv6" aria-label="启用 IPv6"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">启用 IPv6</span></div>
             <div class="row"><button class="switch" role="switch" id="set-unified" aria-label="统一延迟"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">统一延迟</span></div>
             <div class="row"><button class="switch" role="switch" id="set-follow" title="规则模式下，若所选分组尚无规则使用，自动让父分组指向它" aria-label="自动切换父分组"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动切换父分组</span></div>
+            <div class="row"><button class="switch" role="switch" id="set-auto-close" title="切换或取消固定时断开经过原节点或联动父分组的连接，可能影响其他分组。切换模式或关闭系统代理时断开全部连接" aria-label="自动断开连接"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动断开连接</span></div>
           </div>
         </div>
         <div class="card">
           <h2>延迟测试</h2>
           <div class="grid2">
-            <label class="field"><span>测试地址</span><input id="set-test-url" type="text" placeholder="https://www.gstatic.com/generate_204"></label>
-            <label class="field"><span>超时（毫秒）</span><input id="set-timeout" type="text" placeholder="5000"></label>
+            <label class="field"><span>测试地址</span><input id="set-test-url" type="text" placeholder="http://cp.cloudflare.com/generate_204"></label>
+            <label class="field"><span>超时（毫秒）</span><input id="set-timeout" type="text" placeholder="10000"></label>
+          </div>
+          <div class="grid2" style="margin-top:12px">
+            <div class="row"><button class="switch" role="switch" id="set-auto-delay" aria-label="自动检测当前节点延迟" title="停留在总览时，定期测试当前分组链路的末端节点"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动检测当前节点延迟</span></div>
+            <label class="field"><span>检测间隔（分钟）</span><input id="set-auto-delay-minutes" type="text" placeholder="5"></label>
           </div>
         </div>
       </div>
@@ -1139,6 +1158,24 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <button id="node-menu-test">测试 Ping</button>
     <button id="node-menu-delete">删除节点</button>
   </div>
+
+  <section id="group-tools-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="group-tools-title" hidden>
+    <div class="dialog network-dialog">
+      <h2 id="group-tools-title"></h2>
+      <label class="field"><span>筛选本组节点</span><div id="group-filter-slot"></div></label>
+      <div class="pills">
+        <button id="group-case" class="pill" aria-pressed="false">区分大小写</button>
+        <button id="group-word" class="pill" aria-pressed="false">全词匹配</button>
+        <button id="group-regex" class="pill" aria-pressed="false">正则表达式</button>
+      </div>
+      <p class="sub">可用 type=ss、delay&lt;200、delay=timeout 或 delay=error 筛选。筛选不影响整组测速。</p>
+      <div class="pills"><button id="group-show-type" class="pill" aria-pressed="true">显示协议和分组类型</button></div>
+      <label class="field"><span>本组测速地址</span><div id="group-url-slot"></div></label>
+      <p class="sub">留空沿用分组或默认地址。此设置只用于手动测速，不改变内核健康检查。</p>
+      <span id="group-tools-status" class="status-line network-error" role="alert"></span>
+      <div class="row"><button id="group-tools-reset" class="ghost">重置</button><span class="spacer"></span><button id="group-tools-cancel" class="ghost">取消</button><button id="group-tools-save" class="primary">应用</button></div>
+    </div>
+  </section>
 
   <section id="sysproxy-settings-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="sysproxy-settings-title" hidden>
     <div class="dialog network-dialog">
@@ -1264,6 +1301,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   <div id="proxy-bypass-chip-template" class="proxy-bypass-chip">
     <span id="proxy-bypass-chip-text"></span><button id="proxy-bypass-chip-remove" type="button">×</button>
   </div>
+  <button id="overview-level-template" class="pill"></button>
   <option id="dialog-option-template">选项</option>
   <option id="rule-type-option-template">类型</option>
   <textarea id="node-input-template" aria-label="节点分享链接"></textarea>
@@ -1284,7 +1322,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <td class="rule-actions"><button class="rule-del" id="rule-delete" title="删除规则">×</button></td>
   </tr></tbody></table>
   <div id="overview-choice-template" class="node-card overview-choice">
-    <button id="choice-pick" class="node-card-hit"><span class="choice-mark"><img src="icons/selected.svg" alt=""></span><span id="choice-name" class="node-name"></span></button>
+    <button id="choice-pick" class="node-card-hit"><span class="choice-mark"><img src="icons/selected.svg" alt=""></span><span id="choice-name" class="node-name"></span><span class="pin-mark">固定</span></button>
     <button id="choice-delay" class="delay"></button>
     <button id="choice-download" class="delay download"></button>
   </div>
@@ -1293,10 +1331,11 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       <button class="group-toggle" id="group-toggle">
         <img class="group-caret" id="group-caret" alt="" src="icons/caret-down.svg">
         <span class="group-name" id="group-name">分组</span>
-        <span class="group-current" id="group-current"></span>
         <span class="spacer"></span>
         <span class="group-count" id="group-count">0</span>
       </button>
+      <button class="group-current" id="group-current"></button>
+      <button class="group-action" id="group-options" aria-label="分组筛选、协议显示和测速地址" aria-haspopup="dialog">•••</button>
       <button class="group-action" id="group-sort" aria-label="默认排序" title="默认排序"><img id="group-sort-icon" src="icons/group-sort-default.svg" alt=""><span id="group-sort-label"></span></button>
       <button class="group-action" id="group-ping" aria-label="测试 Ping 延迟" title="测试 Ping 延迟"><img src="icons/group-ping.svg" alt=""><span>测延迟</span></button>
       <button class="group-action" id="group-download" aria-label="测试下载速度" title="测试下载速度"><img id="group-download-icon" src="icons/group-download.svg" alt=""><span id="group-download-label"></span></button>
@@ -1311,7 +1350,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
         <span class="choice-mark"><img src="icons/selected.svg" alt=""></span>
         <span class="node-name" id="row-name">节点</span>
       </span>
-      <span class="node-card-line"><span class="tag" id="row-type">type</span></span>
+      <span class="node-card-line"><span class="tag" id="row-type">type</span><span class="pin-mark">固定</span></span>
     </button>
     <button class="delay" id="row-delay" disabled>-</button>
   </div>

@@ -42,7 +42,11 @@ func ProxyLabel(name string) string {
 type Engine struct {
 	// lifecycleMu serializes changes to the child process and system proxy.
 	lifecycleMu     sync.Mutex
+	background      sync.WaitGroup
+	cancelRestore   context.CancelFunc
+	appliedProfiles []string
 	routingRevision atomic.Uint64
+	configRevision  atomic.Uint64
 	lifecycle       context.Context
 	cancelLifecycle context.CancelFunc
 
@@ -405,6 +409,9 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, erro
 			}
 		}
 	}
+	if err := writeProxyProviders(&builder, state); err != nil {
+		return runtimeConfig{}, fmt.Errorf("gclash: encode proxy providers: %w", err)
+	}
 	writef("proxy-groups:")
 	for _, line := range groupLines(append(groups, defaultGroup(nodes, groups))) {
 		writef("%s", line)
@@ -455,72 +462,22 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, erro
 // Publish after a routing operation, including any rollback, has finished.
 func (e *Engine) RoutingRevision() uint64 { return e.routingRevision.Load() }
 
-// SelectorGroups lists the picker's groups for the current mode. Prefer the
-// live members and choices, and fall back to the saved configuration offline.
-func (e *Engine) SelectorGroups(state State) []CoreProxy {
-	if state.Settings.Mode == ModeDirect {
-		return nil
-	}
-	active := e.activeSelectors()
-	settings := state.Settings
-	groups := configuredSelectors(state)
-	selectors := make([]CoreProxy, 0, len(groups))
-	for _, group := range groups {
-		if proxy, ok := active[group.Name]; ok {
-			selectors = append(selectors, proxy)
-			continue
-		}
-		selected := settings.GroupSelections[group.Name]
-		if group.Name == GroupName {
-			selected = settings.Selected
-		}
-		selectors = append(selectors, CoreProxy{Name: group.Name, All: group.Proxies, Now: selected})
-	}
-	return selectors
-}
+// ConfigRevision changes only when a fresh rule table is loaded.
+func (e *Engine) ConfigRevision() uint64 { return e.configRevision.Load() }
 
-func configuredSelectors(state State) []Group {
-	nodes := configNodes(state)
-	groups := configGroups(state, nodes)
-	if state.Settings.Mode == ModeGlobal {
-		members := []string{"DIRECT", "REJECT"}
-		for _, node := range nodes {
-			members = append(members, node.Name)
-		}
-		for _, group := range groups {
-			members = append(members, group.Name)
-		}
-		members = append(members, GroupName)
-		return []Group{{Name: GlobalModeGroup, Type: "select", Proxies: members}}
-	}
-	selectors := []Group{defaultGroup(nodes, groups)}
-	for _, group := range groups {
-		if group.Type == "select" {
-			selectors = append(selectors, group)
-		}
-	}
-	// Lead with the selector used by MATCH, including in the tray.
-	target := state.MatchTarget
-	if target == "" {
-		target, _ = state.matchOutbound()
-	}
-	for i, group := range selectors {
-		if group.Name == target {
-			copy(selectors[1:i+1], selectors[:i])
-			selectors[0] = group
-			break
-		}
-	}
-	return selectors
-}
+// NotifyProxyChange refreshes the tray when a health check changes the route.
+func (e *Engine) NotifyProxyChange() { e.routingRevision.Add(1) }
 
 func defaultGroup(nodes []Node, groups []Group) Group {
 	group := Group{Name: GroupName, Type: "select"}
-	if len(nodes) > 0 {
-		for _, node := range nodes {
-			group.Proxies = append(group.Proxies, node.Name)
-		}
-		for _, candidate := range groups {
+	for _, node := range nodes {
+		group.Proxies = append(group.Proxies, node.Name)
+	}
+	// Preserve the original default exit of the built-in selector even
+	// when GLOBAL receives the subscription's document order.
+	slices.Sort(group.Proxies)
+	for _, candidate := range groups {
+		if candidate.Name != GlobalModeGroup {
 			group.Proxies = append(group.Proxies, candidate.Name)
 		}
 	}
@@ -549,6 +506,9 @@ func rulesFor(settings Settings) []string {
 	return rules
 }
 
+// ProxyGroups includes hidden groups so a parent can still select them.
+func (s State) ProxyGroups() []Group { return configGroups(s, configNodes(s)) }
+
 // configGroups flattens the proxy-groups of every enabled subscription plus the
 // hand-made ones and keeps only members that actually exist. A group that ends
 // up empty, or that only referenced other dropped groups, is removed: mihomo
@@ -557,7 +517,7 @@ func configGroups(state State, nodes []Node) []Group {
 	candidates := make([]Group, 0, len(state.Groups)+4)
 	seen := map[string]bool{}
 	add := func(group Group) {
-		if group.Name == "" || seen[group.Name] || len(group.Proxies) == 0 {
+		if group.Name == "" || seen[group.Name] || len(group.Proxies) == 0 && !group.dynamic() {
 			return
 		}
 		seen[group.Name] = true
@@ -568,7 +528,7 @@ func configGroups(state State, nodes []Node) []Group {
 			continue
 		}
 		for _, group := range sub.Groups {
-			add(group)
+			add(sub.runtimeGroup(group))
 		}
 	}
 	for _, group := range state.Groups {
@@ -582,7 +542,7 @@ func configGroups(state State, nodes []Node) []Group {
 	// assuming all groups survive and shrinks until it stops changing, which
 	// removes a group together with everything that only referenced it.
 	known := map[string]bool{}
-	for _, builtin := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"} {
+	for _, builtin := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE"} {
 		known[builtin] = true
 	}
 	for _, node := range nodes {
@@ -603,7 +563,7 @@ func configGroups(state State, nodes []Node) []Group {
 					kept = append(kept, member)
 				}
 			}
-			if len(kept) == 0 {
+			if len(kept) == 0 && !group.dynamic() {
 				continue
 			}
 			group.Proxies = kept
@@ -617,7 +577,7 @@ func configGroups(state State, nodes []Node) []Group {
 		}
 		// Rebuild the allowed names without the groups that just disappeared.
 		known = map[string]bool{}
-		for _, builtin := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"} {
+		for _, builtin := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE"} {
 			known[builtin] = true
 		}
 		for _, node := range nodes {
@@ -654,6 +614,9 @@ func groupLines(groups []Group) []string {
 		for _, key := range keys {
 			lines = append(lines, fmt.Sprintf("    %s: %s", key, inlineScalar(group.Config[key])))
 		}
+		if len(group.Proxies) == 0 {
+			continue
+		}
 		lines = append(lines, "    proxies:")
 		for _, member := range group.Proxies {
 			lines = append(lines, fmt.Sprintf("      - %s", quoteIfNeeded(member)))
@@ -665,10 +628,16 @@ func groupLines(groups []Group) []string {
 // inlineScalar renders a small option value on one line.
 func inlineScalar(value any) string {
 	switch typed := value.(type) {
+	case []string:
+		parts := make([]string, len(typed))
+		for i, s := range typed {
+			parts[i] = strconv.Quote(s)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
 	case []any:
 		parts := make([]string, 0, len(typed))
 		for _, item := range typed {
-			parts = append(parts, fmt.Sprint(item))
+			parts = append(parts, inlineScalar(item))
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case string:
@@ -728,17 +697,30 @@ func quoteIfNeeded(name string) string {
 }
 
 func configNodes(state State) []Node {
-	enabledSubs := make(map[string]bool, len(state.Subscriptions))
-	for _, sub := range state.Subscriptions {
-		enabledSubs[sub.ID] = sub.Enabled
+	// GLOBAL inherits the document's node order. A refresh replaces one
+	// subscription's records at the end of the store, so use the subscription
+	// order and keep each document's own order within it.
+	order := make(map[string]int, len(state.Subscriptions)+1)
+	for index, sub := range state.Subscriptions {
+		if sub.Enabled {
+			order[sub.ID] = index
+		}
 	}
+	order[""] = len(state.Subscriptions)
 	available := make([]Node, 0, len(state.Nodes))
 	for _, node := range state.Nodes {
-		if node.Type != "" && node.Server != "" && (node.SubID == "" || enabledSubs[node.SubID]) {
+		if _, enabled := order[node.SubID]; enabled && node.Type != "" && node.Server != "" {
 			available = append(available, node)
 		}
 	}
-	sort.SliceStable(available, func(i, j int) bool { return available[i].Name < available[j].Name })
+	sort.SliceStable(available, func(i, j int) bool {
+		a, b := available[i], available[j]
+		if a.SubID == "" && b.SubID == "" {
+			// Manual imports have no subscription document to follow.
+			return a.Name < b.Name
+		}
+		return order[a.SubID] < order[b.SubID]
+	})
 	return available
 }
 
@@ -778,6 +760,7 @@ func (e *Engine) apply() error {
 }
 
 func (e *Engine) applyConfig(settings Settings) error {
+	e.stopRestoring()
 	defer e.routingRevision.Add(1)
 	if err := e.lifecycle.Err(); err != nil {
 		return err
@@ -803,6 +786,7 @@ func (e *Engine) applyConfig(settings Settings) error {
 		return err
 	}
 	if !e.Enabled {
+		e.configRevision.Add(1)
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(e.lifecycle, 30*time.Second)
@@ -905,8 +889,10 @@ func (e *Engine) reload(ctx context.Context, client *Client, path string, force 
 	e.version = version
 	e.lastError = ""
 	e.mu.Unlock()
+	e.configRevision.Add(1)
 	e.watchStreams(client)
-	return e.selectGroups(ctx, client, settings)
+	e.restoreSelections(ctx, client, settings)
+	return nil
 }
 
 // start launches the core process with the configuration and waits for it.
@@ -932,8 +918,10 @@ func (e *Engine) start(ctx context.Context, client *Client, path string, setting
 	e.version = version
 	e.lastError = ""
 	e.mu.Unlock()
+	e.configRevision.Add(1)
 	e.watchStreams(client)
-	return e.selectGroups(ctx, client, settings)
+	e.restoreSelections(ctx, client, settings)
+	return nil
 }
 
 func (e *Engine) setError(err error) {
@@ -957,49 +945,49 @@ func onOffText(enabled bool) string {
 	return "关闭"
 }
 
-// SetMode switches between global, rule and direct routing. Global mode routes
-// through mihomo's GLOBAL selector rather than GCLASH, so its saved choice is
-// restored before the patch: this keeps the two selectors independent and puts
-// the new mode's node in effect as part of the same action.
+// SetMode changes only the running mode. A rejected PATCH must leave both
+// the saved mode and every live selection untouched.
 func (e *Engine) SetMode(mode Mode) error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	defer e.routingRevision.Add(1)
-	client := e.Client()
-	previous := e.store.SettingsSnapshot().Mode
-	if err := e.store.SetMode(mode); err != nil {
+	if err := e.lifecycle.Err(); err != nil {
 		return err
 	}
-	e.Log("info", "切换代理模式：%s", mode)
-	if mode == ModeGlobal {
-		// PATCH /configs never rewrites a selector. Restore GLOBAL's own saved
-		// member before taking effect, so global mode does not silently use the
-		// rule-mode selector's last choice (mihomo's cachefile does that).
-		if err := e.selectGroups(e.lifecycle, client, e.store.SettingsSnapshot()); err != nil {
-			_ = e.store.SetMode(previous)
+	switch mode {
+	case ModeRule, ModeGlobal, ModeDirect:
+	default:
+		return fmt.Errorf("未知代理模式 %q", mode)
+	}
+	settings := e.store.SettingsSnapshot()
+	client := e.Client()
+	live := e.Enabled && client != nil && e.ProcessAlive()
+	if live {
+		ctx, cancel := context.WithTimeout(e.lifecycle, 10*time.Second)
+		defer cancel()
+		if err := client.PatchConfigs(ctx, map[string]any{"mode": string(mode)}); err != nil {
+			e.setError(err)
 			return err
 		}
+		if mode == ModeGlobal && settings.GroupSelections[GlobalModeGroup] == "" {
+			proxies, err := client.Proxies(ctx)
+			if err == nil {
+				err = leaveDefaultGlobalExit(ctx, client, proxies)
+			}
+			if err != nil {
+				e.Log("warning", "已切换为全局模式，选择默认出口失败：%v", err)
+			}
+		}
 	}
-	if err := e.patch(map[string]any{"mode": string(mode)}); err != nil {
-		// A rejected patch leaves the running tunnel in its old mode. Keep the
-		// persisted setting in agreement instead of showing a mode that lied.
-		_ = e.store.SetMode(previous)
-		return err
+	if err := e.store.SetMode(mode); err != nil {
+		if !live {
+			return err
+		}
+		e.Log("warning", "已切换代理模式，保存失败：%v", err)
 	}
-	return nil
-}
-
-// patch sends one hot configuration update to the running core.
-func (e *Engine) patch(update map[string]any) error {
-	client := e.Client()
-	if client == nil || !e.Enabled || !e.ProcessAlive() {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := client.PatchConfigs(ctx, update); err != nil {
-		e.setError(err)
-		return err
+	e.Log("info", "切换代理模式：%s", mode)
+	if live && !settings.DisableAutoClose {
+		e.closeAllAfterSwitch(client)
 	}
 	return nil
 }
@@ -1016,163 +1004,36 @@ func (e *Engine) Client() *Client {
 // the user can correct the field, whereas silently reverting would throw away
 // what was just typed (a core path, for example).
 func (e *Engine) ApplySettings(settings Settings) error {
+	return e.EditSettings(func(current *Settings) { *current = settings })
+}
+
+// EditSettings applies a form's changes to the latest settings. A proxy
+// selection may have completed while the form was open or waiting to save.
+func (e *Engine) EditSettings(edit func(*Settings)) error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
-	if err := e.store.SetSettings(settings); err != nil {
+	if err := e.store.Update(func(state *State) error {
+		edit(&state.Settings)
+		return nil
+	}); err != nil {
 		return err
 	}
 	return e.apply()
 }
-
-type selectorChoice struct{ group, name string }
 
 func (s *Settings) rememberChoice(group, name string) {
 	if group == GroupName {
 		s.Selected = name
 		return
 	}
+	if name == "" {
+		delete(s.GroupSelections, group)
+		return
+	}
 	if s.GroupSelections == nil {
 		s.GroupSelections = map[string]string{}
 	}
 	s.GroupSelections[group] = name
-}
-
-// SelectGroup commits the requested choice and any parent switch together.
-// Both system proxy and TUN use the same rule-mode selection.
-func (e *Engine) SelectGroup(group, name string) error {
-	e.lifecycleMu.Lock()
-	defer e.lifecycleMu.Unlock()
-	defer e.routingRevision.Add(1)
-	if group == "" {
-		group = GroupName
-	}
-	previous := e.store.SettingsSnapshot()
-	next := previous.clone()
-	next.rememberChoice(group, name)
-	changes := []selectorChoice{{group, name}}
-	client := e.Client()
-	var undo []selectorChoice
-	rollback := func(cause error) error {
-		ctx, cancel := context.WithTimeout(e.lifecycle, 3*time.Second)
-		defer cancel()
-		for _, old := range slices.Backward(undo) {
-			cause = errors.Join(cause, client.Select(ctx, old.group, old.name))
-		}
-		return cause
-	}
-	if e.Enabled && client != nil && e.ProcessAlive() {
-		ctx, cancel := context.WithTimeout(e.lifecycle, 8*time.Second)
-		defer cancel()
-		proxies, err := readySelectors(ctx, client, group)
-		if err != nil {
-			return err
-		}
-		if next.Mode == ModeRule && !next.DisableAutoFollow && group != GroupName && group != GlobalModeGroup {
-			if parent := e.followParent(ctx, client, proxies, group); parent != "" {
-				next.rememberChoice(parent, group)
-				changes = append(changes, selectorChoice{parent, group})
-			}
-		}
-		for _, target := range changes {
-			proxy := proxies[target.group]
-			if !slices.Contains(proxy.All, target.name) {
-				return rollback(fmt.Errorf("分组 %s 中没有 %s", ProxyLabel(target.group), ProxyLabel(target.name)))
-			}
-			if proxy.Now == target.name {
-				continue
-			}
-			if err := client.Select(ctx, target.group, target.name); err != nil {
-				return rollback(err)
-			}
-			if proxy.Now != "" {
-				undo = append(undo, selectorChoice{target.group, proxy.Now})
-			}
-		}
-		confirmed, err := client.Proxies(ctx)
-		if err != nil {
-			return rollback(err)
-		}
-		for _, target := range changes {
-			if confirmed[target.group].Now != target.name {
-				return rollback(fmt.Errorf("内核未切换 %s 到 %s", ProxyLabel(target.group), ProxyLabel(target.name)))
-			}
-		}
-	}
-	save := func(settings Settings) error {
-		return e.store.Update(func(state *State) error {
-			state.Settings.Selected = settings.Selected
-			state.Settings.GroupSelections = settings.GroupSelections
-			return nil
-		})
-	}
-	if err := save(next); err != nil {
-		return errors.Join(rollback(err), save(previous))
-	}
-	if e.tunActive && len(undo) > 0 {
-		e.closeOldTunConnections(client, undo)
-	}
-	return nil
-}
-
-// The controller can answer /version before it has published any groups.
-func readySelectors(ctx context.Context, client *Client, required string) (map[string]CoreProxy, error) {
-	for attempt := 0; ; attempt++ {
-		proxies, err := client.Proxies(ctx)
-		if err != nil || required == "" || len(proxies[required].All) > 0 {
-			return proxies, err
-		}
-		if attempt == 20 {
-			return nil, fmt.Errorf("内核未加载分组 %s", ProxyLabel(required))
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
-
-// selectGroups restores each group's own choice. A stale member is skipped so
-// a removed node never prevents the rest of the configuration from applying.
-func (e *Engine) selectGroups(parent context.Context, client *Client, settings Settings) error {
-	if client == nil || !e.Enabled || !e.ProcessAlive() {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	defer cancel()
-	required := ""
-	if settings.Mode == ModeGlobal && settings.GroupSelections[GlobalModeGroup] != "" {
-		required = GlobalModeGroup
-	} else if settings.Selected != GroupName || len(settings.GroupSelections) > 0 {
-		required = GroupName
-	}
-	proxies, err := readySelectors(ctx, client, required)
-	if err != nil {
-		return err
-	}
-	selections := make(map[string]string, len(settings.GroupSelections)+1)
-	for group, name := range settings.GroupSelections {
-		selections[group] = name
-	}
-	selections[GroupName] = settings.Selected
-	var firstErr error
-	for group, name := range selections {
-		if name == "" || (group == GroupName && name == GroupName) {
-			continue
-		}
-		selector, ok := proxies[group]
-		if !ok {
-			continue
-		}
-		if !slices.Contains(selector.All, name) {
-			e.Log("warning", "分组 %s 的节点 %s 已不可用，保留当前选择", ProxyLabel(group), ProxyLabel(name))
-			continue
-		}
-		if err := client.Select(ctx, group, name); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
 }
 
 // GroupName reports the active proxy inside the GClash selector.
@@ -1197,7 +1058,7 @@ func (e *Engine) GroupName() string {
 // ActiveGroups reports the live selection of every selector group.
 func (e *Engine) ActiveGroups() map[string]string {
 	selections := map[string]string{}
-	for name, proxy := range e.activeSelectors() {
+	for name, proxy := range e.LiveGroups() {
 		if proxy.Now != "" {
 			selections[name] = proxy.Now
 		}
@@ -1205,19 +1066,26 @@ func (e *Engine) ActiveGroups() map[string]string {
 	return selections
 }
 
-func (e *Engine) activeSelectors() map[string]CoreProxy {
+// LiveProxies captures groups, members, pins and latency history together.
+func (e *Engine) LiveProxies() map[string]CoreProxy {
 	client := e.Client()
 	if client == nil || !e.Enabled || !e.ProcessAlive() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(e.lifecycle, 3*time.Second)
 	defer cancel()
-	proxies, err := client.Proxies(ctx)
+	proxies, err := e.pickerProxies(ctx, client)
 	if err != nil {
 		return nil
 	}
+	return proxies
+}
+
+// LiveGroups includes hidden groups referenced by a visible parent.
+func (e *Engine) LiveGroups() map[string]CoreProxy {
+	proxies := e.LiveProxies()
 	for name, proxy := range proxies {
-		if !strings.EqualFold(proxy.Type, "Selector") {
+		if len(proxy.All) == 0 && !proxy.IsGroup() {
 			delete(proxies, name)
 			continue
 		}
@@ -1225,68 +1093,6 @@ func (e *Engine) activeSelectors() map[string]CoreProxy {
 		proxies[name] = proxy
 	}
 	return proxies
-}
-
-// TestProxy measures one proxy with the configured URL and timeout.
-func (e *Engine) TestProxy(name string) map[string]int {
-	client := e.Client()
-	if !e.Enabled || client == nil || !e.ProcessAlive() || strings.TrimSpace(name) == "" {
-		return nil
-	}
-	settings := e.store.SettingsSnapshot()
-	testURL := strings.TrimSpace(settings.TestURL)
-	if testURL == "" {
-		testURL = DefaultSettings().TestURL
-	}
-	timeout := time.Duration(settings.TestTimeout) * time.Millisecond
-	if timeout <= 0 {
-		timeout = time.Duration(DefaultSettings().TestTimeout) * time.Millisecond
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout+time.Second)
-	defer cancel()
-	delay, err := client.Delay(ctx, name, testURL, timeout)
-	if err != nil {
-		return map[string]int{name: -1}
-	}
-	return map[string]int{name: delay}
-}
-
-// TestGroup measures all testable members of a proxy group concurrently.
-func (e *Engine) TestGroup(group string) map[string]int {
-	client := e.Client()
-	if !e.Enabled || client == nil || !e.ProcessAlive() {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	proxies, err := client.Proxies(ctx)
-	cancel()
-	if err != nil {
-		return nil
-	}
-	selected, ok := proxies[group]
-	if !ok {
-		return nil
-	}
-	results := make(map[string]int)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for _, name := range selected.All {
-		if proxy, exists := proxies[name]; !exists || !testableType(proxy.Type) {
-			continue
-		}
-		wg.Add(1)
-		go func(name string) {
-			defer wg.Done()
-			result := e.TestProxy(name)
-			mu.Lock()
-			for proxy, delay := range result {
-				results[proxy] = delay
-			}
-			mu.Unlock()
-		}(name)
-	}
-	wg.Wait()
-	return results
 }
 
 // RestartCore restarts the child process using the latest generated config.
@@ -1349,69 +1155,6 @@ func (e *Engine) UpdateGeoData() error {
 	}
 	e.Log("info", "Geo 数据更新完成")
 	return nil
-}
-
-// TestAll measures latency for every node through the core API concurrently.
-func (e *Engine) TestAll() map[string]int {
-	return e.TestNodeDelays(nil)
-}
-
-// TestNodeDelays measures the named nodes, or all nodes when names is nil.
-func (e *Engine) TestNodeDelays(names []string) map[string]int {
-	client := e.Client()
-	if !e.Enabled || client == nil || !e.ProcessAlive() {
-		return nil
-	}
-	settings := e.store.SettingsSnapshot()
-	testURL := strings.TrimSpace(settings.TestURL)
-	if testURL == "" {
-		testURL = DefaultSettings().TestURL
-	}
-	timeout := time.Duration(settings.TestTimeout) * time.Millisecond
-	if timeout <= 0 {
-		timeout = time.Duration(DefaultSettings().TestTimeout) * time.Millisecond
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	proxies, err := client.Proxies(ctx)
-	if err != nil {
-		e.setError(err)
-		return nil
-	}
-	if names != nil {
-		requested := make(map[string]CoreProxy, len(names))
-		for _, name := range names {
-			requested[name] = proxies[name]
-		}
-		proxies = requested
-	}
-	results := make(map[string]int, len(proxies))
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	semaphore := make(chan struct{}, 8)
-	for name, proxy := range proxies {
-		if !testableType(proxy.Type) {
-			continue
-		}
-		wg.Add(1)
-		semaphore <- struct{}{}
-		go func(name string) {
-			defer wg.Done()
-			defer func() { <-semaphore }()
-			attempt, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			delay, err := client.Delay(attempt, name, testURL, timeout)
-			mu.Lock()
-			if err != nil {
-				results[name] = -1
-			} else {
-				results[name] = delay
-			}
-			mu.Unlock()
-		}(name)
-	}
-	wg.Wait()
-	return results
 }
 
 // testableType filters out groups and built-in outbounds.
@@ -1742,7 +1485,7 @@ func (e *Engine) CoreRules() []CoreRule {
 	if !e.Enabled || client == nil || !e.ProcessAlive() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(e.lifecycle, 4*time.Second)
 	defer cancel()
 	rules, err := client.Rules(ctx)
 	if err != nil {
@@ -1869,5 +1612,6 @@ func (e *Engine) Shutdown() error {
 	e.cancelLifecycle()
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
+	e.background.Wait()
 	return errors.Join(e.stopCore(), e.logs.Close())
 }

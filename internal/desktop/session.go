@@ -28,7 +28,6 @@ type Session struct {
 
 	// Tray actions and window updates both run on the Onix UI thread.
 	TrayChanged bool
-	TrayGroup   string
 	TrayError   string
 
 	Started        bool

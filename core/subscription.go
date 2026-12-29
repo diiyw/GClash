@@ -34,19 +34,21 @@ func tryBase64(value string) (string, error) {
 }
 
 type parsedSubscription struct {
-	nodes         []Node
-	groups        []Group
-	rules         []string
-	ruleProviders map[string]ruleProvider
+	nodes          []Node
+	groups         []Group
+	rules          []string
+	ruleProviders  map[string]ruleProvider
+	proxyProviders proxyProviders
 }
 
 // parseProxyDocument reads the proxies and the routing configuration they use.
 func parseProxyDocument(body []byte) (parsedSubscription, error) {
 	var document struct {
-		Proxies       []map[string]any `yaml:"proxies"`
-		ProxyGroups   []map[string]any `yaml:"proxy-groups"`
-		Rules         []string         `yaml:"rules"`
-		RuleProviders yaml.Node        `yaml:"rule-providers"`
+		Proxies        []map[string]any `yaml:"proxies"`
+		ProxyGroups    []map[string]any `yaml:"proxy-groups"`
+		Rules          []string         `yaml:"rules"`
+		ProxyProviders proxyProviders   `yaml:"proxy-providers"`
+		RuleProviders  yaml.Node        `yaml:"rule-providers"`
 	}
 	if err := yaml.Unmarshal(body, &document); err != nil {
 		return parsedSubscription{}, fmt.Errorf("gclash: subscription yaml: %w", err)
@@ -67,7 +69,8 @@ func parseProxyDocument(body []byte) (parsedSubscription, error) {
 		}
 		groups = append(groups, group)
 	}
-	if len(nodes) == 0 {
+	providers := document.ProxyProviders.usable()
+	if len(nodes) == 0 && (len(providers) == 0 || len(groups) == 0) {
 		return parsedSubscription{}, fmt.Errorf("gclash: subscription contains no proxies")
 	}
 	// YAML already decoded the list. Only multiline scalars need splitting.
@@ -86,7 +89,8 @@ func parseProxyDocument(body []byte) (parsedSubscription, error) {
 	}
 	return parsedSubscription{
 		nodes: nodes, groups: groups, rules: rules,
-		ruleProviders: parseSubscriptionRuleProviders(document.RuleProviders),
+		ruleProviders:  parseSubscriptionRuleProviders(document.RuleProviders),
+		proxyProviders: providers,
 	}, nil
 }
 
@@ -126,7 +130,7 @@ func groupFromMapping(entry map[string]any) (Group, error) {
 // must never be renamed or filtered out.
 func builtinProxy(name string) bool {
 	switch strings.ToUpper(strings.TrimSpace(name)) {
-	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL":
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL":
 		return true
 	}
 	return false
@@ -149,7 +153,7 @@ func groupsFromSubscription(groups []Group, nodes []Node) []Group {
 	for _, group := range groups {
 		available[group.Name] = true
 	}
-	for _, builtin := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"} {
+	for _, builtin := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE"} {
 		available[builtin] = true
 	}
 
@@ -161,7 +165,7 @@ func groupsFromSubscription(groups []Group, nodes []Node) []Group {
 				kept = append(kept, member)
 			}
 		}
-		if len(kept) == 0 {
+		if len(kept) == 0 && !group.dynamic() {
 			continue
 		}
 		group.Proxies = kept

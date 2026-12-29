@@ -262,6 +262,7 @@ func (e *Engine) stopCore() error {
 }
 
 func (e *Engine) stopChild() error {
+	e.stopRestoring()
 	e.stopStreams()
 	e.mu.Lock()
 	proc := e.proc

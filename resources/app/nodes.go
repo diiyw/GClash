@@ -26,26 +26,52 @@ type row struct {
 }
 
 func (m *Mod) pickNodeByID(group, id string) {
+	if m.currentView != "nodes" || m.settings.Mode == core.ModeDirect {
+		return
+	}
 	name := ""
-	if strings.HasPrefix(id, "builtin:") {
-		// Built-ins such as DIRECT are not store nodes; the id carries the
-		// proxy name itself.
-		if candidate := strings.TrimPrefix(id, "builtin:"); core.BuiltinProxy(candidate) {
-			name = candidate
+	for _, rendered := range m.nodeGroups {
+		if rendered.proxy.Name != group {
+			continue
+		}
+		for _, node := range rendered.nodes {
+			if node.ID == id && !unresolvedNode(node) {
+				name = node.Name
+				break
+			}
 		}
 	}
-	if node, ok := m.store.NodeByID(id); ok {
-		name = node.Name
-	}
-	if name == "" {
+	p := m.proxyView.ByName[group]
+	if name == "" || !p.Selectable() || !slices.Contains(p.All, name) {
 		return
 	}
-	if err := m.engine.SelectGroup(group, name); err != nil {
-		m.setStatus(err.Error())
+	if m.settings.Mode == core.ModeGlobal && group != core.GlobalModeGroup && group != m.proxyView.Global.Now {
 		return
 	}
-	m.settings = m.store.SettingsSnapshot()
-	m.setStatus(core.ProxyLabel(group) + " 已切换到 " + core.ProxyLabel(name))
+	m.pickMember(p, name)
+}
+
+func (m *Mod) reportPickedNode(group, name string, proxy core.CoreProxy) {
+	if group == core.GlobalModeGroup && m.proxyView.ByName[name].IsGroup() {
+		m.expandGroup(name)
+		m.reveal = &groupReveal{label: name}
+		m.persistUI()
+	}
+	message := core.ProxyLabel(group) + " 已切换到 " + core.ProxyLabel(name)
+	if proxy.Automatic() {
+		switch {
+		case proxy.Fixed != "":
+			message = "已固定 " + core.ProxyLabel(proxy.Fixed)
+		case m.settings.GroupSelections[group] == "":
+			message = "已取消固定"
+		default:
+			message = "内核未保留固定节点"
+		}
+		if proxy.Now != "" {
+			message += "，当前使用 " + core.ProxyLabel(proxy.Now)
+		}
+	}
+	m.setStatus(message)
 }
 
 func (m *Mod) deleteNodeByID(id string) {
@@ -92,6 +118,7 @@ func (m *Mod) nodeRowAt(content *module.Content, x, y float32) string {
 		for _, row := range group.rows {
 			rect, ok := row.root.Bounds()
 			if ok && x >= rect.X && x < rect.X+rect.Width && rowY >= rect.Y && rowY < rect.Y+rect.Height {
+				m.nodeMenuGroup = group.proxy.Name
 				return row.id
 			}
 		}
@@ -135,7 +162,7 @@ func (m *Mod) openNodeMenu(id string, x, y float32) {
 }
 
 func (m *Mod) closeNodeMenu() {
-	m.nodeMenuID = ""
+	m.nodeMenuID, m.nodeMenuGroup = "", ""
 	if menu, ok := m.document.FindByID("node-menu"); ok {
 		menu.SetHidden(true)
 	}
@@ -156,6 +183,12 @@ func (m *Mod) pollNodePointer(c *module.Context) {
 	}
 	in, ok := c.Content().Resource[*input.State]()
 	if !ok || in == nil {
+		return
+	}
+	if m.groupTools.name != "" {
+		if in.KeyPressed(input.KeyEscape) {
+			m.closeGroupTools()
+		}
 		return
 	}
 	if m.nodeImportOpen {
@@ -257,100 +290,143 @@ func (m *Mod) importNodes() {
 }
 
 type nodeGroup struct {
-	Label    string
-	Selector string
-	Nodes    []*core.Node
+	Label                string
+	Proxy                core.CoreProxy
+	Nodes                []*core.Node
+	canTest, canDownload bool
 }
 
-// groupNodes buckets the nodes the way the subscription itself organises them:
-// one group per proxy-group the subscription shipped, in its own order, with the
-// members in the order the group lists them. A node can legitimately appear in
-// several groups, because a provider usually puts every node into each selector.
-// Anything the groups do not mention, plus every manual import, lands in a
-// trailing 「未分组」 bucket. In global mode, the GLOBAL selector also
-// appears so its outbound can be changed on this page.
-func (m *Mod) groupNodes(state core.State) []nodeGroup {
-	enabledSubs := make(map[string]bool, len(state.Subscriptions))
-	for _, sub := range state.Subscriptions {
-		enabledSubs[sub.ID] = sub.Enabled
+// Keep the controller's membership order. Group cards and built-ins are
+// references, not imported nodes, so they never get deletion actions.
+func displayMember(name string, group core.CoreProxy, occurrence int, view core.ProxyView, nodes map[string]*core.Node) *core.Node {
+	if node := nodes[name]; node != nil {
+		return node
 	}
-	// Each group owns its member order. All groups share the immutable
-	// nodes in this display snapshot, even when every selector lists them.
+	p, ok := view.ByName[name]
+	if p.IsGroup() || len(p.All) > 0 {
+		label := "分组"
+		if p.Now != "" {
+			label += " · " + core.ProxyLabel(p.Now)
+		}
+		return &core.Node{ID: "group:" + name, Name: name, Type: label}
+	}
+	if core.BuiltinProxy(name) {
+		return &core.Node{ID: "builtin:" + name, Name: name, Type: name}
+	}
+	if record, found := group.ProviderMember(name, occurrence); found {
+		id := "provider:" + base64.RawURLEncoding.EncodeToString([]byte(record.Provider)) + ":" + name
+		node := &core.Node{ID: id, Name: name, Type: record.Type, Provider: record.Provider}
+		if n := len(record.History); n > 0 {
+			node.Delay = record.History[n-1].Delay
+			if node.Delay == 0 || node.Delay > 100000 {
+				node.Delay = core.DelayError
+			}
+		}
+		return node
+	}
+	if !ok {
+		return &core.Node{ID: "unresolved:" + name, Name: name, Type: "待加载"}
+	}
+	return &core.Node{ID: "provider:" + name, Name: name, Type: p.Type}
+}
+
+func displayMembers(group core.CoreProxy, view core.ProxyView, nodes map[string]*core.Node) []*core.Node {
+	out := make([]*core.Node, 0, len(group.All))
+	seen := make(map[string]int)
+	for _, member := range group.All {
+		out = append(out, displayMember(member, group, seen[member], view, nodes))
+		if len(group.ProviderMembers[member]) > 1 {
+			seen[member]++
+		}
+	}
+	return out
+}
+
+func unresolvedNode(node *core.Node) bool { return strings.HasPrefix(node.ID, "unresolved:") }
+
+// An inactive subscription may have a static node with the same name as a
+// live provider member. Only active static nodes can supply card identities.
+func enabledNodesByName(state core.State) map[string]*core.Node {
+	enabled := make(map[string]bool, len(state.Subscriptions)+1)
+	enabled[""] = true
+	for _, sub := range state.Subscriptions {
+		enabled[sub.ID] = sub.Enabled
+	}
 	byName := make(map[string]*core.Node, len(state.Nodes))
 	for i := range state.Nodes {
 		node := &state.Nodes[i]
-		if node.SubID != "" && !enabledSubs[node.SubID] {
-			continue
+		if enabled[node.SubID] {
+			byName[node.Name] = node
 		}
-		byName[node.Name] = node
 	}
-	groups := make([]nodeGroup, 0, len(state.Subscriptions)+1)
+	return byName
+}
+
+func groupNodes(state core.State, view core.ProxyView) []nodeGroup {
+	if view.Mode == core.ModeDirect {
+		return nil
+	}
+	byName := enabledNodesByName(state)
+	var groups []nodeGroup
+	add := func(proxy core.CoreProxy) {
+		if proxy.Name == "" {
+			return
+		}
+		group := nodeGroup{Label: proxy.Name, Proxy: proxy, Nodes: displayMembers(proxy, view, byName)}
+		groups = append(groups, group)
+	}
+	if view.Mode == core.ModeGlobal {
+		add(view.Global)
+		if child := view.ByName[view.Global.Now]; child.IsGroup() && child.Name != core.GlobalModeGroup && slices.Contains(view.Global.All, child.Name) {
+			add(child)
+		}
+		return groups
+	}
 	mentioned := make(map[string]bool, len(state.Nodes))
-	for _, sub := range state.Subscriptions {
-		if !sub.Enabled {
-			continue
+	// The generated default selector must not obscure a profile whose only
+	// group is GLOBAL. Leave unrelated manual imports in their own section.
+	onlyDefault := len(view.Groups) == 1 && view.Groups[0].Name == core.GroupName
+	if len(view.Groups) == 0 || onlyDefault && (view.ConfiguredGlobal || state.MatchTarget == core.GlobalModeGroup) {
+		for _, name := range view.Global.All {
+			mentioned[name] = true
 		}
-		for _, group := range sub.Groups {
-			nodes := make([]*core.Node, 0, len(group.Proxies))
-			for _, member := range group.Proxies {
-				node, ok := byName[member]
-				if !ok {
-					// A reference to another group stays hidden, but mihomo
-					// built-ins such as DIRECT are selectable members, so they
-					// get a synthetic card of their own.
-					if core.BuiltinProxy(member) {
-						nodes = append(nodes, &core.Node{
-							ID:   "builtin:" + member,
-							Name: member,
-							Type: member,
-						})
-						mentioned[member] = true
-					}
-					continue
-				}
-				nodes = append(nodes, node)
-				mentioned[node.Name] = true
-			}
-			if len(nodes) == 0 {
-				continue
-			}
-			groups = append(groups, nodeGroup{Label: group.Name, Selector: group.Name, Nodes: nodes})
+		if !view.Global.Hidden {
+			add(view.Global)
 		}
 	}
-	// The core selector GClash builds follows proxy-group order, so nodes keep a
-	// stable meaning wherever they are shown.
+	for _, proxy := range view.Groups {
+		if proxy.Name == core.GroupName {
+			continue
+		}
+		for _, member := range proxy.All {
+			mentioned[member] = true
+		}
+		if !proxy.Hidden {
+			add(proxy)
+		}
+	}
+	// Manual imports and nodes not covered by any subscription group are
+	// managed here. Do not re-expose nodes owned only by hidden groups.
 	var rest []*core.Node
 	for i := range state.Nodes {
 		node := &state.Nodes[i]
-		if node.SubID != "" && !enabledSubs[node.SubID] {
-			continue
-		}
-		if !mentioned[node.Name] {
+		if byName[node.Name] != nil && !mentioned[node.Name] {
 			rest = append(rest, node)
 		}
 	}
 	if len(rest) > 0 {
-		groups = append(groups, nodeGroup{Label: "未分组", Selector: core.GroupName, Nodes: rest})
-	}
-	if state.Settings.Mode == core.ModeGlobal && len(groups) > 0 {
-		for _, group := range groups {
-			if group.Selector == core.GlobalModeGroup {
-				return groups
-			}
+		label := "未分组"
+		if _, exists := view.ByName[label]; exists {
+			label = core.GroupName
 		}
-		seen := make(map[string]bool, len(state.Nodes))
-		var nodes []*core.Node
-		for _, group := range groups {
-			for _, node := range group.Nodes {
-				if !seen[node.Name] {
-					seen[node.Name] = true
-					nodes = append(nodes, node)
-				}
-			}
-		}
-		groups = append(groups, nodeGroup{Label: core.GlobalModeGroup, Selector: core.GlobalModeGroup, Nodes: nodes})
+		groups = append(groups, nodeGroup{Label: label, Proxy: view.ByName[core.GroupName], Nodes: rest})
 	}
 	return groups
+}
+
+func (m *Mod) displayedGroups() []nodeGroup {
+	state := m.store.NodeSnapshot()
+	return groupNodes(state, m.readGroups(state))
 }
 
 func (m *Mod) renderNodeList() {
@@ -366,17 +442,31 @@ func (m *Mod) renderNodeList() {
 		return
 	}
 	state := m.store.NodeSnapshot()
-	active := m.activeGroups(state.Settings)
+	view := m.readGroups(state)
+	groups := groupNodes(state, view)
+	if m.nodeGroups == nil || m.nodeScroll.mode != view.Mode || m.nodeScroll.search != (m.searchFolds != nil) {
+		m.nodeScroll.mode, m.nodeScroll.search = view.Mode, m.searchFolds != nil
+		m.nodeScroll.restore = 2 // Wait one layout before applying saved offsets.
+	}
 	list.Clear()
 	container.Clear()
 	previousGroups := m.nodeGroups
 	m.nodeGroups = nil
-	container.SetHidden(len(state.Nodes) == 0)
-	if len(state.Nodes) == 0 {
+	container.SetHidden(len(groups) == 0)
+	if test, ok := m.document.FindByID("node-test"); ok {
+		setDisabled(test, len(groups) == 0 && !m.testing)
+	}
+	if len(groups) == 0 {
 		m.renderGroupToggle(nil)
 		// The empty state spans the page outside the grouped cards.
 		list.SetHidden(false)
-		list.Append(m.messageRow("还没有节点，先导入分享链接或添加订阅"))
+		message := "还没有节点，先导入分享链接或添加订阅"
+		if view.Mode == core.ModeDirect {
+			message = "直连模式下无需选择节点，切到规则或全局模式后可选择。"
+		} else if len(state.Nodes) > 0 {
+			message = "没有可见的分组或可用节点"
+		}
+		list.Append(m.messageRow(message))
 		return
 	}
 	list.SetHidden(true)
@@ -387,64 +477,63 @@ func (m *Mod) renderNodeList() {
 			button.SetText("隐藏不可用")
 		}
 	}
-	groups := m.groupNodes(state)
 	m.renderGroupToggle(groups)
 	m.nodeGroups = make(map[string]*renderedNodeGroup, len(groups))
-	query := strings.ToLower(strings.TrimSpace(m.nodeQuery))
+	query := strings.TrimSpace(m.nodeQuery)
+	global, _ := nodeFilter{Query: query}.compile(view, true)
 	for index, group := range groups {
+		m.applyDelays(group.Proxy.Name, group.Nodes)
+		// Group tests include all members even when the search has no hits.
+		group.canTest = slices.ContainsFunc(group.Nodes, func(n *core.Node) bool { return canMeasure(n, false, false) })
+		group.canDownload = slices.ContainsFunc(group.Nodes, testableNode)
 		order := m.groupSortIndex(groupSlug(group.Label))
-		if m.hideUnavailable {
-			available := group.Nodes[:0]
-			for _, node := range group.Nodes {
-				if m.nodeTestValue(node) >= 0 {
-					available = append(available, node)
-				}
-			}
-			group.Nodes = available
-		}
-		m.sortGroupNodes(group.Nodes, order)
-		if query != "" && !strings.Contains(strings.ToLower(group.Label), query) && !strings.Contains(strings.ToLower(core.ProxyLabel(group.Selector)), query) {
-			matches := group.Nodes[:0]
-			for _, node := range group.Nodes {
-				if strings.Contains(strings.ToLower(node.Name+" "+node.Type), query) {
-					matches = append(matches, node)
-				}
-			}
-			group.Nodes = matches
-		}
+		m.filterMembers(&group, global)
+		m.sortGroupNodes(group.Proxy.Name, group.Nodes, order)
 		if query != "" && len(group.Nodes) == 0 {
 			continue
 		}
 		scrollID := "group-scroll-" + groupSlug(group.Label) + "-" + strconv.Itoa(index)
-		container.Append(m.groupSection(group, active, order, scrollID, previousGroups[scrollID]))
+		container.Append(m.groupSection(group, order, scrollID, previousGroups[scrollID]))
 	}
 	if len(m.nodeGroups) == 0 {
 		container.Append(m.messageRow("没有匹配的节点或分组"))
 	}
 }
 
-func (m *Mod) sortGroupNodes(nodes []*core.Node, order int) {
-	if order != 0 {
-		sort.SliceStable(nodes, func(i, j int) bool {
-			if nodeSortOptions[order].value == "name" {
-				return nodes[i].Name < nodes[j].Name
+func (m *Mod) sortGroupNodes(group string, nodes []*core.Node, order int) {
+	switch nodeSortOptions[order].value {
+	case "name":
+		sort.SliceStable(nodes, func(i, j int) bool { return strings.ToLower(nodes[i].Name) < strings.ToLower(nodes[j].Name) })
+	case "latency":
+		download := m.downloadMode && m.currentView == "nodes"
+		rank := func(node *core.Node) int64 {
+			if download {
+				if node.DownloadRate <= 0 {
+					return 0
+				}
+				return -node.DownloadRate
 			}
-			left, right := m.nodeTestValue(nodes[i]), m.nodeTestValue(nodes[j])
-			if left <= 0 || right <= 0 {
-				return left > 0
+			switch {
+			case m.measuring(group, node, false):
+				return 100003
+			case node.Delay > 0:
+				return int64(node.Delay)
+			case node.Delay == core.DelayTimeout:
+				return 100001
+			case node.Delay == core.DelayError:
+				return 100002
+			default:
+				return 100004
 			}
-			if m.downloadMode {
-				return left > right
-			}
-			return left < right
-		})
+		}
+		sort.SliceStable(nodes, func(i, j int) bool { return rank(nodes[i]) < rank(nodes[j]) })
 	}
 }
 
 var nodeSortOptions = [...]struct{ value, label, icon string }{
 	{"", "默认排序", "icons/group-sort-default.svg"},
-	{"name", "按名称排序", "icons/group-sort-name.svg"},
 	{"latency", "按测速结果排序", "icons/group-sort-result.svg"},
+	{"name", "按名称排序", "icons/group-sort-name.svg"},
 }
 
 func (m *Mod) groupSortIndex(groupID string) int {
@@ -461,9 +550,15 @@ func (m *Mod) groupSortIndex(groupID string) int {
 }
 
 func (m *Mod) cycleGroupSort(groupID string) {
-	next := (m.groupSortIndex(groupID) + 1) % len(nodeSortOptions)
-	m.groupSort[groupID] = nodeSortOptions[next].value
-	m.persistUI()
+	for _, group := range m.displayedGroups() {
+		if groupSlug(group.Label) == groupID {
+			m.expandGroup(group.Label)
+			next := (m.groupSortIndex(groupID) + 1) % len(nodeSortOptions)
+			m.groupSort[groupID] = nodeSortOptions[next].value
+			m.persistUI()
+			return
+		}
+	}
 }
 
 func setGroupSortButton(button, icon module.HTMLNode, order int) {
@@ -475,7 +570,7 @@ func setGroupSortButton(button, icon module.HTMLNode, order int) {
 }
 
 func testableNode(node *core.Node) bool {
-	return node.ID != "" && !strings.HasPrefix(node.ID, "builtin:")
+	return node.ID != "" && !unresolvedNode(node) && !strings.HasPrefix(node.ID, "builtin:") && !strings.HasPrefix(node.ID, "group:") && !strings.HasPrefix(node.ID, "provider:")
 }
 
 func (m *Mod) renderGroupActionLabels(sortLabel, downloadLabel module.HTMLNode, order int, groupID string) {
@@ -487,10 +582,10 @@ func (m *Mod) renderGroupActionLabels(sortLabel, downloadLabel module.HTMLNode, 
 	}
 }
 
-func (m *Mod) renderGroupTestButtons(ping, download, icon module.HTMLNode, groupID string, canTest bool) {
+func (m *Mod) renderGroupTestButtons(ping, download, icon module.HTMLNode, groupID string, canTest, canDownload bool) {
 	stop := m.testingDownload && m.testGroupID == groupID
 	setDisabled(ping, !canTest || m.testing)
-	setDisabled(download, !stop && (!canTest || m.testing))
+	setDisabled(download, !stop && (!canDownload || m.testing))
 	label, src := "测试下载速度", "icons/group-download.svg"
 	if stop {
 		label, src = "停止下载测速", "icons/group-stop.svg"
@@ -502,11 +597,11 @@ func (m *Mod) renderGroupTestButtons(ping, download, icon module.HTMLNode, group
 
 // groupSection renders one collapsible group: a header button and the grid of
 // its cards. A collapsed group keeps its header so it can be reopened.
-func (m *Mod) groupSection(group nodeGroup, active map[string]string, order int, scrollID string, rendered *renderedNodeGroup) module.HTMLNode {
+func (m *Mod) groupSection(group nodeGroup, order int, scrollID string, rendered *renderedNodeGroup) module.HTMLNode {
 	section := m.templates["group-template"].Clone()
 	section.RemoveAttribute("id")
 	kind := "node-group"
-	collapsed := m.collapsed[group.Label]
+	collapsed := m.groupCollapsed(group)
 	if collapsed {
 		kind = "node-group collapsed"
 	}
@@ -525,13 +620,15 @@ func (m *Mod) groupSection(group nodeGroup, active map[string]string, order int,
 	downloadIcon, _ := section.FindByID("group-download-icon")
 	groupID := groupSlug(group.Label)
 	bar.SetAttribute("id", "group-head-"+groupID)
+	options, _ := section.FindByID("group-options")
+	options.SetAttribute("id", "group-options-"+groupID)
+	m.setGroupToolsButton(options, group)
 	sortButton.SetAttribute("id", "group-sort-"+groupID)
 	setGroupSortButton(sortButton, sortIcon, order)
 	ping.SetAttribute("id", "group-ping-"+groupID)
 	download.SetAttribute("id", "group-download-"+groupID)
-	canTest := slices.ContainsFunc(group.Nodes, testableNode)
 	setDisabled(sortButton, len(group.Nodes) < 2)
-	m.renderGroupTestButtons(ping, download, downloadIcon, groupID, canTest)
+	m.renderGroupTestButtons(ping, download, downloadIcon, groupID, group.canTest, group.canDownload)
 	sortLabel, _ := section.FindByID("group-sort-label")
 	downloadLabel, _ := section.FindByID("group-download-label")
 	m.renderGroupActionLabels(sortLabel, downloadLabel, order, groupID)
@@ -548,6 +645,7 @@ func (m *Mod) groupSection(group nodeGroup, active map[string]string, order int,
 		// The first layout establishes which other groups are in view.
 		rendered = &renderedNodeGroup{pane: pane, cardGrid: cardGrid{grid: grid, offscreen: len(m.nodeGroups) > 0}}
 	}
+	setDisabled(head, group.Proxy.Name == core.GlobalModeGroup)
 	head.SetAttribute("aria-controls", scrollID)
 	head.SetAttribute("aria-expanded", strconv.FormatBool(!collapsed))
 	label := core.ProxyLabel(group.Label)
@@ -561,24 +659,54 @@ func (m *Mod) groupSection(group nodeGroup, active map[string]string, order int,
 	name.SetText(emoji.Display(label))
 	count.SetText(strconv.Itoa(len(group.Nodes)) + " 个")
 	current, _ := section.FindByID("group-current")
-	if selected := active[group.Selector]; selected != "" {
+	current.SetAttribute("id", "group-current-"+groupID)
+	if selected := group.Proxy.Now; selected != "" && slices.Contains(group.Proxy.All, selected) {
 		current.SetText(emoji.Display("已选 " + core.ProxyLabel(selected)))
-		current.SetAttribute("title", core.ProxyLabel(selected))
+		hint := "定位当前节点 " + m.memberLabel(selected)
+		current.SetAttribute("title", hint)
+		current.SetAttribute("aria-label", hint)
+		current.SetAttribute("aria-controls", scrollID)
+		setDisabled(current, !slices.ContainsFunc(group.Nodes, func(node *core.Node) bool { return node.Name == selected }))
+	} else {
+		current.SetHidden(true)
 	}
-	current.RemoveAttribute("id")
-	rendered.selector = group.Selector
-	rendered.active = active[group.Selector]
+	rendered.proxy = group.Proxy
 	rendered.nodes = group.Nodes
 	if collapsed {
 		rendered.nodes = nil
 	}
 	m.renderGroupCards(rendered)
+	if !collapsed && len(group.Nodes) == 0 {
+		message := "暂无可用成员"
+		if len(group.Proxy.All) > 0 {
+			message = "没有符合筛选条件的节点"
+		}
+		grid.Append(m.messageRow(message))
+	}
 	pane.SetHidden(collapsed)
 	m.nodeGroups[scrollID] = rendered
 	// head keeps its generated id: it is the click target. The remaining nodes
 	// must drop the template ids, or FindByID becomes ambiguous.
 	releaseIDs(caret, name, count, sortIcon, downloadIcon)
 	return section
+}
+
+func (m *Mod) locateCurrent(slug string) {
+	if m.currentView != "nodes" {
+		return
+	}
+	for _, group := range m.displayedGroups() {
+		if groupSlug(group.Label) != slug || group.Proxy.Now == "" {
+			continue
+		}
+		if m.groupCollapsed(group) {
+			m.expandGroup(group.Label)
+			m.persistUI()
+			m.renderNodeList()
+		}
+		m.reveal = &groupReveal{label: group.Label, memberOf: group.Proxy.Name}
+		return
+	}
 }
 
 // groupSlug keeps labels readable in DOM IDs and disambiguates labels that
@@ -606,16 +734,41 @@ func groupSlug(label string) string {
 	return slug
 }
 
+// Subscription groups start folded. The flat GLOBAL list is always open,
+// and the local ungrouped bucket stays usable on a fresh installation.
+func (m *Mod) groupCollapsed(group nodeGroup) bool {
+	if group.Proxy.Name == core.GlobalModeGroup {
+		return false
+	}
+	if m.searchFolds != nil {
+		return m.searchFolds[group.Label]
+	}
+	if collapsed, saved := m.collapsed[group.Label]; saved {
+		return collapsed
+	}
+	return group.Proxy.Name != core.GroupName
+}
+
+func (m *Mod) expandGroup(label string) {
+	delete(m.searchFolds, label)
+	m.collapsed[label] = false
+}
+
+func (m *Mod) setGroupFold(label string, folded bool) {
+	if m.searchFolds != nil {
+		m.searchFolds[label] = folded
+	} else {
+		m.collapsed[label] = folded
+	}
+}
+
 // toggleGroup folds or unfolds one group.
 func (m *Mod) toggleGroup(slug string) {
-	for _, group := range m.groupNodes(m.store.NodeSnapshot()) {
-		if groupSlug(group.Label) != slug {
+	for _, group := range m.displayedGroups() {
+		if groupSlug(group.Label) != slug || group.Proxy.Name == core.GlobalModeGroup {
 			continue
 		}
-		m.collapsed[group.Label] = !m.collapsed[group.Label]
-		if !m.collapsed[group.Label] {
-			delete(m.collapsed, group.Label)
-		}
+		m.setGroupFold(group.Label, !m.groupCollapsed(group))
 		m.renderNodeList()
 		m.persistUI()
 		return
@@ -623,14 +776,12 @@ func (m *Mod) toggleGroup(slug string) {
 }
 
 func (m *Mod) hasCollapsedGroup(groups []nodeGroup) bool {
-	return slices.ContainsFunc(groups, func(group nodeGroup) bool {
-		return m.collapsed[group.Label]
-	})
+	return slices.ContainsFunc(groups, m.groupCollapsed)
 }
 
 func (m *Mod) renderGroupToggle(groups []nodeGroup) {
 	button, _ := m.document.FindByID("node-toggle-all")
-	if len(groups) == 0 {
+	if len(groups) == 0 || len(groups) == 1 && groups[0].Proxy.Name == core.GlobalModeGroup {
 		button.SetAttribute("disabled", "")
 	} else {
 		button.RemoveAttribute("disabled")
@@ -647,39 +798,18 @@ func (m *Mod) renderGroupToggle(groups []nodeGroup) {
 }
 
 func (m *Mod) toggleAllGroups() {
-	groups := m.groupNodes(m.store.NodeSnapshot())
+	groups := m.displayedGroups()
 	if len(groups) == 0 {
 		return
 	}
-	if m.hasCollapsedGroup(groups) {
-		clear(m.collapsed)
-	} else {
-		for _, group := range groups {
-			m.collapsed[group.Label] = true
+	fold := !m.hasCollapsedGroup(groups)
+	for _, group := range groups {
+		if group.Proxy.Name != core.GlobalModeGroup {
+			m.setGroupFold(group.Label, fold)
 		}
 	}
 	m.renderNodeList()
 	m.persistUI()
-}
-
-// activeGroups prefers live selections and falls back to each group's saved
-// choice while the core is unavailable. Groups never share a fallback node.
-func (m *Mod) activeGroups(settings core.Settings) map[string]string {
-	active := m.engine.ActiveGroups()
-	if active[core.GroupName] == "" {
-		active[core.GroupName] = settings.Selected
-	}
-	for group, selected := range settings.GroupSelections {
-		if active[group] == "" {
-			active[group] = selected
-		}
-	}
-	// GLOBAL is implicit in a minimal config, so the core may not report it.
-	// Its saved choice is independent from the rule-mode GCLASH selection.
-	if active[core.GlobalModeGroup] == "" {
-		active[core.GlobalModeGroup] = settings.GroupSelections[core.GlobalModeGroup]
-	}
-	return active
 }
 
 func (m *Mod) nodeRow(node *core.Node, group *renderedNodeGroup) row {
@@ -690,19 +820,17 @@ func (m *Mod) nodeRow(node *core.Node, group *renderedNodeGroup) row {
 	item.delay, _ = item.root.FindByID("row-delay")
 	item.name.SetText(emoji.Display(node.Name))
 	protocol := strings.ToUpper(strings.TrimSpace(node.Type))
+	if strings.HasPrefix(node.ID, "group:") {
+		protocol = emoji.Display(node.Type)
+	}
+	item.kind.SetHidden(m.groupOptions[group.proxy.Name].HideType)
 	item.kind.SetText(protocol)
 	item.kind.SetAttribute("data-protocol", protocol)
 	releaseIDs(item.name, item.kind)
 	m.renderNodeMetric(&group.cardGrid, item.delay, node, m.downloadMode)
-	class := "node-card clickable"
-	if node.Name == group.active {
-		class = "node-card clickable active"
-	}
 	item.root.RemoveAttribute("id")
-	item.root.SetAttribute("class", class)
-	item.pick.SetAttribute("id", "pick-"+group.selector+"|"+node.ID)
-	item.pick.SetAttribute("title", "点击将 "+core.ProxyLabel(group.selector)+" 切换到 "+node.Name)
-	item.pick.SetAttribute("aria-label", node.Name)
-	item.pick.SetAttribute("aria-pressed", strconv.FormatBool(node.Name == group.active))
+	key := strings.ReplaceAll(strings.ReplaceAll(group.proxy.Name, "%", "%25"), "|", "%7C")
+	item.pick.SetAttribute("id", "pick-"+key+"|"+node.ID)
+	renderChoice(item.root, item.pick, group.proxy, node, "node-card")
 	return item
 }

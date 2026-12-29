@@ -73,6 +73,7 @@ func (e *Engine) testDownloads(ctx context.Context, names []string, testURL stri
 		"secret":              secret,
 		"proxies":             applied["proxies"],
 		"proxy-groups":        groups,
+		"proxy-providers":     applied["proxy-providers"],
 		"ipv6":                applied["ipv6"],
 		"dns":                 applied["dns"],
 		"listeners": []map[string]any{{

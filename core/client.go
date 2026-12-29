@@ -237,6 +237,14 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) (in
 		return 0, err
 	}
 	defer response.Body.Close()
+	// Large provider tables and rule sets can exceed the small REST response
+	// limit. Decode these directly instead of keeping a second payload copy.
+	if response.StatusCode == http.StatusOK && out != nil && (path == "/proxies" || path == "/providers/proxies" || path == "/rules") {
+		if err := json.NewDecoder(io.LimitReader(response.Body, 64<<20)).Decode(out); err != nil {
+			return response.StatusCode, fmt.Errorf("解析内核响应失败：%w", err)
+		}
+		return response.StatusCode, nil
+	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
 	if err != nil {
 		return response.StatusCode, err
@@ -328,14 +336,40 @@ func (c *Client) replaceConfigPayload(ctx context.Context, config string) error 
 	return err
 }
 
+type DelayRecord struct {
+	Delay int       `json:"delay"`
+	Time  time.Time `json:"time"`
+}
+
 // CoreProxy is one entry of the core proxy table.
 type CoreProxy struct {
-	Name string   `json:"name"`
-	Type string   `json:"type"`
-	Now  string   `json:"now"`
-	All  []string `json:"all"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Now  string `json:"now"`
+	// An automatic group can keep a preference while using a different node.
+	TestURL         string                      `json:"testUrl,omitempty"`
+	ProviderMembers map[string][]ProviderMember `json:"-"`
+	History         []DelayRecord               `json:"history,omitempty"`
+	Fixed           string                      `json:"fixed"`
+	Hidden          bool                        `json:"hidden"`
+	All             []string                    `json:"all"`
 	// DialerProxy is the proxy or group this one dials through, if any.
 	DialerProxy string `json:"dialer-proxy,omitempty"`
+}
+
+// Automatic accepts both configuration and controller type names.
+func (p CoreProxy) Automatic() bool {
+	return strings.EqualFold(p.Type, "URLTest") || strings.EqualFold(p.Type, "url-test") || strings.EqualFold(p.Type, "Fallback")
+}
+
+func (p CoreProxy) Selectable() bool {
+	return p.Type == "" && len(p.All) > 0 || strings.EqualFold(p.Type, "Selector") || strings.EqualFold(p.Type, "select") || p.Automatic()
+}
+
+// IsGroup includes read-only load balancing groups, which can be picked as
+// members of a parent even though they have no single selectable exit.
+func (p CoreProxy) IsGroup() bool {
+	return (p.Type != "" && p.Selectable()) || strings.EqualFold(p.Type, "LoadBalance") || strings.EqualFold(p.Type, "load-balance")
 }
 
 // Proxies lists every proxy the core currently knows.
@@ -349,6 +383,13 @@ func (c *Client) Proxies(ctx context.Context) (map[string]CoreProxy, error) {
 	return answer.Proxies, nil
 }
 
+// Proxy reads a single current member without downloading every group's history.
+func (c *Client) Proxy(ctx context.Context, name string) (CoreProxy, error) {
+	var p CoreProxy
+	_, err := c.do(ctx, http.MethodGet, "/proxies/"+url.PathEscape(name), nil, &p)
+	return p, err
+}
+
 // Select switches a selector group to the named proxy.
 func (c *Client) Select(ctx context.Context, group, name string) error {
 	path := "/proxies/" + url.PathEscape(group)
@@ -356,12 +397,25 @@ func (c *Client) Select(ctx context.Context, group, name string) error {
 	return err
 }
 
+// Unfix lets mihomo resume automatic selection and clears its cached preference.
+func (c *Client) Unfix(ctx context.Context, group string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/proxies/"+url.PathEscape(group), nil, nil)
+	return err
+}
+
 // Delay measures the latency of one proxy through the core.
 func (c *Client) Delay(ctx context.Context, name, testURL string, timeout time.Duration) (int, error) {
+	return c.memberDelay(ctx, "", name, testURL, timeout)
+}
+
+func (c *Client) memberDelay(ctx context.Context, provider, name, testURL string, timeout time.Duration) (int, error) {
 	query := url.Values{}
 	query.Set("url", testURL)
 	query.Set("timeout", strconv.FormatInt(timeout.Milliseconds(), 10))
 	path := "/proxies/" + url.PathEscape(name) + "/delay?" + query.Encode()
+	if provider != "" {
+		path = "/providers/proxies/" + url.PathEscape(provider) + "/" + url.PathEscape(name) + "/healthcheck?" + query.Encode()
+	}
 	var answer struct {
 		Delay int `json:"delay"`
 	}

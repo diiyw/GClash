@@ -616,3 +616,92 @@ func TestSubscriptionMatchRouting(t *testing.T) {
 	pick("欧洲", nl)
 	check("web.example", jp)
 }
+
+// A failed health check changes URLTest.Now without clearing URLTest.Fixed.
+// Keep all requests on loopback and use REJECT as the unhealthy member.
+func TestAutomaticGroupPinAndRecovery(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts mihomo")
+	}
+	t.Setenv(CoreBinaryEnv, coreBinary(t))
+	t.Setenv("GCLASH_NO_CORE", "")
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer endpoint.Close()
+	const parent, auto = "节点选择", "自动 选择"
+	if err := store.Update(func(s *State) error {
+		s.Settings.Controller = "127.0.0.1:" + itoa(freePort(t))
+		s.Settings.MixedPort = freePort(t)
+		s.Subscriptions = []Subscription{{Name: "test", Enabled: true, Groups: []Group{
+			{Name: parent, Type: "select", Proxies: []string{"DIRECT", auto}},
+			{Name: auto, Type: "url-test", Proxies: []string{"DIRECT", "REJECT"}, URL: endpoint.URL, Interval: 300},
+		}, Rules: []string{"MATCH," + parent}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store)
+	defer engine.Shutdown()
+	apply := func() {
+		t.Helper()
+		if err := engine.Apply(); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		if _, err := engine.Client().Delay(ctx, "REJECT", endpoint.URL, time.Second); err == nil {
+			t.Fatal("REJECT unexpectedly passed the health check")
+		}
+	}
+	pick := func(name, fixed string) {
+		t.Helper()
+		got, err := engine.PickGroup(auto, name)
+		if err != nil || got.Fixed != fixed || got.Now != "DIRECT" {
+			t.Fatalf("pick %q: got %+v, %v, want fixed=%q now=DIRECT", name, got, err, fixed)
+		}
+		reopened, err := Open(store.Dir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := reopened.SettingsSnapshot().GroupSelections
+		if v, ok := saved[auto]; v != fixed || ok != (fixed != "") {
+			t.Fatalf("saved %v, want pin %q", saved, fixed)
+		}
+	}
+	apply()
+	pick("REJECT", "REJECT")
+	if groups := engine.ActiveGroups(); groups[parent] != auto || groups[auto] != "DIRECT" {
+		t.Fatalf("parent did not follow actual automatic route: %v", groups)
+	}
+	if err := store.Update(func(s *State) error { s.Settings.TestURL = endpoint.URL; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if results := engine.MeasureDelays(t.Context(), parent, []string{auto}); results[auto] <= 0 {
+		t.Fatalf("nested group delay failed: %v", results)
+	}
+	if live := engine.LiveGroups()[auto]; live.Fixed != "REJECT" || live.TestURL != endpoint.URL {
+		t.Fatalf("testing a nested group changed the pin or lost its URL: %+v", live)
+	}
+	apply()
+	if got := engine.LiveGroups()[auto]; got.Fixed != "REJECT" {
+		t.Fatalf("pin lost during reload: %+v", got)
+	}
+	if err := engine.SelectGroup(parent, "DIRECT"); err != nil {
+		t.Fatal(err)
+	}
+	pick("REJECT", "")
+	if got := engine.ActiveGroups()[parent]; got != "DIRECT" {
+		t.Fatalf("unpin redirected parent to %s", got)
+	}
+	apply()
+	if got := engine.LiveGroups()[auto]; got.Fixed != "" {
+		t.Fatalf("pin restored after clearing it: %+v", got)
+	}
+	pick("DIRECT", "DIRECT")
+	pick("DIRECT", "")
+}

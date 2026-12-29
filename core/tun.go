@@ -29,40 +29,6 @@ const tunSniffer = `sniffer:
 
 const tunBridgeName = "GClash-TUN"
 
-// A selector update only affects new dials. Retire pooled TCP connections and
-// UDP sessions after the switch is confirmed and saved. mihomo orders chains
-// from the outbound back to its selectors, e.g. [B, Media, GCLASH].
-func (e *Engine) closeOldTunConnections(client *Client, previous []selectorChoice) {
-	ctx, cancel := context.WithTimeout(e.lifecycle, 2*time.Second)
-	defer cancel()
-	stats, err := client.Stats(ctx)
-	if err != nil {
-		e.Log("warning", "节点已切换，读取 TUN 旧连接失败：%v", err)
-		return
-	}
-	var firstErr error
-	for _, conn := range stats.Connections {
-		if conn.ID == "" || (!strings.EqualFold(conn.Meta.Type, "Tun") && conn.Meta.InboundName != tunBridgeName) {
-			continue
-		}
-		for _, old := range previous {
-			i := slices.Index(conn.Chains, old.group)
-			if i > 0 && conn.Chains[i-1] == old.name {
-				if err := client.CloseConnection(ctx, conn.ID); err != nil && firstErr == nil {
-					firstErr = err
-				}
-				break
-			}
-		}
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	if firstErr != nil {
-		e.Log("warning", "节点已切换，部分 TUN 旧连接未能关闭：%v", firstErr)
-	}
-}
-
 type TunOptions struct {
 	Device              string   `json:"device" yaml:"device"`
 	MTU                 uint32   `json:"mtu" yaml:"mtu,omitempty"`
@@ -277,8 +243,8 @@ func (e *Engine) patchTun(client *Client, settings Settings) error {
 	if config.Tun.Enable != settings.Tun {
 		return errors.New("内核未能应用 TUN 设置，请检查网卡权限和内核日志")
 	}
-	if settings.Tun && (settings.Selected != GroupName || len(settings.GroupSelections) > 0) {
-		return e.selectGroups(ctx, client, settings)
+	if settings.Tun {
+		e.restoreSelections(ctx, client, settings)
 	}
 	return nil
 }

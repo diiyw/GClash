@@ -45,6 +45,9 @@ type Mod struct {
 	// ruleQuery is the rules page search box value, lower-cased on use.
 	ruleQuery         string
 	nodeQuery         string
+	groupTools        groupTools
+	groupOptions      map[string]groupOptions
+	overviewSort      int
 	logQuery          string
 	logLevelFilter    string
 	trafficQuery      string
@@ -70,31 +73,49 @@ type Mod struct {
 	ruleMenuOpen bool
 	// nodeGroups keeps scroll panes mounted across redraws and tracks their cards.
 	nodeGroups map[string]*renderedNodeGroup
+	reveal     *groupReveal
+	nodeScroll nodeScrollState
 	// nodeMenuID is the node the open context menu acts on, "" for none.
-	nodeMenuID string
+	nodeMenuID    string
+	nodeMenuGroup string
 
-	settingsTab  string
-	settings     core.Settings
-	setPort      string
-	setControl   string
-	setSecret    string
-	setLog       string
-	setTestURL   string
-	setTimeout   string
-	setCore      string
-	setAllowLan  bool
-	setIPv6      bool
-	setUnified   bool
-	setFollow    bool
-	networkDraft networkSettingsDraft
-	wakeTun      func()
+	settingsTab         string
+	settings            core.Settings
+	profileIDs          []string
+	setPort             string
+	setControl          string
+	setSecret           string
+	setLog              string
+	setTestURL          string
+	setTimeout          string
+	setCore             string
+	setAllowLan         bool
+	setIPv6             bool
+	setUnified          bool
+	setFollow           bool
+	setAutoClose        bool
+	setAutoDelay        bool
+	setAutoDelayMinutes string
+	autoDelay           autoDelayCheck
+	networkDraft        networkSettingsDraft
+	wakeTun             func()
 
 	// currentView is the visible page, used to skip work for hidden views.
 	currentView string
 	// overviewGroup is the preferred group in rule mode.
-	overviewGroup    string
-	overviewSelector core.CoreProxy
-	overviewCards    cardGrid
+	overviewGroup  string
+	overviewCards  cardGrid
+	overviewLevel  string
+	overviewPath   []core.CoreProxy
+	proxyView      core.ProxyView
+	liveProxies    map[string]core.CoreProxy
+	groupRevision  uint64
+	viewRevision   uint64
+	ruleRevision   uint64
+	ruleUsage      core.RuleUsage
+	groupCheck     <-chan proxyRefresh
+	pendingPicks   []*pendingPick
+	lastGroupCheck time.Time
 	// logSource filters the log view: "all", "core" or "gui".
 	logText             logview.Text
 	logSource           string
@@ -112,6 +133,10 @@ type Mod struct {
 	testing         bool
 	testingDownload bool // A single overview measurement can differ from downloadMode.
 	testGroupID     string
+	testGroupName   string
+	delays          map[delayKey]delayEntry
+	nextDelayExpiry time.Time
+	discardTest     bool
 	testStatus      string
 	testNodes       map[string]string
 	testCancel      context.CancelFunc
@@ -120,7 +145,8 @@ type Mod struct {
 	lastTestTick    time.Time
 	// collapsed records which node groups the user folded away. The key is the
 	// group label, so a collapse survives a redraw.
-	collapsed map[string]bool
+	collapsed   map[string]bool
+	searchFolds map[string]bool // temporary while the page-wide search is active
 
 	mu       sync.Mutex
 	lastTick time.Time
@@ -172,7 +198,7 @@ func (m *Mod) Install(c *module.Context) error {
 	if host := c.Host(); host != nil {
 		m.wakeTun = host.RequestRender
 	}
-	m.settings = m.store.SettingsSnapshot()
+	m.settings, m.profileIDs = m.store.SelectionSnapshot()
 	m.applySettingsDraft(m.settings)
 	m.restoreUI()
 
@@ -204,7 +230,7 @@ func (m *Mod) Install(c *module.Context) error {
 		m.lists[entry.id] = list
 		m.templates[entry.template] = template
 	}
-	for _, id := range []string{"dialog-option-template", "rule-type-option-template", "list-empty-template"} {
+	for _, id := range []string{"dialog-option-template", "rule-type-option-template", "list-empty-template", "overview-level-template"} {
 		option, ok := document.FindByID(id)
 		if !ok {
 			return fmt.Errorf("gclash: missing template %q", id)
@@ -249,22 +275,25 @@ func (m *Mod) Install(c *module.Context) error {
 // the core's REST API, so a stat refresh is one background request.
 func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 	m.updateWindowLayout(c)
+	m.finishPicks()
 	switch m.currentView {
 	case "rules":
 		m.refreshRuleRows(c.Content())
 	case "overview", "nodes":
+		if !m.nextDelayExpiry.IsZero() && !time.Now().Before(m.nextDelayExpiry) {
+			m.nextDelayExpiry = time.Time{}
+			m.renderNodeList()
+			m.renderOverviewProxy()
+		}
 		m.refreshCards(c.Content())
+		m.refreshGroupChoices()
 	}
+	m.pollAutoDelay()
 	m.pollAppUpdate()
 	m.pollTunAction()
 	drained := m.session.TrayChanged
 	if drained {
 		m.session.TrayChanged = false
-		if group := m.session.TrayGroup; group != "" {
-			m.session.TrayGroup = ""
-			m.overviewGroup = group
-			m.persistUI()
-		}
 		m.setOverviewProxyError(m.session.TrayError)
 		m.refreshStatus()
 	}
@@ -280,6 +309,9 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 			continue
 		}
 		m.setPageStatus("sub-status", fmt.Sprintf("%s 更新完成，共 %d 个节点", result.Name, result.Nodes))
+	}
+	if rulesChanged {
+		m.syncProfileRoot()
 	}
 	for len(m.session.InstallResults) > 0 {
 		m.finishInstall(<-m.session.InstallResults)
@@ -385,9 +417,13 @@ func (m *Mod) initTitlebar(host *module.Host) error {
 
 // Destroy releases window resources. The desktop owns the running core.
 func (m *Mod) Destroy(c *module.Context) error {
+	if m.nodeScroll.dirty {
+		m.persistUI()
+	}
 	if host := c.Host(); host != nil && host.SetWindowDragRegion != nil {
 		host.SetWindowDragRegion(nil)
 	}
+	m.autoDelay.stop()
 	if m.appUpdate.cancel != nil {
 		m.appUpdate.cancel()
 	}

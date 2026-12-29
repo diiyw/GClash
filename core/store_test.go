@@ -117,3 +117,68 @@ func TestSubscriptionRefreshSnapshotAndRemoval(t *testing.T) {
 		t.Fatal("deleted subscription still has nodes")
 	}
 }
+
+func TestSelectionProfileIsolationAndRename(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func(id string) {
+		_, err := store.AddSubscription(Subscription{ID: id, Name: id})
+		must(err)
+		must(store.ReplaceSubscriptionNodesWithGroups(id, []Node{{Name: "香港", Type: "ss", Server: "127.0.0.1", Port: 1080}, {Name: "日本", Type: "ss", Server: "127.0.0.1", Port: 1080}},
+			[]Group{{Name: "选择", Type: "select", Proxies: []string{"香港", "日本"}}}, nil))
+	}
+	pick := func(member, root string) {
+		must(store.Update(func(s *State) error {
+			s.Settings.Selected = member
+			s.Settings.GroupSelections = map[string]string{"选择": member, "GLOBAL": member}
+			s.Settings.UIState = map[string]string{"overviewGroup": root}
+			return nil
+		}))
+	}
+	check := func(member, root string) {
+		t.Helper()
+		s := store.SettingsSnapshot()
+		if s.Selected != member || s.GroupSelections["选择"] != member || s.GroupSelections["GLOBAL"] != member || s.UIState["overviewGroup"] != root {
+			t.Fatalf("want %s/%s, got %s/%s %v", member, root, s.Selected, s.UIState["overviewGroup"], s.GroupSelections)
+		}
+	}
+	add("a")
+	pick("香港", "A")
+	add("b")
+	pick("日本", "AB")
+	must(store.ReplaceSubscriptionNodesWithGroups("b", []Node{{Name: "香港", Type: "ss", Server: "127.0.0.1", Port: 1080}, {Name: "日本", Type: "ss", Server: "127.0.0.1", Port: 1080}},
+		[]Group{{Name: "选择", Type: "select", Proxies: []string{"香港", "日本"}}}, nil))
+	check("日本", "AB")
+	must(store.SetSubscriptionEnabled("a", false))
+	if s := store.SettingsSnapshot(); len(s.GroupSelections) != 0 || s.Selected != GroupName || s.UIState["overviewGroup"] != "" {
+		t.Fatal("another profile inherited a selection")
+	}
+	pick("香港 2", "B")
+	must(store.SetNodeRename("b", "香港", "日本 2"))
+	check("日本 2 2", "B")
+	if got := store.NodeSnapshot().ProxyGroups()[0].Proxies[0]; got != "日本 2 2" {
+		t.Fatalf("renamed group member %q", got)
+	}
+	must(store.SetSubscriptionEnabled("a", true))
+	check("日本", "AB")
+	must(store.SetSubscriptionEnabled("b", false))
+	check("香港", "A")
+	must(store.SetNodeRename("b", "香港", "独立节点"))
+	store, err = Open(store.Dir())
+	must(err)
+	must(store.SetSubscriptionEnabled("b", true))
+	must(store.SetSubscriptionEnabled("a", false))
+	check("独立节点", "B")
+	must(store.DeleteSubscription("b"))
+	if len(store.Snapshot().InactiveProfiles) != 1 {
+		t.Fatal("retained deleted profile choices")
+	}
+}

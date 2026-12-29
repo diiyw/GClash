@@ -125,7 +125,7 @@ func TestTrayShortcuts(t *testing.T) {
 		for _, label := range path {
 			found = systray.Item{}
 			for _, it := range menu {
-				if it.Label == label {
+				if strings.Split(it.Label, "   | ")[0] == label {
 					found = it
 					break
 				}
@@ -151,9 +151,9 @@ func TestTrayShortcuts(t *testing.T) {
 		t.Fatal("tray checkmarks should be independent for nodes in multiple groups")
 	}
 	settleUI(t, rt, world, 1)
-	if overviewControlValue(t, world, "overview-group") != "国内网站" ||
-		!strings.Contains(serialize(t, world, page, overviewPickID("日本")), `aria-pressed="true"`) {
-		t.Fatal("tray selection did not reach the overview")
+	if overviewControlValue(t, world, "overview-group") != core.GroupName ||
+		!strings.Contains(serialize(t, world, page, overviewPickID("手动")), `aria-pressed="true"`) {
+		t.Fatal("tray changed the overview root or lost the default choice")
 	}
 	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "mode-direct", Kind: htmlui.EventClick}); err != nil {
 		t.Fatal(err)
@@ -165,19 +165,19 @@ func TestTrayShortcuts(t *testing.T) {
 		t.Fatal("window mode change did not invalidate the menu")
 	}
 	d.updateMenu()
-	if !item("代理模式", "直连").Checked || !item("切换节点").Disabled {
-		t.Fatal("direct mode should disable node selection")
+	if !item("代理模式", "直连").Checked || item("切换节点").Disabled || !item("切换节点", "国内网站", "日本").Checked {
+		t.Fatal("direct mode should permit preselection in the tray")
 	}
 	if err := rt.Close(); err != nil {
 		t.Fatal(err)
 	}
 	item("代理模式", "全局").Action()
-	item("切换节点", "默认出口").Action()
-	if s.Store.SettingsSnapshot().GroupSelections[core.GlobalModeGroup] != core.GroupName || !item("切换节点", "默认出口").Checked {
+	item("切换节点", "GLOBAL", "默认出口").Action()
+	if s.Store.SettingsSnapshot().GroupSelections[core.GlobalModeGroup] != core.GroupName || !item("切换节点", "GLOBAL", "默认出口").Checked {
 		t.Fatal("global mode did not select the underlying default group")
 	}
-	item("切换节点", "美国").Action()
-	if !item("代理模式", "全局").Checked || !item("切换节点", "美国").Checked {
+	item("切换节点", "GLOBAL", "美国").Action()
+	if !item("代理模式", "全局").Checked || !item("切换节点", "GLOBAL", "美国").Checked {
 		t.Fatal("global mode did not update without a window")
 	}
 	item("代理模式", "规则").Action()
@@ -185,6 +185,14 @@ func TestTrayShortcuts(t *testing.T) {
 	if settings.Mode != core.ModeRule || settings.GroupSelections[core.GlobalModeGroup] != "美国" ||
 		settings.GroupSelections["国内网站"] != "日本" || !item("切换节点", "国内网站", "日本").Checked {
 		t.Fatal("rule and global selections were not retained independently")
+	}
+	stale := item("切换节点", "国内网站", "香港")
+	if err := s.Engine.EditSettings(func(settings *core.Settings) { settings.TestTimeout = 7000 }); err != nil {
+		t.Fatal(err)
+	}
+	stale.Action()
+	if !strings.Contains(s.TrayError, "配置已更新") || s.Store.SettingsSnapshot().GroupSelections["国内网站"] != "日本" {
+		t.Fatal("tray replayed a selection after configuration change")
 	}
 }
 
@@ -201,18 +209,18 @@ func TestTrayLargeSelector(t *testing.T) {
 			t.Fatalf("got %d of %d nodes", len(items), len(group.All))
 		}
 		for i, it := range items {
-			if it.Label != group.All[i] || it.Checked != (it.Label == current) || it.Disabled || it.Action == nil || len(it.Submenu) != 0 {
+			if it.Label != group.All[i]+"   | -ms" || it.Checked != (group.All[i] == current) || it.Disabled || it.Action == nil || len(it.Submenu) != 0 {
 				t.Fatalf("invalid menu member %d: %+v", i, it)
 			}
 		}
 	}
-	checkMembers(d.nodeMenu([]core.CoreProxy{group}), group.Now)
+	checkMembers(d.nodeMenu([]core.CoreProxy{group}, nil, 0)[0].Submenu, group.Now)
 
 	other := core.CoreProxy{Name: "节点选择", All: group.All, Now: "已移除"}
-	items := d.nodeMenu([]core.CoreProxy{group, other})
+	items := d.nodeMenu([]core.CoreProxy{group, other}, nil, 0)
 	if len(items) != 2 || items[0].Label != "默认出口" || items[1].Label != "节点选择" || items[0].Disabled || items[1].Disabled {
 		t.Fatal("expected separate submenus for both selectors")
 	}
 	checkMembers(items[0].Submenu, group.Now)
-	checkMembers(items[1].Submenu, other.All[0])
+	checkMembers(items[1].Submenu, "")
 }

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +102,7 @@ func (m *Mod) toggleSubscription(index int) {
 		m.setStatus(err.Error())
 		return
 	}
+	m.syncProfileRoot()
 	applyErr := m.engine.Apply()
 	// Update the mounted cards so the clicked thumb retains its position
 	// and a change of active node also updates the other card's highlight.
@@ -131,6 +133,7 @@ func (m *Mod) deleteSubscription(index int) {
 		m.setStatus(err.Error())
 		return
 	}
+	m.syncProfileRoot()
 	if err := m.engine.Apply(); err != nil {
 		m.setStatus(err.Error())
 		return
@@ -258,7 +261,6 @@ func setSubscriptionSwitch(toggle module.HTMLNode, enabled bool) {
 // activeSubscriptionID finds the subscription whose node is currently
 // selected, so its card can be highlighted as the one in use.
 func (m *Mod) activeSubscriptionID(state core.State) string {
-	active := m.activeGroups(state.Settings)
 	name := state.MatchTarget
 	switch state.Settings.Mode {
 	case core.ModeGlobal:
@@ -266,11 +268,15 @@ func (m *Mod) activeSubscriptionID(state core.State) string {
 	case core.ModeDirect:
 		return ""
 	}
-	for range len(active) {
-		if active[name] == "" {
-			break
+	view := state.ProxyView(m.engine.LiveProxies())
+	for _, group := range view.Path(view.ByName[name]) {
+		if group.Now == "" || !slices.Contains(group.All, group.Now) {
+			return ""
 		}
-		name = active[name]
+		name = group.Now
+		if member, ok := group.ProviderMember(name, 0); ok {
+			return state.ProviderSubscription(member.Provider)
+		}
 	}
 	for _, node := range state.Nodes {
 		if node.Name == name {
@@ -335,4 +341,34 @@ func renderSubscriptionPlan(card module.HTMLNode, sub core.Subscription) {
 		expiry.SetText("到期日  " + sub.ExpireAt.Format("2006-01-02"))
 	}
 	releaseIDs(remaining, quota, track, fill, expiry)
+}
+
+// A first successful refresh can activate a profile while the window is open.
+func (m *Mod) syncProfileRoot() {
+	if !slices.Equal(m.profileIDs, m.store.ActiveProfiles()) {
+		m.restoreProfileRoot()
+	}
+}
+
+// Each enabled subscription set has its own preferred overview root.
+func (m *Mod) restoreProfileRoot() {
+	if m.testCancel != nil {
+		m.discardTest = true
+		m.testCancel()
+	}
+	m.autoDelay.stop()
+	if m.groupTools.name != "" {
+		m.closeGroupTools()
+	}
+	m.reveal = nil
+	m.nodeQuery, m.searchFolds = "", nil
+	if input, ok := m.document.FindByID("node-search"); ok {
+		input.SetAttribute("value", "")
+	}
+	m.setTestStatus("")
+	m.delays = nil
+	m.nextDelayExpiry = time.Time{}
+	m.settings, m.profileIDs = m.store.SelectionSnapshot()
+	m.restoreGroupUI(m.settings.UIState)
+	m.overviewLevel = ""
 }

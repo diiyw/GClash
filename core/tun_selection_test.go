@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestTunSelectGroupRollback(t *testing.T) {
+func TestTunSelectionAcceptsCommittedChild(t *testing.T) {
 	t.Setenv("GCLASH_NO_CORE", "")
 	store, err := Open(t.TempDir())
 	if err != nil {
@@ -25,7 +25,7 @@ func TestTunSelectGroupRollback(t *testing.T) {
 	}
 
 	var mu sync.Mutex
-	rejectRoot := true
+	rejectChild, rejectRoot := true, true
 	var snapshots int
 	var closed []string
 	groups := map[string]CoreProxy{
@@ -45,7 +45,7 @@ func TestTunSelectGroupRollback(t *testing.T) {
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/connections" {
 			snapshots++
-			if rejectRoot || store.SettingsSnapshot().Selected != "节点选择" {
+			if store.SettingsSnapshot().GroupSelections["节点选择"] != "B" {
 				t.Error("attempted connection cleanup before committing the switch")
 			}
 			w.Write([]byte(`{"connections":[
@@ -73,8 +73,12 @@ func TestTunSelectGroupRollback(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
 			t.Error(err)
 		}
-		// A successful response alone does not prove a switch took effect.
-		if group != GroupName || !rejectRoot {
+		if group == GroupName && rejectRoot || group != GroupName && rejectChild {
+			http.Error(w, "rejected", http.StatusBadRequest)
+			return
+		}
+		// The parent accepts the change before its next GET reflects it.
+		if group != GroupName {
 			proxy.Now = update.Name
 			groups[group] = proxy
 		}
@@ -90,26 +94,42 @@ func TestTunSelectGroupRollback(t *testing.T) {
 	engine.proc = &process{exited: make(chan struct{})}
 	engine.setTunActive(true)
 	if engine.SelectGroup("节点选择", "B") == nil {
-		t.Fatal("accepted a switch that the controller ignored")
+		t.Fatal("accepted an HTTP rejection")
 	}
+	engine.background.Wait()
 	if got := store.SettingsSnapshot(); got.Selected != "A" || got.GroupSelections["节点选择"] != "A" {
 		t.Fatal("persisted rejected selection")
 	}
 	mu.Lock()
-	if groups["节点选择"].Now != "A" {
-		t.Error("child selector was not rolled back")
+	if snapshots != 0 {
+		t.Error("a rejected write closed connections")
 	}
-	rejectRoot = false
+	rejectChild = false
 	mu.Unlock()
 	if err := engine.SelectGroup("节点选择", "B"); err != nil {
 		t.Fatal(err)
 	}
-	// Re-selecting the same member must not interrupt any connections.
+	engine.background.Wait()
+	if got := store.SettingsSnapshot(); got.Selected != "A" || got.GroupSelections["节点选择"] != "B" {
+		t.Fatal("parent rejection lost a committed child selection")
+	}
+	mu.Lock()
+	slices.Sort(closed)
+	if snapshots != 1 || groups["节点选择"].Now != "B" ||
+		!slices.Equal(closed, []string{"/connections/child", "/connections/mixed", "/connections/other", "/connections/root"}) {
+		t.Errorf("child now = %s, connection snapshots = %d, closed %v", groups["节点选择"].Now, snapshots, closed)
+	}
+	rejectRoot, closed = false, nil
+	mu.Unlock()
+	// Selecting the same child again retries the parent. Both the previous
+	// child B and the newly followed parent GCLASH now match stale chains.
 	if err := engine.SelectGroup("节点选择", "B"); err != nil {
 		t.Fatal(err)
 	}
+	engine.background.Wait()
 	mu.Lock()
-	if snapshots != 1 || !slices.Equal(closed, []string{"/connections/child", "/connections/root"}) {
+	slices.Sort(closed)
+	if snapshots != 2 || !slices.Equal(closed, []string{"/connections/child", "/connections/mixed", "/connections/new", "/connections/root"}) {
 		t.Errorf("connection snapshots = %d, closed %v", snapshots, closed)
 	}
 	mu.Unlock()

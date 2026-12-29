@@ -14,6 +14,7 @@ func (m *Mod) setMode(mode core.Mode) {
 		m.setOverviewProxyError("切换模式失败：" + err.Error())
 		return
 	}
+	m.overviewLevel = ""
 	m.settings.Mode = mode
 	m.setOverviewProxyError("")
 	m.setStatus("代理模式已切换为" + modeLabel(mode))
@@ -95,55 +96,83 @@ func (m *Mod) renderOverviewProxy() {
 		return
 	}
 	state := m.store.NodeSnapshot()
-	groups := m.engine.SelectorGroups(state)
+	view := m.readGroups(state)
+	var usage core.RuleUsage
+	if view.Mode == core.ModeRule {
+		usage = m.overviewUsage()
+	}
+	groups, selected := view.OverviewEntries(usage, m.overviewGroup)
 	selectNode, _ := m.document.FindByID("overview-group")
 	selectNode.Clear()
-	selected := 0
-	if len(groups) == 0 {
-		m.overviewSelector = core.CoreProxy{}
-		groups = []core.CoreProxy{{Name: "直连模式", Now: "DIRECT", All: []string{"DIRECT"}}}
-	} else {
-		for i, group := range groups {
-			if group.Name == m.overviewGroup {
-				selected = i
-				break
-			}
-		}
-		m.overviewSelector = groups[selected]
+	if view.Mode == core.ModeDirect {
+		groups = []core.CoreProxy{{Name: "直连模式", Type: "Direct", Now: "DIRECT", All: []string{"DIRECT"}}}
+	} else if len(groups) == 0 {
+		groups = []core.CoreProxy{{Name: "无可用分组", Type: "Empty"}}
 	}
 	for _, group := range groups {
 		option := m.templates["dialog-option-template"].Clone()
 		option.RemoveAttribute("id")
 		option.SetAttribute("value", group.Name)
-		option.SetText(emoji.Display(core.ProxyLabel(group.Name)))
+		label := core.ProxyLabel(group.Name)
+		if count := usage.Counts[group.Name]; count > 0 {
+			if group.Name == usage.Match {
+				label += " · MATCH"
+			} else {
+				label += " · " + strconv.Itoa(count) + " 条规则"
+			}
+		}
+		option.SetText(emoji.Display(label))
+		option.SetAttribute("title", m.memberLabel(group.Name))
 		selectNode.Append(option)
 	}
 	selectNode.SetSelectedIndex(selected)
 	setDisabled(selectNode, len(groups) == 1)
-	m.renderOverviewNodes(groups[selected], state.Nodes)
+	root := groups[selected]
+	m.overviewPath = view.Path(root)
+	nodes := enabledNodesByName(state)
+	m.scheduleAutoDelay(nodes)
+	m.renderOverviewNodes(m.renderOverviewPath(root), nodes)
 }
 
-func overviewMembers(names []string, nodes []core.Node) []*core.Node {
-	byName := make(map[string]*core.Node, len(nodes))
-	for i := range nodes {
-		byName[nodes[i].Name] = &nodes[i]
+// Show the leaf by default, with one control per ancestor. A hidden automatic
+// group can be reached here without exposing it as an independent rule entry.
+func (m *Mod) renderOverviewPath(root core.CoreProxy) core.CoreProxy {
+	bar, _ := m.document.FindByID("overview-path")
+	bar.Clear()
+	path := m.overviewPath
+	bar.SetHidden(len(path) < 2)
+	if len(path) < 2 {
+		m.overviewLevel = ""
+		return root
 	}
-	members := make([]*core.Node, 0, len(names))
-	for _, name := range names {
-		node, ok := byName[name]
-		if !ok {
-			// Built-ins and nested groups remain selectable but have no measurements.
-			node = &core.Node{Name: name}
+	current := slices.IndexFunc(path, func(p core.CoreProxy) bool { return p.Name == m.overviewLevel })
+	if current < 0 {
+		m.overviewLevel = ""
+		current = len(path) - 1
+	}
+	for i, level := range path {
+		button := m.templates["overview-level-template"].Clone()
+		button.SetAttribute("id", "overview-level-"+strconv.Itoa(i))
+		button.SetAttribute("aria-pressed", strconv.FormatBool(i == current))
+		if i == current {
+			button.SetAttribute("class", "pill active")
 		}
-		members = append(members, node)
+		label := core.ProxyLabel(level.Name)
+		if i > 0 {
+			label = "→ " + label
+		}
+		button.SetText(emoji.Display(label))
+		button.SetAttribute("title", m.memberLabel(level.Name))
+		bar.Append(button)
 	}
-	return members
+	return path[current]
 }
 
-func (m *Mod) renderOverviewNodes(group core.CoreProxy, nodes []core.Node) {
-	members := overviewMembers(group.All, nodes)
+func (m *Mod) renderOverviewNodes(group core.CoreProxy, nodes map[string]*core.Node) {
+	members := displayMembers(group, m.proxyView, nodes)
+	m.applyDelays(group.Name, members)
 	groupID := groupSlug(group.Name)
-	order := m.groupSortIndex(groupID)
+	order := m.overviewSort
 	sortButton, _ := m.document.FindByID("overview-sort")
 	sortIcon, _ := m.document.FindByID("overview-sort-icon")
 	ping, _ := m.document.FindByID("overview-ping")
@@ -159,30 +188,36 @@ func (m *Mod) renderOverviewNodes(group core.CoreProxy, nodes []core.Node) {
 	label, _ := m.document.FindByID("overview-nodes-label")
 	selection := "无可用节点"
 	if len(members) > 0 {
-		selection = group.All[max(0, slices.Index(group.All, group.Now))]
+		switch {
+		case slices.Contains(group.All, group.Now):
+			selection = group.Now
+		case group.Automatic():
+			selection = "自动选择"
+		default:
+			selection = "等待内核选择"
+		}
 	}
-	label.SetText(emoji.Display(core.ProxyLabel(selection)))
-	label.SetAttribute("title", core.ProxyLabel(selection))
-	canTest := slices.ContainsFunc(members, testableNode)
-	m.renderGroupTestButtons(ping, downloadButton, downloadIcon, groupID, canTest)
-	m.renderOverviewTestStatus()
+	heading := m.memberLabel(selection)
+	label.SetText(emoji.Display(heading))
+	label.SetAttribute("title", heading)
+	canTest := slices.ContainsFunc(members, func(n *core.Node) bool { return canMeasure(n, false, true) })
+	m.renderGroupTestButtons(ping, downloadButton, downloadIcon, groupID, canTest, slices.ContainsFunc(members, testableNode))
 	list := m.lists["overview-grid"]
-	m.overviewCards = cardGrid{grid: list, selector: group.Name, view: m.overviewCards.view}
+	m.overviewCards = cardGrid{grid: list, proxy: group, view: m.overviewCards.view}
+	m.renderOverviewTestStatus()
 	if len(members) == 0 {
 		list.Clear()
 		list.RemoveAttribute("style")
 		list.Append(m.messageRow("无可用节点"))
 		return
 	}
-	m.overviewCards.active = selection
-	m.sortGroupNodes(members, order)
+	m.sortGroupNodes(group.Name, members, order)
 	m.overviewCards.nodes = members
 	m.renderOverviewCards()
 }
 
 func (m *Mod) renderOverviewCards() {
 	cards := &m.overviewCards
-	selected := cards.active
 	for _, node := range cards.visible(m.viewport.Width, true) {
 		name := node.Name
 		card := m.templates["overview-choice-template"].Clone()
@@ -190,44 +225,36 @@ func (m *Mod) renderOverviewCards() {
 		label, _ := card.FindByID("choice-name")
 		delay, _ := card.FindByID("choice-delay")
 		download, _ := card.FindByID("choice-download")
-		displayName := core.ProxyLabel(name)
+		displayName := m.memberLabel(name)
 		label.SetText(emoji.Display(displayName))
 		releaseIDs(card, label)
-		if node.ID != "" {
+		if canMeasure(node, false, true) {
 			m.renderNodeMetric(cards, delay, node, false)
-			m.renderNodeMetric(cards, download, node, true)
 		} else {
 			delay.Remove()
+		}
+		if testableNode(node) {
+			m.renderNodeMetric(cards, download, node, true)
+		} else {
 			download.Remove()
 		}
-		button.SetAttribute("id", "overview-pick-"+url.PathEscape(name))
-		button.SetAttribute("title", displayName)
-		button.SetAttribute("aria-label", displayName)
-		button.SetAttribute("aria-pressed", strconv.FormatBool(name == selected))
-		class := "node-card overview-choice clickable"
-		if name == selected {
-			class += " active"
+		key := url.PathEscape(name)
+		if node.Provider != "" {
+			key += "|" + url.PathEscape(node.ID)
 		}
-		card.SetAttribute("class", class)
-		// Even a single-member group can be selected by its parent.
-		if len(cards.nodes) == 1 && (m.settings.Mode != core.ModeRule || cards.selector == core.GroupName) {
-			button.SetAttribute("disabled", "")
-		}
+		button.SetAttribute("id", "overview-pick-"+key)
+		renderChoice(card, button, cards.proxy, node, "node-card overview-choice")
 		cards.grid.Append(card)
 	}
 }
 
-func (m *Mod) pickOverviewNode(name string) {
-	group := m.overviewSelector
-	if m.currentView == "overview" && slices.Contains(group.All, name) {
-		if err := m.engine.SelectGroup(group.Name, name); err != nil {
-			m.setOverviewProxyError("切换节点失败：" + err.Error())
-		} else {
-			m.setOverviewProxyError("")
-			m.settings = m.store.SettingsSnapshot()
-		}
+func (m *Mod) pickOverviewNode(name, id string) {
+	group := m.overviewCards.proxy
+	if m.currentView == "overview" && m.settings.Mode != core.ModeDirect && slices.ContainsFunc(m.overviewCards.nodes, func(n *core.Node) bool {
+		return n.Name == name && (id == "" || n.ID == id) && !unresolvedNode(n)
+	}) {
+		m.pickMember(group, name)
 	}
-	m.renderOverviewProxy()
 }
 
 func (m *Mod) setOverviewProxyError(message string) {

@@ -54,7 +54,7 @@ func (m *Mod) importConfig() {
 		m.setStatus(err.Error())
 		return
 	}
-	m.settings = m.store.SettingsSnapshot()
+	m.restoreProfileRoot()
 	m.applySettingsDraft(m.settings)
 	m.restoreUI()
 	if err := m.engine.Apply(); err != nil {
@@ -80,6 +80,9 @@ func (m *Mod) applySettingsDraft(settings core.Settings) {
 	m.setIPv6 = settings.IPv6
 	m.setUnified = settings.UnifiedDelay
 	m.setFollow = !settings.DisableAutoFollow
+	m.setAutoClose = !settings.DisableAutoClose
+	m.setAutoDelay = settings.AutoDelay
+	m.setAutoDelayMinutes = strconv.Itoa(settings.AutoDelayMinutes)
 }
 
 func (m *Mod) saveSettings() {
@@ -89,33 +92,50 @@ func (m *Mod) saveSettings() {
 		return
 	}
 	timeout, err := strconv.Atoi(strings.TrimSpace(m.setTimeout))
-	if err != nil || timeout <= 0 {
-		m.setStatus("请在「网络」中填写大于 0 的超时时间（毫秒）")
+	if err != nil || timeout <= 0 || timeout > 32767 {
+		m.setStatus("请在「网络」中填写 1 到 32767 之间的超时时间（毫秒）")
 		return
 	}
-	// Preserve immediate preferences and tray actions made while editing.
-	settings := m.store.SettingsSnapshot()
-	settings.MixedPort = port
-	settings.TestTimeout = timeout
-	settings.Controller = strings.TrimSpace(m.setControl)
-	if settings.Controller == "" {
-		settings.Controller = core.DefaultSettings().Controller
+	controller := strings.TrimSpace(m.setControl)
+	if controller == "" {
+		controller = core.DefaultSettings().Controller
 	}
-	settings.Secret = strings.TrimSpace(m.setSecret)
-	if level := strings.TrimSpace(m.setLog); level != "" {
-		settings.LogLevel = level
+	testURL := strings.TrimSpace(m.setTestURL)
+	if testURL == "" {
+		testURL = core.DefaultSettings().TestURL
 	}
-	if url := strings.TrimSpace(m.setTestURL); url != "" {
-		settings.TestURL = url
+	if !core.ValidTestURL(testURL) {
+		m.setStatus("请在「网络」中填写有效的 HTTP 或 HTTPS 测试地址")
+		return
 	}
-	settings.AllowLan = m.setAllowLan
-	settings.IPv6 = m.setIPv6
-	settings.UnifiedDelay = m.setUnified
-	settings.DisableAutoFollow = !m.setFollow
-	settings.CoreBinary = strings.TrimSpace(m.setCore)
-	applyErr := m.engine.ApplySettings(settings)
-	m.settings = settings
-	m.applySettingsDraft(settings)
+	minutes, err := strconv.Atoi(strings.TrimSpace(m.setAutoDelayMinutes))
+	if err != nil || minutes < 1 {
+		if m.setAutoDelay {
+			m.setStatus("请填写大于 0 的自动检测间隔（分钟）")
+			return
+		}
+		minutes = core.DefaultSettings().AutoDelayMinutes
+	}
+	applyErr := m.engine.EditSettings(func(settings *core.Settings) {
+		settings.MixedPort = port
+		settings.TestTimeout = timeout
+		settings.Controller = controller
+		settings.Secret = strings.TrimSpace(m.setSecret)
+		if level := strings.TrimSpace(m.setLog); level != "" {
+			settings.LogLevel = level
+		}
+		settings.TestURL = testURL
+		settings.AllowLan = m.setAllowLan
+		settings.IPv6 = m.setIPv6
+		settings.UnifiedDelay = m.setUnified
+		settings.DisableAutoFollow = !m.setFollow
+		settings.DisableAutoClose = !m.setAutoClose
+		settings.AutoDelay = m.setAutoDelay
+		settings.AutoDelayMinutes = minutes
+		settings.CoreBinary = strings.TrimSpace(m.setCore)
+	})
+	m.settings = m.store.SettingsSnapshot()
+	m.applySettingsDraft(m.settings)
 	if applyErr != nil {
 		// The values are saved, so the form has to show them; only the
 		// application failed (a missing binary, a busy port).
@@ -136,6 +156,8 @@ func (m *Mod) renderSwitches() {
 	m.renderSwitch("set-ipv6", m.setIPv6)
 	m.renderSwitch("set-unified", m.setUnified)
 	m.renderSwitch("set-follow", m.setFollow)
+	m.renderSwitch("set-auto-close", m.setAutoClose)
+	m.renderAutoDelaySwitch()
 }
 
 func (m *Mod) renderSwitch(id string, on bool) {
@@ -184,7 +206,9 @@ func (m *Mod) renderSettingsHint() {
 	dirty := m.setPort != strconv.Itoa(s.MixedPort) || m.setControl != s.Controller ||
 		m.setLog != s.LogLevel || m.setSecret != s.Secret || m.setTestURL != s.TestURL ||
 		m.setTimeout != strconv.Itoa(s.TestTimeout) || m.setAllowLan != s.AllowLan ||
-		m.setIPv6 != s.IPv6 || m.setUnified != s.UnifiedDelay || m.setFollow != !s.DisableAutoFollow || m.setCore != s.CoreBinary
+		m.setIPv6 != s.IPv6 || m.setUnified != s.UnifiedDelay || m.setFollow != !s.DisableAutoFollow ||
+		m.setAutoDelay != s.AutoDelay || m.setAutoDelayMinutes != strconv.Itoa(s.AutoDelayMinutes) ||
+		m.setAutoClose != !s.DisableAutoClose || m.setCore != s.CoreBinary
 	save, _ := m.document.FindByID("set-save")
 	save.SetHidden(m.settingsTab == "general" && !dirty)
 	hint, _ := m.document.FindByID("settings-hint")
@@ -217,11 +241,14 @@ func (m *Mod) renderSettingsForm() {
 	set("set-log", m.setLog)
 	set("set-test-url", m.setTestURL)
 	set("set-timeout", m.setTimeout)
+	set("set-auto-delay-minutes", m.setAutoDelayMinutes)
 	set("set-core", m.setCore)
 	m.renderSwitch("set-lan", m.setAllowLan)
 	m.renderSwitch("set-ipv6", m.setIPv6)
 	m.renderSwitch("set-unified", m.setUnified)
 	m.renderSwitch("set-follow", m.setFollow)
+	m.renderSwitch("set-auto-close", m.setAutoClose)
+	m.renderAutoDelaySwitch()
 	m.renderTrafficSwitch()
 	m.updateAutostart(false)
 }
@@ -241,5 +268,12 @@ func (m *Mod) updateAutostart(toggle bool) {
 		if err != nil {
 			status.SetText(emoji.Display("无法设置开机启动：" + err.Error()))
 		}
+	}
+}
+
+func (m *Mod) renderAutoDelaySwitch() {
+	m.renderSwitch("set-auto-delay", m.setAutoDelay)
+	if input, ok := m.document.FindByID("set-auto-delay-minutes"); ok {
+		setDisabled(input, !m.setAutoDelay)
 	}
 }

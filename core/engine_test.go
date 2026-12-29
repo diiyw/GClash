@@ -311,10 +311,10 @@ func TestClientDecodesCoreProtocols(t *testing.T) {
 	}
 }
 
-// TestSetModeSendsOnePatch checks a mode switch is exactly the PATCH zashboard
-// sends, with the GLOBAL selector restored first and no extra /configs calls.
+// Changing mode must not replay explicit choices over a running selector.
 func TestSetModeSendsOnePatch(t *testing.T) {
-	var patches, selections atomic.Int32
+	t.Setenv("GCLASH_NO_CORE", "")
+	var patches, selections, closed atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -331,9 +331,11 @@ func TestSetModeSendsOnePatch(t *testing.T) {
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/proxies/"):
 			selections.Add(1)
 			w.WriteHeader(http.StatusNoContent)
-		case r.URL.Path == "/proxies":
-			_, _ = w.Write([]byte(`{"proxies":{"GLOBAL":{"name":"GLOBAL","type":"Selector","now":"香港","all":["香港","美国","DIRECT"]}}}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/connections":
+			closed.Add(1)
+			w.WriteHeader(http.StatusNoContent)
 		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
@@ -356,7 +358,7 @@ func TestSetModeSendsOnePatch(t *testing.T) {
 	engine := NewEngine(store)
 	engine.mu.Lock()
 	engine.client = client
-	// patch/selectGroups guard on ProcessAlive; an unclosed exited channel
+	// An unclosed exited channel
 	// emulates a live child without spawning a process.
 	engine.proc = &process{exited: make(chan struct{})}
 	engine.mu.Unlock()
@@ -371,8 +373,9 @@ func TestSetModeSendsOnePatch(t *testing.T) {
 	if got := patches.Load(); got != 1 {
 		t.Fatalf("sent %d patches, want 1", got)
 	}
-	if got := selections.Load(); got != 1 {
-		t.Fatalf("restored %d selectors, want GLOBAL only", got)
+	engine.background.Wait()
+	if got := selections.Load(); got != 0 || closed.Load() != 1 {
+		t.Fatalf("restored %d selectors, closed connections %d times", got, closed.Load())
 	}
 	if got := store.Snapshot().Settings.Mode; got != ModeGlobal {
 		t.Fatalf("persisted mode = %q", got)

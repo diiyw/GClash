@@ -451,7 +451,7 @@ func TestSubscriptionMatchOrderAndFallback(t *testing.T) {
 		}
 	}
 	check("节点选择", "first")
-	if selectors := configuredSelectors((&Store{state: state}).NodeSnapshot()); selectors[0].Name != "节点选择" {
+	if selectors, selected := (&Store{state: state}).NodeSnapshot().ProxyView(nil).OverviewEntries(RuleUsage{}, ""); selectors[selected].Name != "节点选择" {
 		t.Fatalf("picker did not start with the subscription selector: %+v", selectors)
 	}
 	state.Subscriptions[2].Enabled = false

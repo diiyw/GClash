@@ -253,11 +253,17 @@ func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, er
 		_ = e.store.SetSubscriptionError(id, err)
 		return nil, err
 	}
-	// Persist all parts of this download in one store update.
+	// Keep the download outside the lock, then apply its renames and runtime
+	// configuration together so an in-flight pick cannot save the old name.
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if err := e.lifecycle.Err(); err != nil {
+		return nil, err
+	}
 	if err := e.store.replaceSubscriptionDocument(id, document, file, &info); err != nil {
 		return nil, err
 	}
-	if err := e.Apply(); err != nil {
+	if err := e.apply(); err != nil {
 		return nil, err
 	}
 	return document.nodes, nil

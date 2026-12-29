@@ -9,6 +9,10 @@ import (
 )
 
 func (m *Mod) onClick(id string) error {
+	if m.groupTools.name != "" {
+		m.onGroupToolsClick(id)
+		return nil
+	}
 	if m.networkDraft.dialog != "" {
 		m.onNetworkSettingsClick(id)
 		return nil
@@ -26,9 +30,19 @@ func (m *Mod) onClick(id string) error {
 		}
 		return nil
 	}
+	if key, ok := strings.CutPrefix(id, "overview-level-"); ok {
+		if i, err := strconv.Atoi(key); err == nil && i >= 0 && i < len(m.overviewPath) && m.currentView == "overview" {
+			m.overviewLevel = m.overviewPath[i].Name
+			m.renderOverviewProxy()
+		}
+		return nil
+	}
 	if key, ok := strings.CutPrefix(id, "overview-pick-"); ok {
-		if name, err := url.PathUnescape(key); err == nil {
-			m.pickOverviewNode(name)
+		member, source, _ := strings.Cut(key, "|")
+		name, nameErr := url.PathUnescape(member)
+		nodeID, idErr := url.PathUnescape(source)
+		if nameErr == nil && idErr == nil {
+			m.pickOverviewNode(name, nodeID)
 		}
 		return nil
 	}
@@ -97,15 +111,15 @@ func (m *Mod) onClick(id string) error {
 		}
 		return nil
 	case "overview-sort", "overview-ping", "overview-download":
-		group := m.overviewSelector
+		group := m.overviewCards.proxy
 		if m.currentView != "overview" || group.Name == "" {
 			return nil
 		}
 		if id == "overview-sort" {
-			m.cycleGroupSort(groupSlug(group.Name))
+			m.overviewSort = (m.overviewSort + 1) % len(nodeSortOptions)
+			m.persistUI()
 		} else {
-			members := overviewMembers(group.All, m.store.NodeSnapshot().Nodes)
-			m.testGroup(nodeGroup{Label: group.Name, Nodes: members}, id == "overview-download")
+			m.testGroup(nodeGroup{Label: group.Name, Proxy: group, Nodes: m.overviewCards.nodes}, id == "overview-download")
 		}
 		m.renderOverviewProxy()
 		return nil
@@ -279,6 +293,16 @@ func (m *Mod) onClick(id string) error {
 		m.renderSwitch("set-follow", m.setFollow)
 		m.settingsEdited()
 		return nil
+	case "set-auto-delay":
+		m.setAutoDelay = !m.setAutoDelay
+		m.renderAutoDelaySwitch()
+		m.settingsEdited()
+		return nil
+	case "set-auto-close":
+		m.setAutoClose = !m.setAutoClose
+		m.renderSwitch("set-auto-close", m.setAutoClose)
+		m.settingsEdited()
+		return nil
 	case "set-unified":
 		m.setUnified = !m.setUnified
 		m.renderSwitch("set-unified", m.setUnified)
@@ -302,21 +326,35 @@ func (m *Mod) onRowClick(id string) bool {
 	case strings.HasPrefix(id, "pick-"):
 		parts := strings.SplitN(strings.TrimPrefix(id, "pick-"), "|", 2)
 		if len(parts) == 2 {
-			m.pickNodeByID(parts[0], parts[1])
+			if group, err := url.PathUnescape(parts[0]); err == nil {
+				m.pickNodeByID(group, parts[1])
+			}
 		}
+		return false
 	case id == "node-menu-delete":
 		m.deleteNodeFromMenu()
 	case id == "node-menu-test":
-		nodeID := m.nodeMenuID
+		nodeID, group := m.nodeMenuID, m.nodeMenuGroup
 		m.closeNodeMenu()
-		m.testNodeByID("", nodeID, m.downloadMode)
+		m.testNodeByID(url.PathEscape(group), nodeID, m.downloadMode)
+	case strings.HasPrefix(id, "group-options-"):
+		for _, g := range m.displayedGroups() {
+			if groupSlug(g.Label) == strings.TrimPrefix(id, "group-options-") {
+				m.openGroupTools(g)
+				break
+			}
+		}
+		return false
 	case strings.HasPrefix(id, "group-toggle-"):
 		m.toggleGroup(strings.TrimPrefix(id, "group-toggle-"))
+	case strings.HasPrefix(id, "group-current-"):
+		m.locateCurrent(strings.TrimPrefix(id, "group-current-"))
+		return false
 	case strings.HasPrefix(id, "group-sort-"):
 		m.cycleGroupSort(strings.TrimPrefix(id, "group-sort-"))
 	case strings.HasPrefix(id, "group-ping-"), strings.HasPrefix(id, "group-download-"):
 		action, slug, _ := strings.Cut(strings.TrimPrefix(id, "group-"), "-")
-		for _, group := range m.groupNodes(m.store.NodeSnapshot()) {
+		for _, group := range m.displayedGroups() {
 			if groupSlug(group.Label) == slug {
 				m.testGroup(group, action == "download")
 				break
@@ -359,6 +397,15 @@ func indexSuffix(id, prefix string) int {
 }
 
 func (m *Mod) onChange(id, value string) {
+	if m.groupTools.name != "" {
+		switch id {
+		case "group-filter":
+			m.groupTools.options.Filter.Query = value
+		case "group-url":
+			m.groupTools.testURL = value
+		}
+		return
+	}
 	if m.networkDraft.dialog != "" {
 		if _, ok := m.networkDraft.fields[id]; ok {
 			m.networkDraft.fields[id] = value
@@ -374,6 +421,10 @@ func (m *Mod) onChange(id, value string) {
 	switch id {
 	case "node-search":
 		m.nodeQuery = value
+		m.searchFolds = nil
+		if strings.TrimSpace(value) != "" {
+			m.searchFolds = make(map[string]bool)
+		}
 		m.renderNodeList()
 	case "dns-name":
 		m.dnsName = value
@@ -383,6 +434,7 @@ func (m *Mod) onChange(id, value string) {
 		m.setTunStack(value)
 	case "overview-group":
 		if m.settings.Mode == core.ModeRule {
+			m.overviewLevel = ""
 			m.overviewGroup = value
 			m.setOverviewProxyError("")
 			m.renderOverviewProxy()
@@ -429,6 +481,8 @@ func (m *Mod) onChange(id, value string) {
 		m.setLog = value
 	case "set-test-url":
 		m.setTestURL = value
+	case "set-auto-delay-minutes":
+		m.setAutoDelayMinutes = value
 	case "set-timeout":
 		m.setTimeout = value
 	case "set-core":

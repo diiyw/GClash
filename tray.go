@@ -3,7 +3,7 @@ package main
 import (
 	_ "embed"
 	"log"
-	"slices"
+	"strconv"
 
 	"gclash/core"
 
@@ -26,15 +26,17 @@ func (d *desktopApp) menu(open bool) []systray.Item {
 	items := []systray.Item{windowItem, {Separator: true}}
 	// The tray opens before the first window starts the engine.
 	if s := d.session; s != nil {
+		revision := s.Engine.ConfigRevision()
 		state := s.Store.NodeSnapshot()
-		groups := s.Engine.SelectorGroups(state)
+		view := state.ProxyView(s.Engine.LiveProxies())
+		groups := view.TrayGroups()
 		enabled := s.Engine.Snapshot().SystemProxy
 		items = append(items,
 			systray.Item{Label: "系统代理", Checked: enabled, Action: func() {
-				d.trayResult("", s.Engine.SetSystemProxy(!enabled))
+				d.trayResult(s.Engine.SetSystemProxy(!enabled))
 			}},
 			systray.Item{Label: "代理模式", Submenu: d.modeMenu(state.Settings.Mode)},
-			systray.Item{Label: "切换节点", Disabled: len(groups) == 0, Submenu: d.nodeMenu(groups)},
+			systray.Item{Label: "切换节点", Disabled: len(groups) == 0, Submenu: d.nodeMenu(groups, view.ByName, revision)},
 		)
 		if s.TrayError != "" {
 			items = append(items, systray.Item{Label: s.TrayError, Disabled: true})
@@ -53,51 +55,48 @@ func (d *desktopApp) modeMenu(current core.Mode) []systray.Item {
 		items = append(items, systray.Item{
 			Label: choice.label, Checked: choice.mode == current,
 			Action: func() {
-				d.trayResult("", d.session.Engine.SetMode(choice.mode))
+				d.trayResult(d.session.Engine.SetMode(choice.mode))
 			},
 		})
 	}
 	return items
 }
 
-func (d *desktopApp) nodeMenu(groups []core.CoreProxy) []systray.Item {
+func (d *desktopApp) nodeMenu(groups []core.CoreProxy, proxies map[string]core.CoreProxy, revision uint64) []systray.Item {
 	var items []systray.Item
 	for _, group := range groups {
-		members := d.memberMenu(group)
-		if len(groups) == 1 {
-			return members
-		}
+		members := d.memberMenu(group, proxies, revision)
 		items = append(items, systray.Item{Label: core.ProxyLabel(group.Name), Submenu: members, Disabled: len(members) == 0})
 	}
 	return items
 }
 
-func (d *desktopApp) memberMenu(group core.CoreProxy) []systray.Item {
-	current := group.Now
-	if len(group.All) > 0 && !slices.Contains(group.All, current) {
-		current = group.All[0]
-	}
+func (d *desktopApp) memberMenu(group core.CoreProxy, proxies map[string]core.CoreProxy, revision uint64) []systray.Item {
 	items := make([]systray.Item, 0, len(group.All))
-	groupName := group.Name
 	for _, name := range group.All {
+		delay := "-"
+		if history := proxies[name].History; len(history) > 0 {
+			if ms := history[len(history)-1].Delay; ms > 0 && ms < 10000 {
+				delay = strconv.Itoa(ms)
+			}
+		}
 		items = append(items, systray.Item{
-			Label: core.ProxyLabel(name), Checked: name == current,
+			Label: core.ProxyLabel(name) + "   | " + delay + "ms", Checked: name == group.Now,
+			Disabled: !group.Selectable(),
 			Action: func() {
-				d.trayResult(groupName, d.session.Engine.SelectGroup(groupName, name))
+				d.trayResult(d.session.Engine.SelectDisplayed(group, name, revision))
 			},
 		})
 	}
 	return items
 }
 
-func (d *desktopApp) trayResult(group string, err error) {
+func (d *desktopApp) trayResult(err error) {
 	s := d.session
 	s.TrayError = ""
 	if err != nil {
 		s.TrayError = "操作失败：" + err.Error()
 		s.Engine.Log("error", "托盘%s", s.TrayError)
-	} else if group != "" && group != core.GlobalModeGroup {
-		s.TrayGroup = group
 	}
 	s.TrayChanged = true
 	if d.window != nil {

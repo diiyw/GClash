@@ -214,6 +214,9 @@ func (e *Engine) SetSystemProxy(enabled bool) error {
 	if err := save(enabled); err != nil {
 		return errors.Join(err, save(previousChoice), e.applySystemProxy(previous))
 	}
+	if !enabled && !settings.DisableAutoClose && e.Enabled && e.ProcessAlive() {
+		e.closeAllAfterSwitch(e.Client())
+	}
 	e.Log("info", "系统代理：%s", onOffText(enabled))
 	return nil
 }

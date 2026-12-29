@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,8 +32,9 @@ const (
 // Node is one proxy entry. Config carries the mihomo proxy mapping without the
 // name, which the store keeps unique and stable.
 type Node struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Provider string `json:"-"` // Runtime-only provider identity for picker members.
 	// Original is the provider name, which survives a user rename and keys the
 	// subscription's Renames map.
 	Original     string         `json:"original,omitempty"`
@@ -42,6 +44,8 @@ type Node struct {
 	Config       map[string]any `json:"config,omitempty"`
 	SubID        string         `json:"subId,omitempty"`
 	Delay        int            `json:"delay"`
+	DelayGroup   string         `json:"delayGroup,omitempty"`
+	DelayAt      time.Time      `json:"delayAt,omitzero"`
 	DownloadRate int64          `json:"downloadRate,omitempty"`
 	Created      time.Time      `json:"created"`
 }
@@ -80,15 +84,20 @@ func (s *Store) SetNodeRename(subID, original, label string) error {
 			// round trip to the provider.
 			taken := make(map[string]bool, len(state.Nodes))
 			for _, node := range state.Nodes {
-				if node.SubID != subID {
+				if node.SubID != subID || providerName(node) != original {
 					taken[node.Name] = true
 				}
 			}
 			for node := range state.Nodes {
-				if state.Nodes[node].SubID != subID || state.Nodes[node].Original != original {
+				if state.Nodes[node].SubID != subID || providerName(state.Nodes[node]) != original {
 					continue
 				}
+				old := state.Nodes[node].Name
+				state.Nodes[node].Original = original
 				state.Nodes[node].Name = uniqueName(taken, label, state.Nodes[node].Type)
+				changes := map[string]string{old: state.Nodes[node].Name}
+				renameMembers(sub.Groups, changes)
+				state.renameChoices(subID, changes)
 			}
 			return nil
 		}
@@ -146,16 +155,17 @@ func urlHost(raw string) string {
 type Subscription struct {
 	// Rules holds the rules the subscription document itself shipped; they are
 	// applied before the local-network fallback of the generated config.
-	Rules         []string                `json:"rules,omitempty"`
-	RuleProviders map[string]ruleProvider `json:"ruleProviders,omitempty"`
-	ID            string                  `json:"id"`
-	Name          string                  `json:"name"`
-	URL           string                  `json:"url"`
-	Enabled       bool                    `json:"enabled"`
-	Interval      int                     `json:"interval"`
-	UpdatedAt     time.Time               `json:"updatedAt"`
-	LastError     string                  `json:"lastError,omitempty"`
-	NodeCount     int                     `json:"nodeCount"`
+	Rules          []string                `json:"rules,omitempty"`
+	ProxyProviders proxyProviders          `json:"proxyProviders,omitempty"`
+	RuleProviders  map[string]ruleProvider `json:"ruleProviders,omitempty"`
+	ID             string                  `json:"id"`
+	Name           string                  `json:"name"`
+	URL            string                  `json:"url"`
+	Enabled        bool                    `json:"enabled"`
+	Interval       int                     `json:"interval"`
+	UpdatedAt      time.Time               `json:"updatedAt"`
+	LastError      string                  `json:"lastError,omitempty"`
+	NodeCount      int                     `json:"nodeCount"`
 	// Upload, Download, TrafficTotal and ExpireAt come from the server's
 	// Subscription-Userinfo header: the quota the plan offers and when it ends.
 	Upload       int64     `json:"upload,omitempty"`
@@ -186,6 +196,24 @@ type Group struct {
 	Interval int      `json:"interval,omitempty"`
 	// Config carries the remaining options (icon, url-test params, filters).
 	Config map[string]any `json:"config,omitempty"`
+}
+
+// SavedProxy provides the offline picker state. A pin says nothing about
+// which member would pass the next health check.
+func (g Group) SavedProxy(settings Settings) CoreProxy {
+	proxy := CoreProxy{Name: g.Name, Type: g.Type, All: g.Proxies, TestURL: g.URL, Hidden: g.Config["hidden"] == true}
+	switch {
+	case g.Name == GroupName:
+		proxy.Now = settings.Selected
+	case proxy.Automatic():
+		proxy.Fixed = settings.GroupSelections[g.Name]
+	case proxy.Selectable():
+		proxy.Now = settings.GroupSelections[g.Name]
+	}
+	if proxy.Selectable() && !proxy.Automatic() && len(proxy.All) > 0 && !slices.Contains(proxy.All, proxy.Now) {
+		proxy.Now = proxy.All[0]
+	}
+	return proxy
 }
 
 // RuleSubscription is a public Clash/mihomo rule source. Rules keeps the last
@@ -220,12 +248,16 @@ type Settings struct {
 	TunStack              string      `json:"tunStack,omitempty"`
 	TunOptions            *TunOptions `json:"tunOptions,omitempty"`
 
-	LogLevel    string `json:"logLevel"`
-	TestURL     string `json:"testUrl"`
-	TestTimeout int    `json:"testTimeout"`
-	Selected    string `json:"selected"`
+	LogLevel         string            `json:"logLevel"`
+	TestURL          string            `json:"testUrl"`
+	TestTimeout      int               `json:"testTimeout"`
+	GroupTestURLs    map[string]string `json:"groupTestUrls,omitempty"`
+	AutoDelay        bool              `json:"autoDelay,omitempty"`
+	AutoDelayMinutes int               `json:"autoDelayMinutes,omitempty"`
+	Selected         string            `json:"selected"`
 	// DisableAutoFollow opts out of switching an unused group's parent.
 	DisableAutoFollow bool `json:"disableAutoFollow,omitempty"`
+	DisableAutoClose  bool `json:"disableAutoClose,omitempty"`
 	// TunGroup is read only to migrate the old TUN-specific choice.
 	TunGroup string `json:"tunGroup,omitempty"`
 	// GroupSelections remembers each proxy-group's own choice. Selected is kept
@@ -249,11 +281,12 @@ type Settings struct {
 // State is the whole persisted document.
 type State struct {
 	// MatchTarget is populated on node snapshots, which omit the rule lists.
-	MatchTarget   string             `json:"-"`
-	Settings      Settings           `json:"settings"`
-	Nodes         []Node             `json:"nodes"`
-	Subscriptions []Subscription     `json:"subscriptions"`
-	RuleSources   []RuleSubscription `json:"ruleSources,omitempty"`
+	MatchTarget      string             `json:"-"`
+	InactiveProfiles []profileChoices   `json:"inactiveProfiles,omitempty"`
+	Settings         Settings           `json:"settings"`
+	Nodes            []Node             `json:"nodes"`
+	Subscriptions    []Subscription     `json:"subscriptions"`
+	RuleSources      []RuleSubscription `json:"ruleSources,omitempty"`
 	// Groups are proxies the user added by hand; subscription groups live on
 	// their Subscription so deleting it removes them too.
 	Groups []Group `json:"groups,omitempty"`
@@ -263,13 +296,14 @@ type State struct {
 // config file.
 func DefaultSettings() Settings {
 	return Settings{
-		Mode:        ModeRule,
-		MixedPort:   7890,
-		Controller:  "127.0.0.1:9090",
-		LogLevel:    "warning",
-		TestURL:     "https://www.gstatic.com/generate_204",
-		TestTimeout: 5000,
-		Selected:    "GCLASH",
+		Mode:             ModeRule,
+		MixedPort:        7890,
+		Controller:       "127.0.0.1:9090",
+		LogLevel:         "warning",
+		TestURL:          "http://cp.cloudflare.com/generate_204",
+		TestTimeout:      10000,
+		AutoDelayMinutes: 5,
+		Selected:         "GCLASH",
 	}
 }
 
@@ -358,6 +392,10 @@ func (s *Store) normalize() bool {
 	if s.state.Settings.TestTimeout <= 0 {
 		changed = true
 		s.state.Settings.TestTimeout = defaults.TestTimeout
+	}
+	if s.state.Settings.AutoDelayMinutes < 1 {
+		s.state.Settings.AutoDelayMinutes = defaults.AutoDelayMinutes
+		changed = true
 	}
 	if s.state.Settings.LogLevel == "" {
 		changed = true
@@ -491,6 +529,7 @@ func (s *Store) SubscriptionSummaries() []Subscription {
 	defer s.mu.Unlock()
 	subs := slices.Clone(s.state.Subscriptions)
 	for i := range subs {
+		subs[i].ProxyProviders = nil
 		subs[i].Groups, subs[i].Rules, subs[i].RuleProviders, subs[i].Renames = nil, nil, nil, nil
 	}
 	return subs
@@ -501,6 +540,7 @@ func (s *Store) subscriptionForRefresh(id string) (Subscription, bool) {
 	defer s.mu.Unlock()
 	for _, sub := range s.state.Subscriptions {
 		if sub.ID == id {
+			sub.ProxyProviders = nil
 			sub.Rules, sub.RuleProviders, sub.Groups = nil, nil, nil
 			sub.Renames = maps.Clone(sub.Renames)
 			return sub, true
@@ -548,6 +588,17 @@ func (s *Store) NodeSnapshot() State {
 		out := slices.Clone(src)
 		for i := range out {
 			out[i].Config = nil
+			for _, key := range []string{"hidden", "use", "include-all", "include-all-proxies", "include-all-providers", "filter", "exclude-filter", "exclude-type"} {
+				if value, ok := src[i].Config[key]; ok {
+					if out[i].Config == nil {
+						out[i].Config = make(map[string]any)
+					}
+					if key == "use" {
+						value = slices.Clone(providerNames(value))
+					}
+					out[i].Config[key] = value
+				}
+			}
 			out[i].Proxies = slices.Clone(out[i].Proxies)
 		}
 		return out
@@ -569,6 +620,13 @@ func (s *Store) NodeSnapshot() State {
 	for i := range out.Subscriptions {
 		sub := &out.Subscriptions[i]
 		sub.Groups = groups(sub.Groups)
+		if len(sub.ProxyProviders) > 0 {
+			keys := make(proxyProviders, len(sub.ProxyProviders))
+			for name := range sub.ProxyProviders {
+				keys[name] = nil
+			}
+			sub.ProxyProviders = keys
+		}
 		sub.Rules, sub.RuleProviders, sub.Renames = nil, nil, nil
 	}
 	return out
@@ -599,6 +657,7 @@ func (s Settings) clone() Settings {
 	s.RuleSet = slices.Clone(s.RuleSet)
 	s.ExtraRules = slices.Clone(s.ExtraRules)
 	s.GroupSelections = maps.Clone(s.GroupSelections)
+	s.GroupTestURLs = maps.Clone(s.GroupTestURLs)
 	s.UIState = maps.Clone(s.UIState)
 	return s
 }
@@ -606,6 +665,14 @@ func (s Settings) clone() Settings {
 func (s State) clone() State {
 	copyState := s
 	copyState.Settings = s.Settings.clone()
+	copyState.Groups = cloneGroups(s.Groups)
+	copyState.InactiveProfiles = slices.Clone(s.InactiveProfiles)
+	for i, p := range s.InactiveProfiles {
+		copyState.InactiveProfiles[i].Groups = maps.Clone(p.Groups)
+		copyState.InactiveProfiles[i].TestURLs = maps.Clone(p.TestURLs)
+		copyState.InactiveProfiles[i].GroupUI = maps.Clone(p.GroupUI)
+		copyState.InactiveProfiles[i].IDs = slices.Clone(p.IDs)
+	}
 	copyState.Nodes = make([]Node, len(s.Nodes))
 	for index, node := range s.Nodes {
 		copyState.Nodes[index] = node.clone()
@@ -617,9 +684,12 @@ func (s State) clone() State {
 		copyState.RuleSources[index].Rules = append([]string(nil), source.Rules...)
 	}
 	for index, sub := range s.Subscriptions {
+		copyState.Subscriptions[index].Groups = cloneGroups(sub.Groups)
+		copyState.Subscriptions[index].Renames = maps.Clone(sub.Renames)
 		if sub.Rules != nil {
 			copyState.Subscriptions[index].Rules = append([]string(nil), sub.Rules...)
 		}
+		copyState.Subscriptions[index].ProxyProviders = sub.ProxyProviders.clone()
 		copyState.Subscriptions[index].RuleProviders = cloneRuleProviders(sub.RuleProviders)
 	}
 	return copyState
@@ -709,6 +779,7 @@ func (s *Store) AddSubscription(sub Subscription) (string, error) {
 	}
 	sub.Enabled = true
 	err := s.Update(func(state *State) error {
+		defer state.switchProfile(state.ActiveProfiles())
 		for index := range state.Subscriptions {
 			if state.Subscriptions[index].ID == sub.ID {
 				state.Subscriptions[index] = sub
@@ -828,7 +899,9 @@ func (s *Store) SetSubscriptionEnabled(id string, enabled bool) error {
 	return s.Update(func(state *State) error {
 		for index := range state.Subscriptions {
 			if state.Subscriptions[index].ID == id {
+				previous := state.ActiveProfiles()
 				state.Subscriptions[index].Enabled = enabled
+				state.switchProfile(previous)
 				return nil
 			}
 		}
@@ -843,7 +916,10 @@ func (s *Store) DeleteSubscription(id string) error {
 			if state.Subscriptions[index].ID != id {
 				continue
 			}
+			previous := state.ActiveProfiles()
 			state.Subscriptions = slices.Delete(state.Subscriptions, index, index+1)
+			state.switchProfile(previous)
+			state.InactiveProfiles = slices.DeleteFunc(state.InactiveProfiles, func(p profileChoices) bool { return slices.Contains(p.IDs, id) })
 			state.Nodes = slices.DeleteFunc(state.Nodes, func(n Node) bool { return n.SubID == id })
 			if len(state.Nodes) == 0 {
 				state.Nodes = []Node{}
@@ -873,45 +949,34 @@ func (s *Store) replaceSubscriptionDocument(id string, document parsedSubscripti
 		if info != nil && index < 0 {
 			return fmt.Errorf("gclash: subscription %s does not exist", id)
 		}
+		defer state.switchProfile(state.ActiveProfiles())
+		previous := make(map[string]string)
+		for _, node := range state.Nodes {
+			if node.SubID == id {
+				previous[providerName(node)] = node.Name
+			}
+		}
 		kept := slices.DeleteFunc(state.Nodes, func(n Node) bool { return n.SubID == id })
-		// Two subscriptions may ship the same node name, and mihomo refuses a
-		// duplicate proxy name, so the newcomer gets a suffix. Group members
-		// follow the same rename.
 		taken := make(map[string]bool, len(kept)+len(nodes))
 		for _, node := range kept {
 			taken[node.Name] = true
 		}
-		renamed := make(map[string]string)
-		for index := range nodes {
-			original := nodes[index].Name
-			nodes[index].Name = uniqueName(taken, original, nodes[index].Type)
-			if nodes[index].Name != original {
-				renamed[original] = nodes[index].Name
+		members, choices := make(map[string]string), make(map[string]string)
+		for i := range nodes {
+			node := &nodes[i]
+			node.SubID, node.Original = id, providerName(*node)
+			label := node.Name
+			node.Name = uniqueName(taken, label, node.Type)
+			if node.Name != label {
+				members[label] = node.Name
+			}
+			if old := previous[node.Original]; old != "" && old != node.Name {
+				choices[old] = node.Name
 			}
 		}
-		for index := range groups {
-			for member, name := range groups[index].Proxies {
-				if updated, ok := renamed[name]; ok {
-					groups[index].Proxies[member] = updated
-				}
-			}
-		}
+		renameMembers(groups, members)
+		state.renameChoices(id, choices)
 		state.Nodes = append(kept, nodes...)
-		// Re-point the selection: a refresh replaces the node objects, so a
-		// stored name may no longer exist and the core would reject it with
-		// "Selector update error: proxy not exist".
-		selected := state.Settings.Selected
-		for index := range state.Nodes {
-			if updated, ok := renamed[selected]; ok && state.Nodes[index].Name == updated {
-				state.Settings.Selected = updated
-				break
-			}
-		}
-		for group, selected := range state.Settings.GroupSelections {
-			if updated, ok := renamed[selected]; ok {
-				state.Settings.GroupSelections[group] = updated
-			}
-		}
 		if index >= 0 {
 			sub := &state.Subscriptions[index]
 			if info != nil {
@@ -926,6 +991,7 @@ func (s *Store) replaceSubscriptionDocument(id string, document parsedSubscripti
 			sub.Groups = groups
 			sub.Rules = document.rules
 			sub.RuleProviders = document.ruleProviders
+			sub.ProxyProviders = document.proxyProviders
 		}
 		return nil
 	})
@@ -1055,11 +1121,10 @@ func (s *Store) SetSubscriptionError(id string, failure error) error {
 
 // newID returns a short unique identifier.
 func newID() string {
-	idCounter++
-	return strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(idCounter)
+	return strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatUint(idCounter.Add(1), 10)
 }
 
-var idCounter int
+var idCounter atomic.Uint64
 
 // ParseLink converts a share link into a node. Only schemes that mihomo can
 // consume without extra dependencies are handled here.
@@ -1252,7 +1317,7 @@ func ParseSubscriptionDocument(body []byte) ([]Node, []Group, []string, error) {
 
 func parseSubscriptionDocument(body []byte) (parsedSubscription, error) {
 	raw := bytes.TrimSpace(body)
-	if bytes.HasPrefix(raw, []byte("{")) || bytes.Contains(raw, []byte("proxies:")) {
+	if bytes.HasPrefix(raw, []byte("{")) || bytes.Contains(raw, []byte("proxies:")) || bytes.Contains(raw, []byte("proxy-providers:")) {
 		return parseProxyDocument(body)
 	}
 	trimmed := string(raw)

@@ -310,6 +310,7 @@ func TestLargeListsMountOnlyNearbyRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.Update(func(s *core.State) error {
+		s.Settings.Selected = "n150"
 		for i := range 300 {
 			id := fmt.Sprintf("n%03d", i)
 			s.Nodes = append(s.Nodes, core.Node{ID: id, Name: id, Type: "ss", Server: "127.0.0.1", Port: 1})
@@ -387,6 +388,17 @@ func TestLargeListsMountOnlyNearbyRows(t *testing.T) {
 	send(htmlui.Event{ID: "nav-nodes", Kind: htmlui.EventClick})
 	checkTextures("node page")
 	checkScroll("group-scroll-未分组-0", "pick-GCLASH|n000", "pick-GCLASH|n299")
+	send(htmlui.Event{ID: "group-toggle-未分组", Kind: htmlui.EventClick})
+	send(htmlui.Event{ID: "group-current-未分组", Kind: htmlui.EventClick})
+	update()
+	pane, _ := htmlui.NodeByID(world, page, "group-scroll-未分组-0")
+	box, _ := pane.Bounds()
+	area, _ := pane.ScrollContainer()
+	offset, _ := scene.GetUIScrollOffset(world, area)
+	current, found := boundsOf(world, page, "pick-GCLASH|n150")
+	if y := current.Y + offset.Y(); !found || y < box.Y-1 || y+current.Height > box.Y+box.Height+1 {
+		t.Fatalf("locating the current member did not expand and scroll: pane %+v offset %v, row %+v", box, offset, current)
+	}
 	send(htmlui.Event{ID: "nav-rules", Kind: htmlui.EventClick})
 	send(htmlui.Event{ID: "rule-search", Kind: htmlui.EventChange, Value: ".example"})
 	checkScroll("rule-scroll", "extrarule-del-0", "extrarule-del-299")
@@ -425,6 +437,10 @@ func TestNodeGroupsReleaseOffscreenCards(t *testing.T) {
 	}
 	world, page, rt := openUI(t)
 	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-nodes", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	settleUI(t, rt, world, 2)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "node-toggle-all", Kind: htmlui.EventClick}); err != nil {
 		t.Fatal(err)
 	}
 	settleUI(t, rt, world, 2)
@@ -805,7 +821,7 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 		}
 	}
 	event("overview-group", htmlui.EventChange, "国内网站")
-	for _, first := range []string{"DIRECT", "香港", "香港"} {
+	for _, first := range []string{"香港", "DIRECT", "香港"} {
 		event("overview-sort", htmlui.EventClick, "")
 		list := serialize(t, world, page, "overview-nodes")
 		if strings.Index(list, `id="`+overviewPickID(first)+`"`) != strings.Index(list, `id="overview-pick-`) {
@@ -823,7 +839,7 @@ func TestOverviewSelectsNodesByGroup(t *testing.T) {
 	event(overviewPickID("美国"), htmlui.EventClick, "")
 	check("海外AI", "美国")
 	event("mode-global", htmlui.EventClick, "")
-	if button := serialize(t, world, page, overviewPickID(core.GroupName)); !strings.Contains(button, `aria-label="默认出口"`) || !strings.Contains(button, ">默认出口<") {
+	if button := serialize(t, world, page, overviewPickID(core.GroupName)); !strings.Contains(button, `aria-label="默认出口"`) || !strings.Contains(button, ">默认出口 → 手动<") {
 		t.Fatalf("global choice missing the default group label: %s", button)
 	}
 	event(overviewPickID("日本"), htmlui.EventClick, "")
@@ -1109,5 +1125,86 @@ func TestRuleProvidersAndTrafficLayout(t *testing.T) {
 				t.Fatalf("%s overlaps the table at %g: %+v, header %+v", id, width, box, table)
 			}
 		}
+	}
+}
+
+func TestAutomaticGroupCards(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	store := seedGroupedNodes(t)
+	if err := store.Update(func(s *core.State) error {
+		s.Subscriptions[0].Groups = []core.Group{
+			{Name: "节点选择", Type: "select", Proxies: []string{"自动选择", "香港", "日本"}},
+			{Name: "自动选择", Type: "url-test", Config: map[string]any{"hidden": true}, Proxies: []string{"香港", "日本"}},
+			{Name: "故障转移", Type: "fallback", Proxies: []string{"香港", "日本"}},
+			{Name: "均衡", Type: "load-balance", Proxies: []string{"香港", "日本"}},
+		}
+		s.Subscriptions[0].Rules = []string{"MATCH,节点选择"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world, page, rt := openUI(t)
+	event := func(id string, kind htmlui.EventKind, value string) {
+		t.Helper()
+		if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: id, Kind: kind, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+		settleUI(t, rt, world, 1)
+	}
+	click := func(id string) { t.Helper(); event(id, htmlui.EventClick, "") }
+	options := serialize(t, world, page, "overview-group")
+	if strings.Contains(options, `value="自动选择"`) || strings.Contains(options, `value="均衡"`) || !strings.Contains(options, "故障转移") {
+		t.Fatalf("unexpected visible selectors: %s", options)
+	}
+	click("nav-nodes")
+	click("node-toggle-all")
+	if _, ok := htmlui.NodeByID(world, page, "group-toggle-自动选择"); ok {
+		t.Fatal("hidden group has a standalone section")
+	}
+	if _, ok := htmlui.NodeByID(world, page, "pick-节点选择|group:自动选择"); !ok {
+		t.Fatal("hidden group missing from its parent")
+	}
+	click("pick-节点选择|group:自动选择")
+	if got := readState(t).Settings.GroupSelections["节点选择"]; got != "自动选择" {
+		t.Fatalf("parent selected %q", got)
+	}
+	click("pick-故障转移|n2")
+	if got := serialize(t, world, page, "node-status"); !strings.Contains(got, "已固定 日本") {
+		t.Fatalf("pin was reported as a manual switch: %s", got)
+	}
+	click("nav-overview")
+	if path := serialize(t, world, page, "overview-path"); !strings.Contains(path, "节点选择") || !strings.Contains(path, "自动选择") {
+		t.Fatalf("hidden active group missing from path: %s", path)
+	}
+	click(overviewPickID("日本"))
+	if readState(t).Settings.GroupSelections["自动选择"] != "日本" {
+		t.Fatal("overview did not pin hidden child")
+	}
+	click(overviewPickID("日本"))
+	if readState(t).Settings.GroupSelections["自动选择"] != "" {
+		t.Fatal("hidden child pin was not cleared")
+	}
+	click("overview-level-0")
+	if _, ok := htmlui.NodeByID(world, page, overviewPickID("自动选择")); !ok {
+		t.Fatal("parent picker is inaccessible")
+	}
+	event("overview-group", htmlui.EventChange, "故障转移")
+	if got := serialize(t, world, page, overviewPickID("日本")); !strings.Contains(got, "取消固定") || strings.Contains(got, `aria-pressed="true"`) {
+		t.Fatalf("offline pin was shown as an active route: %s", got)
+	}
+	click(overviewPickID("日本"))
+	if got := readState(t).Settings.GroupSelections; got["节点选择"] != "自动选择" || got["故障转移"] != "" {
+		t.Fatalf("unpin changed saved selections incorrectly: %v", got)
+	}
+	click("nav-settings")
+	click("settings-tab-network")
+	if !strings.Contains(serialize(t, world, page, "set-auto-close"), `aria-checked="true"`) {
+		t.Fatal("auto-close should be enabled by default")
+	}
+	click("set-auto-close")
+	click("set-save")
+	if !readState(t).Settings.DisableAutoClose {
+		t.Fatal("auto-close setting not saved")
 	}
 }
