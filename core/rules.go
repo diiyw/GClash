@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -97,6 +96,9 @@ func normalizeRule(rule string, groups []Group) (string, error) {
 	if kind != "MATCH" && kind != "FINAL" && parts[1] == "" {
 		return "", fmt.Errorf("rule value is missing in %q", rule)
 	}
+	if kind == "SUB-RULE" {
+		return strings.Join(parts, ","), nil
+	}
 	switch strings.ToUpper(parts[actionIndex]) {
 	case "DIRECT", "REJECT", "REJECT-DROP", "PASS":
 		parts[actionIndex] = strings.ToUpper(parts[actionIndex])
@@ -144,7 +146,7 @@ func downloadRules(ctx context.Context, client *http.Client, source RuleSubscrip
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("gclash: rule source %s returned HTTP %d", source.Name, response.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+	body, err := readDocument(response.Body, 16<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -178,17 +180,16 @@ func (e *Engine) AddRuleSource(ctx context.Context, source RuleSubscription) ([]
 	if mrsSource(source) {
 		source.Format = "mrs"
 		source.Rules = nil
-		id, err := e.store.AddRuleSource(source)
-		if err != nil {
-			return nil, err
-		}
-		if err := e.Apply(); err != nil {
+		if err := e.UpdateConfig(func(draft *Store) error {
+			_, err := draft.AddRuleSource(source)
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		if err := e.updateRuleProvider(ctx, providerNameForSource(source)); err != nil {
 			return nil, err
 		}
-		if err := e.store.MarkRuleSourceUpdated(id); err != nil {
+		if err := e.store.MarkRuleSourceUpdated(source.ID); err != nil {
 			return nil, err
 		}
 		return nil, nil
@@ -197,14 +198,13 @@ func (e *Engine) AddRuleSource(ctx context.Context, source RuleSubscription) ([]
 	if err != nil {
 		return nil, err
 	}
-	id, err := e.store.AddRuleSource(source)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.store.ReplaceRules(id, rules); err != nil {
-		return nil, err
-	}
-	if err := e.Apply(); err != nil {
+	if err := e.UpdateConfig(func(draft *Store) error {
+		id, err := draft.AddRuleSource(source)
+		if err != nil {
+			return err
+		}
+		return draft.ReplaceRules(id, rules)
+	}); err != nil {
 		return nil, err
 	}
 	return rules, nil
@@ -254,10 +254,8 @@ func (e *Engine) RefreshRuleSource(ctx context.Context, id string) ([]string, er
 		e.Log("error", "规则更新失败：%s：%v", target.Name, err)
 		return nil, err
 	}
-	if err := e.store.ReplaceRules(id, rules); err != nil {
-		return nil, err
-	}
-	if err := e.Apply(); err != nil {
+	if err := e.UpdateConfig(func(draft *Store) error { return draft.ReplaceRules(id, rules) }); err != nil {
+		_ = e.store.SetRuleSourceError(id, err)
 		return nil, err
 	}
 	e.Log("info", "规则已更新：%s（%d 条）", target.Name, len(rules))
@@ -302,20 +300,22 @@ const (
 // from, so the rules page can list the whole table at once and still say who
 // owns each line.
 type RuleEntry struct {
-	Rule   string
-	Source string
-	Origin string
+	SubID    string
+	SubIndex int
+	Rule     string
+	Source   string
+	Origin   string
 	// Index is the position inside Settings.ExtraRules for a hand-written
 	// rule, so the list can delete exactly that entry. It is -1 otherwise.
 	Index int
 }
 
 // RuleEntries renders the ordered rule table of a configuration. The order is
-// the evaluation order: public sources, subscription rules, hand-written rules,
+// the evaluation order: hand-written rules, public sources, subscription rules,
 // the local-network fallback and finally the terminal MATCH.
 func RuleEntries(state State) []RuleEntry {
 	entries := make([]RuleEntry, 0, ruleCapacity(state))
-	forEachRule(state, publicRuleProviders(state), func(entry RuleEntry) {
+	forEachRule(state.scopedProfiles(), publicRuleProviders(state), func(entry RuleEntry) {
 		entries = append(entries, entry)
 	})
 	return entries
@@ -336,24 +336,26 @@ type RuleList struct {
 }
 
 type ruleSpan struct {
-	first, extra   int
-	origin, source string
+	first, extra          int
+	origin, source, subID string
+	subIndex              int
 }
 
 func (s *Store) RuleList() RuleList {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list := RuleList{rules: make([]string, 0, ruleCapacity(s.state))}
-	forEachRule(s.state, publicRuleProviders(s.state), func(entry RuleEntry) {
+	forEachRule(s.state.scopedProfiles(), publicRuleProviders(s.state), func(entry RuleEntry) {
 		i := len(list.rules)
 		var last ruleSpan
 		if len(list.spans) > 0 {
 			last = list.spans[len(list.spans)-1]
 		}
 		// Blank extra rules are skipped, so a gap starts a new index range.
-		if last.origin != entry.Origin || last.source != entry.Source ||
+		if last.origin != entry.Origin || last.source != entry.Source || last.subID != entry.SubID ||
+			(entry.Origin == RuleOriginSubscription && entry.SubIndex != last.subIndex+i-last.first) ||
 			(entry.Index >= 0 && entry.Index != last.extra+i-last.first) {
-			list.spans = append(list.spans, ruleSpan{i, entry.Index, entry.Origin, entry.Source})
+			list.spans = append(list.spans, ruleSpan{i, entry.Index, entry.Origin, entry.Source, entry.SubID, entry.SubIndex})
 		}
 		list.rules = append(list.rules, entry.Rule)
 	})
@@ -368,7 +370,11 @@ func (l RuleList) At(i int) RuleEntry {
 	if index >= 0 {
 		index += i - span.first
 	}
-	return RuleEntry{Rule: l.rules[i], Source: span.source, Origin: span.origin, Index: index}
+	subIndex := 0
+	if span.origin == RuleOriginSubscription {
+		subIndex = span.subIndex + i - span.first
+	}
+	return RuleEntry{SubID: span.subID, SubIndex: subIndex, Rule: l.rules[i], Source: span.source, Origin: span.origin, Index: index}
 }
 
 func ruleCapacity(state State) int {
@@ -391,6 +397,15 @@ func ruleCapacity(state State) int {
 func forEachRule(state State, publicProviders map[string]ruleProvider, emit func(RuleEntry)) {
 	add := func(origin, source, rule string) {
 		emit(RuleEntry{Rule: rule, Source: source, Origin: origin, Index: -1})
+	}
+	for index, rule := range state.Settings.ExtraRules {
+		rule = trimmedRule(rule)
+		if rule == "" {
+			continue
+		}
+		emit(RuleEntry{
+			Rule: rule, Source: "新增", Origin: RuleOriginExtra, Index: index,
+		})
 	}
 	for _, source := range state.RuleSources {
 		if !source.Enabled {
@@ -416,22 +431,13 @@ func forEachRule(state State, publicProviders map[string]ruleProvider, emit func
 			continue
 		}
 		label := SubscriptionLabel(sub)
-		for _, raw := range sub.Rules {
+		for idx, raw := range sub.Rules {
 			if rule := trimmedRule(raw); rule != "" {
 				if resolved, ok := subscriptionRule(sub, rule, publicProviders); ok {
-					add(RuleOriginSubscription, label, resolved)
+					emit(RuleEntry{Rule: resolved, Source: label, Origin: RuleOriginSubscription, Index: -1, SubID: sub.ID, SubIndex: idx})
 				}
 			}
 		}
-	}
-	for index, rule := range state.Settings.ExtraRules {
-		rule = trimmedRule(rule)
-		if rule == "" {
-			continue
-		}
-		emit(RuleEntry{
-			Rule: rule, Source: "新增", Origin: RuleOriginExtra, Index: index,
-		})
 	}
 	builtin := "内置"
 	if len(state.Settings.RuleSet) > 0 {
@@ -515,13 +521,6 @@ func (state State) matchOutbound() (target, source string) {
 			for _, group := range groups {
 				if name == group.Name {
 					return name, SubscriptionLabel(sub)
-				}
-			}
-			// Renaming a node or importing two providers with the same node
-			// name must not send this profile's catch-all to the other one.
-			for _, node := range nodes {
-				if node.SubID == sub.ID && node.Original == name {
-					return node.Name, SubscriptionLabel(sub)
 				}
 			}
 			for _, node := range nodes {

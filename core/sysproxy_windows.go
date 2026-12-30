@@ -3,6 +3,8 @@ package core
 import (
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -33,7 +35,7 @@ func (s *sysProxyState) setSystemProxy(host string, port int, enable bool, bypas
 		if err != nil {
 			return err
 		}
-		if server != fmt.Sprintf("%s:%d", s.installed.Host, s.installed.Port) {
+		if server != net.JoinHostPort(s.installed.Host, strconv.Itoa(s.installed.Port)) {
 			return nil
 		}
 		if err := key.SetDWordValue(proxyKey, 0); err != nil {
@@ -41,7 +43,7 @@ func (s *sysProxyState) setSystemProxy(host string, port int, enable bool, bypas
 		}
 		return errors.Join(key.DeleteValue(proxyServerKey), notifyProxyChanged())
 	}
-	value := fmt.Sprintf("%s:%d", host, port)
+	value := net.JoinHostPort(host, strconv.Itoa(port))
 	if err := key.SetStringValue(proxyServerKey, value); err != nil {
 		return err
 	}
@@ -67,4 +69,53 @@ func notifyProxyChanged() error {
 	proc.Call(0, optionSettingsChanged, 0, 0)
 	proc.Call(0, optionRefresh, 0, 0)
 	return nil
+}
+
+func (s *sysProxyState) setPAC(address string) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if err = k.SetStringValue("AutoConfigURL", address); err != nil {
+		return err
+	}
+	if err = k.SetDWordValue(proxyKey, 0); err != nil {
+		return err
+	}
+	return notifyProxyChanged()
+}
+
+func (s *sysProxyState) clearPAC(address string) error {
+	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	value, _, err := k.GetStringValue("AutoConfigURL")
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
+	if err != nil || value != address {
+		return err
+	}
+	return errors.Join(k.DeleteValue("AutoConfigURL"), notifyProxyChanged())
+}
+
+func (s *sysProxyState) matchesProxy() (bool, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false, err
+	}
+	defer k.Close()
+	if s.installed.AutoConfig != "" {
+		value, _, err := k.GetStringValue("AutoConfigURL")
+		if errors.Is(err, registry.ErrNotExist) {
+			return false, nil
+		}
+		return value == s.installed.AutoConfig, err
+	}
+	enabled, _, _ := k.GetIntegerValue(proxyKey)
+	server, _, _ := k.GetStringValue(proxyServerKey)
+	return enabled == 1 && server == net.JoinHostPort(s.installed.Host, strconv.Itoa(s.installed.Port)), nil
 }

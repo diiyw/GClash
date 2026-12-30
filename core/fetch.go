@@ -14,6 +14,19 @@ import (
 	"time"
 )
 
+// Read one byte beyond the bound: a truncated YAML prefix can be a valid
+// document that silently omits all routing rules.
+func readDocument(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("订阅文件超过 %d MiB 限制", limit>>20)
+	}
+	return data, nil
+}
+
 const subscriptionFetchTimeout = 30 * time.Second
 
 // The first request uses the normal HTTP transport even if the core is offline.
@@ -28,16 +41,18 @@ func FetchSubscription(ctx context.Context, sub Subscription) ([]Node, error) {
 // SubscriptionUserInfo carries the quota a subscription server reports in its
 // Subscription-Userinfo response header.
 type SubscriptionUserInfo struct {
-	Upload   int64
-	Download int64
-	Total    int64
-	Expire   int64 // unix seconds, 0 when the server does not say
+	Upload         int64
+	Download       int64
+	Total          int64
+	ServerInterval int
+	HomePage       string
+	Expire         int64 // unix seconds, 0 when the server does not say
 }
 
 // FetchSubscriptionDocument also returns the proxy-groups the document shipped,
 // which nodes may reference through dialer-proxy.
 func FetchSubscriptionDocument(ctx context.Context, sub Subscription) ([]Node, []Group, error) {
-	document, _, _, err := downloadSubscription(ctx, fetchClient, sub)
+	document, _, _, err := (*Engine)(nil).downloadSubscription(ctx, sub)
 	return document.nodes, document.groups, err
 }
 
@@ -48,7 +63,11 @@ func downloadSubscription(ctx context.Context, client *http.Client, sub Subscrip
 	if err != nil {
 		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
 	}
-	request.Header.Set("User-Agent", "GClash/1.0 (mihomo)")
+	ua := sub.UserAgent
+	if ua == "" {
+		ua = "GClash/1.0 (mihomo)"
+	}
+	request.Header.Set("User-Agent", ua)
 	response, err := client.Do(request)
 	if err != nil {
 		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
@@ -57,7 +76,7 @@ func downloadSubscription(ctx context.Context, client *http.Client, sub Subscrip
 	if response.StatusCode != http.StatusOK {
 		return parsedSubscription{}, "", SubscriptionUserInfo{}, fmt.Errorf("gclash: subscription %s returned HTTP %d", sub.Name, response.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+	body, err := readDocument(response.Body, maxSubscriptionSize)
 	if err != nil {
 		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
 	}
@@ -65,6 +84,18 @@ func downloadSubscription(ctx context.Context, client *http.Client, sub Subscrip
 	if err != nil {
 		return parsedSubscription{}, "", SubscriptionUserInfo{}, err
 	}
+	prepareSubscription(document, sub)
+	info := parseSubscriptionUserinfo(response.Header.Get("Subscription-Userinfo"))
+	if hours, err := strconv.Atoi(response.Header.Get("Profile-Update-Interval")); err == nil && hours > 0 && hours <= 8760 {
+		info.ServerInterval = hours
+	}
+	if page := response.Header.Get("Profile-Web-Page-Url"); validHTTP(page) {
+		info.HomePage = page
+	}
+	return document, documentName(response, sub), info, nil
+}
+
+func prepareSubscription(document parsedSubscription, sub Subscription) {
 	nodes, groups := document.nodes, document.groups
 	for index := range nodes {
 		// Original keeps the provider name so a user rename survives the next
@@ -81,15 +112,47 @@ func downloadSubscription(ctx context.Context, client *http.Client, sub Subscrip
 			groups[index].Proxies[member] = sub.renameNode(name)
 		}
 	}
-	info := parseSubscriptionUserinfo(response.Header.Get("Subscription-Userinfo"))
-	return document, documentName(response, sub), info, nil
 }
 
 func (e *Engine) downloadSubscription(ctx context.Context, sub Subscription) (parsedSubscription, string, SubscriptionUserInfo, error) {
 	var document parsedSubscription
 	var file string
 	var info SubscriptionUserInfo
-	err := e.withProxyRetry(ctx, fetchClient, "订阅 "+sub.Name, func(client *http.Client) error {
+	if sub.LocalYAML != "" {
+		if len(sub.LocalYAML) > maxSubscriptionSize {
+			return document, "", info, errors.New("本地 YAML 超过 4 MiB")
+		}
+		doc, err := parseProxyDocument([]byte(sub.LocalYAML))
+		if err == nil {
+			prepareSubscription(doc, sub)
+		}
+		return doc, "", info, err
+	}
+	client := *fetchClient
+	client.Timeout = sub.FetchTimeout()
+	if sub.DownloadMode == "direct" || sub.DownloadMode == "proxy" || sub.UseProxy {
+		transport := &http.Transport{}
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			transport = base.Clone()
+		}
+		transport.Proxy = nil
+		if sub.DownloadMode == "proxy" || (sub.DownloadMode == "" && sub.UseProxy) {
+			if e == nil || !e.ProcessAlive() {
+				return document, "", info, errors.New("当前内核代理未运行")
+			}
+			e.mu.RLock()
+			port := e.appliedPort
+			e.mu.RUnlock()
+			if port <= 0 {
+				return document, "", info, errors.New("内核代理端口不可用")
+			}
+			transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(port)})
+		}
+		client.Transport = transport
+		defer client.CloseIdleConnections()
+		return downloadSubscription(ctx, &client, sub)
+	}
+	err := e.withProxyRetry(ctx, &client, "订阅 "+sub.Name, func(client *http.Client) error {
 		var err error
 		document, file, info, err = downloadSubscription(ctx, client, sub)
 		return err
@@ -187,13 +250,13 @@ func sanitizeFileName(raw string) string {
 // has elapsed. Each failure is kept on its own card and does not stop others.
 func (e *Engine) RefreshDueSubscriptions(now time.Time) (updated, failed int) {
 	for _, sub := range e.store.SubscriptionSummaries() {
-		if !sub.Enabled || sub.Interval <= 0 {
+		if !sub.Enabled || sub.URL == "" || sub.RefreshInterval() <= 0 {
 			continue
 		}
-		if !sub.UpdatedAt.IsZero() && now.Sub(sub.UpdatedAt) < time.Duration(sub.Interval)*time.Hour {
+		if !sub.UpdatedAt.IsZero() && now.Sub(sub.UpdatedAt) < sub.RefreshInterval() {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*sub.FetchTimeout())
 		_, err := e.RefreshSubscription(ctx, sub.ID)
 		cancel()
 		if err != nil {
@@ -250,20 +313,21 @@ func (e *Engine) RefreshSubscription(ctx context.Context, id string) ([]Node, er
 	document, file, info, err := e.downloadSubscription(ctx, target)
 	if err != nil {
 		e.setError(err)
-		_ = e.store.SetSubscriptionError(id, err)
+		_ = e.store.recordRefreshError(target, err)
 		return nil, err
 	}
-	// Keep the download outside the lock, then apply its renames and runtime
-	// configuration together so an in-flight pick cannot save the old name.
-	e.lifecycleMu.Lock()
-	defer e.lifecycleMu.Unlock()
-	if err := e.lifecycle.Err(); err != nil {
-		return nil, err
-	}
-	if err := e.store.replaceSubscriptionDocument(id, document, file, &info); err != nil {
-		return nil, err
-	}
-	if err := e.apply(); err != nil {
+	err = e.UpdateConfig(func(draft *Store) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, ok := draft.subscriptionForRefresh(id)
+		if !ok || !current.sameRequest(target) {
+			return errStaleSubscription
+		}
+		return draft.replaceSubscriptionDocument(id, document, file, &info)
+	})
+	if err != nil {
+		_ = e.store.recordRefreshError(target, err)
 		return nil, err
 	}
 	return document.nodes, nil

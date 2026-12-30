@@ -50,18 +50,14 @@ func (m *Mod) importConfig() {
 		m.setStatus("导入前备份失败：" + err.Error())
 		return
 	}
-	if err := m.store.ImportJSON([]byte(payload)); err != nil {
+	if err := m.engine.UpdateConfig(func(draft *core.Store) error { return draft.ImportJSON([]byte(payload)) }); err != nil {
 		m.setStatus(err.Error())
 		return
 	}
 	m.restoreProfileRoot()
 	m.applySettingsDraft(m.settings)
 	m.restoreUI()
-	if err := m.engine.Apply(); err != nil {
-		m.setStatus("备份已导入，但内核未能应用：" + err.Error())
-	} else {
-		m.setStatus("备份已导入并应用")
-	}
+	m.setStatus("备份已导入并应用")
 	m.importDraft = ""
 	m.resetInput("config-import-slot", "config-import", "粘贴备份 JSON 后点击导入恢复")
 	m.renderSettingsForm()
@@ -134,16 +130,13 @@ func (m *Mod) saveSettings() {
 		settings.AutoDelayMinutes = minutes
 		settings.CoreBinary = strings.TrimSpace(m.setCore)
 	})
-	m.settings = m.store.SettingsSnapshot()
-	m.applySettingsDraft(m.settings)
 	if applyErr != nil {
-		// The values are saved, so the form has to show them; only the
-		// application failed (a missing binary, a busy port).
-		m.redetectCore()
-		m.renderSettingsForm()
-		m.setStatus("设置已保存，但内核未能应用：" + applyErr.Error())
+		// Keep the draft visible so the user can correct it and retry.
+		m.setStatus("设置未保存：" + applyErr.Error())
 		return
 	}
+	m.settings = m.store.SettingsSnapshot()
+	m.applySettingsDraft(m.settings)
 	m.renderCoreVersion()
 	m.renderSettingsForm()
 	m.setStatus("设置已保存并应用")
@@ -218,11 +211,11 @@ func (m *Mod) renderSettingsHint() {
 	switch {
 	case dirty:
 		hint.SetAttribute("data-dirty", "")
-		hint.SetText("有未保存的更改")
+		hint.SetText(m.tr("有未保存的更改"))
 	case m.settingsTab == "network":
-		hint.SetText("网络配置保存后生效")
+		hint.SetText(m.tr("网络配置保存后生效"))
 	case m.settingsTab == "core":
-		hint.SetText("内核路径保存后生效")
+		hint.SetText(m.tr("内核路径保存后生效"))
 	default:
 		hint.SetText("")
 	}

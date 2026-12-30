@@ -167,6 +167,18 @@ func resolveRuleProviders(rule string, resolve func(string) (string, bool)) (str
 			return "RULE-SET," + alias + "," + suffix, true
 		}
 		return "RULE-SET," + alias, true
+	case "SUB-RULE":
+		fields := splitLogicalRule(rest)
+		condition := strings.TrimSpace(fields[0])
+		if len(fields) < 2 || len(condition) < 2 || condition[0] != '(' || condition[len(condition)-1] != ')' {
+			return "", false
+		}
+		resolved, ok := resolveRuleProviders(condition[1:len(condition)-1], resolve)
+		if !ok {
+			return "", false
+		}
+		fields[0] = "(" + resolved + ")"
+		return kind + "," + strings.Join(fields, ","), true
 	case "AND", "OR", "NOT":
 		fields := splitLogicalRule(rest)
 		payload := strings.TrimSpace(fields[0])

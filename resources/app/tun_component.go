@@ -79,7 +79,7 @@ func (m *Mod) renderTunStatus(status core.Status) {
 		} else {
 			node.RemoveAttribute("data-redundant")
 		}
-		node.SetText(tunHint(component, status, m.settings.Tun, m.session.TunProgress))
+		node.SetText(m.tr(tunHint(component, status, m.settings.Tun, m.session.TunProgress)))
 	}
 }
 

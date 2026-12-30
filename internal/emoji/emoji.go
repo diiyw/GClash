@@ -141,5 +141,5 @@ func Install(app *onix.App) error {
 		return nil
 	}
 	scene.RegisterSpriteLayersRenderer2D(app.World)
-	return app.AddSystem(onix.StagePostUpdate, fieldSystem())
+	return app.AddSystem(onix.StageFrameEnd, fieldSystem())
 }

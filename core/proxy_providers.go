@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -122,6 +123,7 @@ func writeProxyProviders(builder *strings.Builder, state State) error {
 // Provider-only proxies appear in a group's All but not in /proxies. Keep
 // occurrences separate when two providers contribute the same display name.
 type ProviderMember struct {
+	Alive    *bool         `json:"alive,omitempty"`
 	Provider string        `json:"-"`
 	Name     string        `json:"name"`
 	Type     string        `json:"type"`
@@ -129,8 +131,10 @@ type ProviderMember struct {
 }
 
 type providerInfo struct {
-	Vehicle string           `json:"vehicleType"`
-	Proxies []ProviderMember `json:"proxies"`
+	Updated time.Time            `json:"updatedAt"`
+	Quota   SubscriptionUserInfo `json:"subscriptionInfo"`
+	Vehicle string               `json:"vehicleType"`
+	Proxies []ProviderMember     `json:"proxies"`
 }
 
 func (p CoreProxy) ProviderMember(name string, occurrence int) (ProviderMember, bool) {

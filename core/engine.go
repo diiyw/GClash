@@ -3,8 +3,10 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -319,10 +321,14 @@ type runtimeConfig struct {
 }
 
 func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, error) {
+	state = state.scopedProfiles()
 	var builder strings.Builder
 	settings := state.Settings
 	writef := func(format string, args ...any) {
 		fmt.Fprintf(&builder, format+"\n", args...)
+	}
+	if err := settings.writeNetwork(&builder, bridge); err != nil {
+		return runtimeConfig{}, err
 	}
 	writef("mixed-port: %d", settings.MixedPort)
 	writef("allow-lan: %t", settings.AllowLan)
@@ -335,11 +341,11 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, erro
 	if settings.Secret != "" {
 		writef("secret: %q", settings.Secret)
 	}
-	if settings.Tun {
-		builder.WriteString(tunSniffer)
+	if err := writeProfileOptions(&builder, state, bridge); err != nil {
+		return runtimeConfig{}, err
 	}
 	if bridge != nil {
-		if bridge.uplink != "" {
+		if bridge.uplink != "" && settings.Network.Interface == "" {
 			writef("interface-name: %q", bridge.uplink)
 		}
 		writef("listeners:")
@@ -353,22 +359,6 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, erro
 	writef("profile:")
 	writef("  store-selected: true")
 	writef("  store-fake-ip: true")
-	writef("dns:")
-	if bridge != nil {
-		writef("  listen: 127.0.0.1:%d", bridge.DNS)
-	}
-	writef("  enable: true")
-	writef("  ipv6: %t", settings.IPv6)
-	writef("  enhanced-mode: fake-ip")
-	writef("  fake-ip-range: 198.18.0.1/16")
-	writef("  nameserver:")
-	writef("    - 223.5.5.5")
-	writef("    - 119.29.29.29")
-	writef("  fallback:")
-	writef("    - 8.8.8.8")
-	writef("    - 1.1.1.1")
-	writef("  fallback-filter:")
-	writef("    geoip: false")
 	device := settings.tunConfig()
 	device.FileDescriptor = tunFD
 	tun, err := yaml.Marshal(map[string]tunConfig{"tun": device})
@@ -378,6 +368,9 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, erro
 	builder.Write(tun)
 
 	nodes := configNodes(state)
+	if err := settings.Chain.apply(nodes); err != nil {
+		return runtimeConfig{}, err
+	}
 	// dialer-proxy must resolve to something mihomo knows, otherwise it aborts
 	// with "dialer-proxy not found". Groups are collected before the proxies are
 	// written so the check sees them all.
@@ -413,11 +406,14 @@ func buildConfig(state State, tunFD int, bridge *tunBridge) (runtimeConfig, erro
 		return runtimeConfig{}, fmt.Errorf("gclash: encode proxy providers: %w", err)
 	}
 	writef("proxy-groups:")
-	for _, line := range groupLines(append(groups, defaultGroup(nodes, groups))) {
+	for _, line := range groupLines(append(groups, state.defaultGroup(nodes, groups))) {
 		writef("%s", line)
 	}
 	routingStart := builder.Len()
 	providers := publicRuleProviders(state)
+	if err := writeSubRules(&builder, state, providers); err != nil {
+		return runtimeConfig{}, err
+	}
 	rules := make([]string, 0, ruleCapacity(state))
 	size := len("rules:\n")
 	forEachRule(state, providers, func(entry RuleEntry) {
@@ -468,7 +464,7 @@ func (e *Engine) ConfigRevision() uint64 { return e.configRevision.Load() }
 // NotifyProxyChange refreshes the tray when a health check changes the route.
 func (e *Engine) NotifyProxyChange() { e.routingRevision.Add(1) }
 
-func defaultGroup(nodes []Node, groups []Group) Group {
+func (state State) defaultGroup(nodes []Node, groups []Group) Group {
 	group := Group{Name: GroupName, Type: "select"}
 	for _, node := range nodes {
 		group.Proxies = append(group.Proxies, node.Name)
@@ -480,6 +476,19 @@ func defaultGroup(nodes []Node, groups []Group) Group {
 		if candidate.Name != GlobalModeGroup {
 			group.Proxies = append(group.Proxies, candidate.Name)
 		}
+	}
+	// A provider-only subscription can omit proxy-groups. Give its dynamic
+	// members a picker in the generated selector.
+	var refs []string
+	for _, sub := range state.Subscriptions {
+		if sub.Enabled && len(sub.Groups) == 0 {
+			for _, name := range slices.Sorted(maps.Keys(sub.ProxyProviders)) {
+				refs = append(refs, subscriptionRuleProviderName(sub, name))
+			}
+		}
+	}
+	if len(refs) > 0 {
+		group.Config = map[string]any{"use": refs}
 	}
 	group.Proxies = append(group.Proxies, "DIRECT")
 	return group
@@ -507,7 +516,7 @@ func rulesFor(settings Settings) []string {
 }
 
 // ProxyGroups includes hidden groups so a parent can still select them.
-func (s State) ProxyGroups() []Group { return configGroups(s, configNodes(s)) }
+func (s State) ProxyGroups() []Group { s = s.scopedProfiles(); return configGroups(s, configNodes(s)) }
 
 // configGroups flattens the proxy-groups of every enabled subscription plus the
 // hand-made ones and keeps only members that actually exist. A group that ends
@@ -599,7 +608,7 @@ func groupLines(groups []Group) []string {
 	lines := make([]string, 0, len(groups)*8)
 	for _, group := range groups {
 		lines = append(lines, fmt.Sprintf("  - name: %s", quoteIfNeeded(group.Name)))
-		lines = append(lines, fmt.Sprintf("    type: %s", group.Type))
+		lines = append(lines, fmt.Sprintf("    type: %s", quoteIfNeeded(group.Type)))
 		if group.URL != "" {
 			lines = append(lines, fmt.Sprintf("    url: %s", quoteIfNeeded(group.URL)))
 		}
@@ -612,7 +621,7 @@ func groupLines(groups []Group) []string {
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			lines = append(lines, fmt.Sprintf("    %s: %s", key, inlineScalar(group.Config[key])))
+			lines = append(lines, fmt.Sprintf("    %s: %s", quoteIfNeeded(key), inlineScalar(group.Config[key])))
 		}
 		if len(group.Proxies) == 0 {
 			continue
@@ -628,22 +637,15 @@ func groupLines(groups []Group) []string {
 // inlineScalar renders a small option value on one line.
 func inlineScalar(value any) string {
 	switch typed := value.(type) {
-	case []string:
-		parts := make([]string, len(typed))
-		for i, s := range typed {
-			parts[i] = strconv.Quote(s)
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	case []any:
-		parts := make([]string, 0, len(typed))
-		for _, item := range typed {
-			parts = append(parts, inlineScalar(item))
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
 	case string:
 		return quoteIfNeeded(typed)
 	default:
-		return fmt.Sprint(typed)
+		// JSON flow syntax also preserves nested YAML maps and sequences.
+		data, err := json.Marshal(value)
+		if err != nil {
+			return "null"
+		}
+		return string(data)
 	}
 }
 
@@ -690,7 +692,8 @@ func proxyYAML(node Node, names map[string]bool) proxyConfig {
 }
 
 func quoteIfNeeded(name string) string {
-	if strings.ContainsAny(name, ":,{}[]#&*!|>'\"%@`") || strings.TrimSpace(name) != name {
+	if name == "" || strings.ContainsAny(name, ":,{}[]#&*!|>'\"%@`\n\r\t") || strings.TrimSpace(name) != name ||
+		strings.HasPrefix(name, "- ") || strings.HasPrefix(name, "? ") {
 		return strconv.Quote(name)
 	}
 	return name
@@ -709,7 +712,7 @@ func configNodes(state State) []Node {
 	order[""] = len(state.Subscriptions)
 	available := make([]Node, 0, len(state.Nodes))
 	for _, node := range state.Nodes {
-		if _, enabled := order[node.SubID]; enabled && node.Type != "" && node.Server != "" {
+		if _, enabled := order[node.SubID]; enabled && node.Type != "" && (node.Server != "" || node.Type == "direct" || node.Type == "reject" || node.Type == "dns" || node.Type == "wireguard") {
 			available = append(available, node)
 		}
 	}
@@ -739,88 +742,11 @@ func (e *Engine) Apply() error {
 }
 
 func (e *Engine) apply() error {
-	settings := e.store.SettingsSnapshot()
-	if !settings.Tun || !e.Enabled || e.tunComponent == nil {
-		return e.applyConfig(settings)
-	}
-	// Never prompt for privileges at login or on a subscription reload.
-	// A missing helper must not take down ordinary proxy service.
-	if e.tunComponent.ready() {
-		err := e.applyConfig(settings)
-		if e.Snapshot().Tun || e.lifecycle.Err() != nil {
-			return err
-		}
-		if err == nil {
-			err = errors.New("内核未能接管 TUN 网卡，请检查内核版本和日志")
-		}
-		e.Log("error", "TUN 启动失败，恢复普通代理：%v", err)
-	}
-	settings.Tun = false
-	return e.applyConfig(settings)
+	return e.changeConfig(nil, false, nil)
 }
 
 func (e *Engine) applyConfig(settings Settings) error {
-	e.stopRestoring()
-	defer e.routingRevision.Add(1)
-	if err := e.lifecycle.Err(); err != nil {
-		return err
-	}
-	client, err := e.clientFor(settings)
-	if err != nil {
-		e.setError(err)
-		return err
-	}
-	e.mu.Lock()
-	e.client = client
-	previousPort := e.appliedPort
-	e.mu.Unlock()
-	force := e.ProcessAlive() && previousPort > 0 && previousPort != settings.MixedPort
-	// The settings page can toggle recording at any time; Apply is what every
-	// settings change funnels through, so the recorder tracks the store here.
-	e.traffic.SetEnabled(settings.RecordTraffic)
-	state := e.store.Snapshot()
-	state.Settings = settings
-	path, err := e.writeRuntimeConfig(state)
-	if err != nil {
-		e.setError(err)
-		return err
-	}
-	if !e.Enabled {
-		e.configRevision.Add(1)
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(e.lifecycle, 30*time.Second)
-	defer cancel()
-	e.Log("info", "应用配置：%s，模式 %s，混合端口 %d", path, settings.Mode, settings.MixedPort)
-	if e.tunComponent != nil && e.ProcessAlive() && (settings.Tun != (e.proc.tunSession != nil) ||
-		settings.Tun && (!e.tunActive || e.proc.tunIPv6 != settings.IPv6)) {
-		_ = e.stopCore()
-	}
-	if e.ProcessAlive() {
-		if err := e.reload(ctx, client, path, force, settings); err == nil {
-			e.syncTunState(ctx, client, settings.Tun)
-			e.mu.Lock()
-			e.appliedPort = settings.MixedPort
-			e.mu.Unlock()
-			return e.applySystemProxy(settings)
-		}
-		// A hot reload can be rejected by a core that lost its state; fall
-		// back to a clean restart rather than leaving a half applied config.
-		_ = e.stopCore()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := e.start(ctx, client, path, settings); err != nil {
-		e.setError(err)
-		return err
-	}
-	e.syncTunState(ctx, client, settings.Tun)
-	e.mu.Lock()
-	e.appliedPort = settings.MixedPort
-	e.mu.Unlock()
-	e.Log("info", "内核已启动：%s（%s）", e.binary, e.version)
-	return e.applySystemProxy(settings)
+	return e.changeConfig(nil, false, &settings)
 }
 
 // writeConfig renders the configuration into the core home directory. The
@@ -835,11 +761,25 @@ func (e *Engine) writeConfig() (string, error) {
 }
 
 func (e *Engine) writeRuntimeConfig(state State) (string, error) {
+	config, tmp, err := e.stageConfig(state)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp)
+	if e.Enabled && e.ProcessAlive() {
+		if err := e.validateConfig(state.Settings, tmp); err != nil {
+			return "", err
+		}
+	}
+	return e.publishConfig(config, tmp)
+}
+
+func (e *Engine) stageConfig(state State) (runtimeConfig, string, error) {
 	fd := 0
 	if e.Enabled && e.tunComponent != nil {
 		if e.tunComponent.bridge {
 			if err := e.prepareBridge(state.Settings); err != nil {
-				return "", err
+				return runtimeConfig{}, "", err
 			}
 		} else if state.Settings.Tun {
 			fd = tunChildFD
@@ -847,24 +787,28 @@ func (e *Engine) writeRuntimeConfig(state State) (string, error) {
 	}
 	config, err := buildConfig(state, fd, e.bridge)
 	if err != nil {
-		return "", err
+		return runtimeConfig{}, "", err
 	}
-	path := filepath.Join(e.store.Dir(), "config.yaml")
+
 	// A newly launched core may still be reading the previous version
 	// when a settings update writes another one. Publish only complete files.
 	file, err := os.CreateTemp(e.store.Dir(), ".config-*.tmp")
 	if err != nil {
-		return "", err
+		return runtimeConfig{}, "", err
 	}
 	_, writeErr := file.WriteString(config.text)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		_ = os.Remove(file.Name())
-		return "", err
+		return runtimeConfig{}, "", err
 	}
+	return config, file.Name(), nil
+}
+
+func (e *Engine) publishConfig(config runtimeConfig, tmp string) (string, error) {
+	path := filepath.Join(e.store.Dir(), "config.yaml")
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := os.Rename(file.Name(), path); err != nil {
-		_ = os.Remove(file.Name())
+	if err := os.Rename(tmp, path); err != nil {
 		return "", err
 	}
 	// A substring alone would pin all of the generated rule providers.
@@ -873,29 +817,6 @@ func (e *Engine) writeRuntimeConfig(state State) (string, error) {
 	return path, nil
 }
 
-// reload asks the running core to load the freshly written configuration.
-func (e *Engine) reload(ctx context.Context, client *Client, path string, force bool, settings Settings) error {
-	if err := client.ReplaceConfigs(ctx, path, force); err != nil {
-		return err
-	}
-	if err := e.waitAPI(ctx, client); err != nil {
-		return err
-	}
-	version, err := client.Version(ctx)
-	if err != nil {
-		return err
-	}
-	e.mu.Lock()
-	e.version = version
-	e.lastError = ""
-	e.mu.Unlock()
-	e.configRevision.Add(1)
-	e.watchStreams(client)
-	e.restoreSelections(ctx, client, settings)
-	return nil
-}
-
-// start launches the core process with the configuration and waits for it.
 func (e *Engine) start(ctx context.Context, client *Client, path string, settings Settings) error {
 	binary, err := ResolveBinary(settings.CoreBinary, e.store.Dir())
 	if err != nil {
@@ -918,9 +839,6 @@ func (e *Engine) start(ctx context.Context, client *Client, path string, setting
 	e.version = version
 	e.lastError = ""
 	e.mu.Unlock()
-	e.configRevision.Add(1)
-	e.watchStreams(client)
-	e.restoreSelections(ctx, client, settings)
 	return nil
 }
 
@@ -999,10 +917,7 @@ func (e *Engine) Client() *Client {
 	return e.client
 }
 
-// ApplySettings stores and applies a full settings block. The new values are
-// kept even when the core rejects them: the error is shown in the window and
-// the user can correct the field, whereas silently reverting would throw away
-// what was just typed (a core path, for example).
+// ApplySettings commits a full settings block only after activation succeeds.
 func (e *Engine) ApplySettings(settings Settings) error {
 	return e.EditSettings(func(current *Settings) { *current = settings })
 }
@@ -1010,15 +925,12 @@ func (e *Engine) ApplySettings(settings Settings) error {
 // EditSettings applies a form's changes to the latest settings. A proxy
 // selection may have completed while the form was open or waiting to save.
 func (e *Engine) EditSettings(edit func(*Settings)) error {
-	e.lifecycleMu.Lock()
-	defer e.lifecycleMu.Unlock()
-	if err := e.store.Update(func(state *State) error {
-		edit(&state.Settings)
-		return nil
-	}); err != nil {
-		return err
-	}
-	return e.apply()
+	return e.UpdateConfig(func(draft *Store) error {
+		return draft.Update(func(state *State) error {
+			edit(&state.Settings)
+			return nil
+		})
+	})
 }
 
 func (s *Settings) rememberChoice(group, name string) {
@@ -1105,11 +1017,8 @@ func (e *Engine) RestartCore() error {
 	if !e.Enabled {
 		return errors.New("内核已禁用")
 	}
-	if err := e.stopCore(); err != nil {
-		return err
-	}
 	e.Log("info", "正在重启 mihomo 内核")
-	return e.apply()
+	return e.changeConfig(nil, true, nil)
 }
 
 // CoreRuleProviders reports the rule providers the running core manages.
@@ -1468,14 +1377,7 @@ func (e *Engine) TrafficInto(dst []ConnectionRecord) (TrafficStats, []Connection
 // SetExtraRules stores the hand-written rules from the rules page and applies
 // them to the running core.
 func (e *Engine) SetExtraRules(rules []string) error {
-	if err := e.store.Update(func(state *State) error {
-		state.Settings.ExtraRules = rules
-		return nil
-	}); err != nil {
-		return err
-	}
-	e.Log("info", "新增规则已保存：%d 条", len(rules))
-	return e.Apply()
+	return e.EditSettings(func(settings *Settings) { settings.ExtraRules = rules })
 }
 
 // CoreRules reads the rule table the running core has loaded. It is empty when
@@ -1613,5 +1515,6 @@ func (e *Engine) Shutdown() error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	e.background.Wait()
+	defer e.proxy.stopPAC()
 	return errors.Join(e.stopCore(), e.logs.Close())
 }

@@ -15,17 +15,17 @@ import (
 // Cached DNS and application resolvers can bypass fake-IP. Recover the host
 // before rule matching and let the proxy resolve it instead of dialing a stale
 // public IP. Leave local endpoints (including virtual hosts on a LAN) alone.
-const tunSniffer = `sniffer:
-  enable: true
-  parse-pure-ip: true
-  force-dns-mapping: true
-  override-destination: true
-  skip-dst-address: [127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, "::1/128", "fc00::/7", "fe80::/10"]
-  sniff:
-    HTTP: {ports: [80, 8000, 8080, 8888]}
-    TLS: {ports: [443, 8443]}
-    QUIC: {ports: [443, 8443]}
-`
+func defaultTunSniffer() map[string]any {
+	return map[string]any{
+		"enable": true, "parse-pure-ip": true, "force-dns-mapping": true, "override-destination": true,
+		"skip-dst-address": []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10"},
+		"sniff": map[string]any{
+			"HTTP": map[string]any{"ports": []int{80, 8000, 8080, 8888}},
+			"TLS":  map[string]any{"ports": []int{443, 8443}},
+			"QUIC": map[string]any{"ports": []int{443, 8443}},
+		},
+	}
+}
 
 const tunBridgeName = "GClash-TUN"
 
@@ -148,6 +148,7 @@ func (e *Engine) SetTun(enabled bool) error {
 }
 
 func (e *Engine) updateTun(needsCore bool, update func(*Settings) error) error {
+	defer e.NotifyProxyChange()
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	if err := e.lifecycle.Err(); err != nil {
@@ -177,28 +178,41 @@ func (e *Engine) updateTun(needsCore bool, update func(*Settings) error) error {
 			return err
 		}
 	}
-	if applyLive {
-		if err := e.applyTun(client, settings); err != nil {
-			return errors.Join(err, e.restoreTun(client, active))
-		}
-	}
-	save := func(values Settings) error {
-		return e.store.Update(func(state *State) error {
+	save := func(store *Store, values Settings) error {
+		return store.Update(func(state *State) error {
 			state.Settings.Tun = values.Tun
 			state.Settings.TunStack = values.TunStack
 			state.Settings.TunOptions = values.TunOptions
 			return nil
 		})
 	}
-	err := save(settings)
-	if err == nil {
-		_, err = e.writeConfig()
-	}
-	if err != nil {
-		if applyLive {
-			err = errors.Join(err, e.restoreTun(client, active))
+	// A fresh descriptor or bridge needs a new process. Stage and validate
+	// the full document before releasing the old device. A plain disable can
+	// still use PATCH without interrupting unrelated connections.
+	if applyLive && e.tunComponent != nil && (settings.Tun || e.tunComponent.bridge) {
+		if err := e.changeConfig(func(draft *Store) error { return save(draft, settings) }, true, nil); err != nil {
+			return err
 		}
-		return errors.Join(err, save(previous))
+	} else {
+		if applyLive {
+			if err := e.patchTun(client, settings); err != nil {
+				return errors.Join(err, e.restoreTun(client, active))
+			}
+			if e.tunComponent != nil && e.proc.tunSession != nil {
+				_ = e.proc.tunSession.Close()
+				e.proc.tunSession = nil
+			}
+		}
+		err := save(e.store, settings)
+		if err == nil {
+			_, err = e.writeConfig()
+		}
+		if err != nil {
+			if applyLive {
+				err = errors.Join(err, e.restoreTun(client, active))
+			}
+			return errors.Join(err, save(e.store, previous))
+		}
 	}
 	if settings.Tun != previous.Tun {
 		e.Log("info", "TUN：%s", onOffText(settings.Tun))
@@ -206,13 +220,6 @@ func (e *Engine) updateTun(needsCore bool, update func(*Settings) error) error {
 		e.Log("info", "已保存 TUN 设置（%s 栈）", settings.TunStackOrDefault())
 	}
 	return nil
-}
-
-func (e *Engine) applyTun(client *Client, settings Settings) error {
-	if e.tunComponent != nil {
-		return e.applyComponentTun(client, settings)
-	}
-	return e.patchTun(client, settings)
 }
 
 func (e *Engine) patchTun(client *Client, settings Settings) error {
@@ -230,7 +237,13 @@ func (e *Engine) patchTun(client *Client, settings Settings) error {
 		}
 		err = client.replaceConfigPayload(ctx, config)
 	} else {
-		err = client.PatchConfigs(ctx, map[string]any{"tun": settings.tunConfig(), "sniffing": settings.Tun})
+		sniffing := settings.Tun
+		state := e.store.Snapshot()
+		state.Settings = settings
+		if sniffer := state.profileSection("sniffer", settings.Overrides.Sniffer); sniffer != nil {
+			sniffing, _ = sniffer["enable"].(bool)
+		}
+		err = client.PatchConfigs(ctx, map[string]any{"tun": settings.tunConfig(), "sniffing": sniffing})
 	}
 	if err != nil {
 		return fmt.Errorf("应用 TUN 设置失败：%w", err)

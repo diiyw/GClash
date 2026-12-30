@@ -88,6 +88,25 @@ rules:
 	if err := engine.Apply(); err != nil {
 		t.Fatalf("start: %v\n%s", err, cfg)
 	}
+	providers, err := engine.ProxyProviders(t.Context())
+	if err != nil || len(providers) != 2 {
+		t.Fatalf("providers: %+v %v", providers, err)
+	}
+	foreign := subscriptionRuleProviderName(sub, "Foreign")
+	found := false
+	for _, p := range providers {
+		if p.ID == foreign && p.Name == "Foreign" && p.Nodes == 1 && !p.Updated.IsZero() {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing provider metadata %+v", providers)
+	}
+	for _, id := range []string{foreign, ""} {
+		if err := engine.UpdateProxyProviders(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	views := engine.LiveProxies()
 	nested := views["Nested"]
 	if !slices.Equal(nested.All, []string{"A | local", "B", "Remote"}) || len(views["All"].All) != 3 {

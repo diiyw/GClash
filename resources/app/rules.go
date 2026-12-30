@@ -59,16 +59,12 @@ func (m *Mod) toggleRuleSource(id string) {
 		return
 	}
 	enabled := !source.Enabled
-	if err := m.store.SetRuleSourceEnabled(source.ID, enabled); err != nil {
+	if err := m.engine.UpdateConfig(func(draft *core.Store) error { return draft.SetRuleSourceEnabled(source.ID, enabled) }); err != nil {
 		m.setRuleSourceStatus(err.Error())
 		return
 	}
 	m.renderRuleViews()
 	m.renderSwitch(id, enabled)
-	if err := m.engine.Apply(); err != nil {
-		m.setRuleSourceStatus("状态已保存，应用失败：" + err.Error())
-		return
-	}
 	m.setRuleSourceStatus("规则集已" + onOff(enabled))
 }
 
@@ -77,15 +73,11 @@ func (m *Mod) deleteRuleSource(index int) {
 	if !ok {
 		return
 	}
-	if err := m.store.DeleteRuleSource(source.ID); err != nil {
+	if err := m.engine.UpdateConfig(func(draft *core.Store) error { return draft.DeleteRuleSource(source.ID) }); err != nil {
 		m.setRuleSourceStatus(err.Error())
 		return
 	}
 	m.renderRuleViews()
-	if err := m.engine.Apply(); err != nil {
-		m.setRuleSourceStatus("已删除，应用失败：" + err.Error())
-		return
-	}
 	m.setRuleSourceStatus("已删除规则集 " + source.Name)
 }
 
@@ -201,7 +193,41 @@ type rulePolicy struct {
 }
 
 // openRuleDialog fills the type and policy selectors and shows the dialog.
-func (m *Mod) openRuleDialog() {
+func (m *Mod) openRuleDialog(index int, kind, value string) {
+	m.ruleEditing = index
+	m.rulePosition = "keep"
+	position, _ := m.document.FindByID("rule-position")
+	position.SetSelectedIndex(0)
+	m.draftRuleType, m.ruleContentDraft, m.draftRulePolicy, m.ruleSuffix = kind, value, "0", ""
+	m.ruleOptions = m.policyOptions()
+	title := "添加规则"
+	if index >= 0 {
+		rules := m.store.SettingsSnapshot().ExtraRules
+		if index >= len(rules) {
+			return
+		}
+		parts := strings.SplitN(rules[index], ",", 4)
+		if len(parts) < 3 || !slices.ContainsFunc(ruleTypes, func(t ruleType) bool { return t.Kind == parts[0] }) {
+			m.setStatus("该规则类型不支持表单编辑")
+			return
+		}
+		m.draftRuleType, m.ruleContentDraft = parts[0], parts[1]
+		if len(parts) == 4 {
+			m.ruleSuffix = "," + parts[3]
+		}
+		i := slices.IndexFunc(m.ruleOptions, func(o rulePolicy) bool { return o.Name == parts[2] })
+		if i < 0 {
+			i = len(m.ruleOptions)
+			m.ruleOptions = append(m.ruleOptions, rulePolicy{Name: parts[2]})
+		}
+		m.draftRulePolicy = strconv.Itoa(i)
+		title = "编辑规则"
+	}
+	m.ruleDialogOpen = true
+	m.setPageStatus("rule-dialog-title", title)
+	m.setPageStatus("rule-dialog-save", "保存")
+	m.setDialogStatus("手写规则优先匹配")
+	m.resetInput("rule-content-slot", "rule-content", "例如 example.com 或 1.2.3.0/24")
 	types, ok := m.document.FindByID("rule-type")
 	if ok {
 		types.Clear()
@@ -219,7 +245,7 @@ func (m *Mod) openRuleDialog() {
 	}
 	policies, ok := m.document.FindByID("rule-policy")
 	if ok {
-		options := m.policyOptions()
+		options := m.ruleOptions
 		policies.Clear()
 		for index, entry := range options {
 			option := m.templates["dialog-option-template"].Clone()
@@ -253,6 +279,7 @@ func (m *Mod) openRuleDialog() {
 
 // closeRuleDialog hides the add-rule dialog.
 func (m *Mod) closeRuleDialog() {
+	m.ruleDialogOpen = false
 	if node, ok := m.document.FindByID("rule-dialog"); ok {
 		node.SetHidden(true)
 	}
@@ -268,21 +295,8 @@ func (m *Mod) policyOptions() []rulePolicy {
 		{Name: "REJECT", Hint: "拒绝 断开连接"},
 		{Name: core.GroupName},
 	}
-	seen := map[string]bool{core.GroupName: true}
-	for _, sub := range state.Subscriptions {
-		if !sub.Enabled {
-			continue
-		}
-		for _, group := range sub.Groups {
-			if seen[group.Name] {
-				continue
-			}
-			seen[group.Name] = true
-			// The group type (select/url-test/...) is noise in this dropdown:
-			// it lists what a rule may point at, so the bare group name reads
-			// best and the type never hides part of it.
-			options = append(options, rulePolicy{Name: group.Name})
-		}
+	for _, group := range state.ProxyGroups() {
+		options = append(options, rulePolicy{Name: group.Name})
 	}
 	return options
 }
@@ -297,7 +311,7 @@ func ruleTypeIndex(kind string) int {
 	return 0
 }
 
-// saveRuleDialog validates the dialog draft and appends the rule.
+// saveRuleDialog validates the draft before inserting or replacing one rule.
 func (m *Mod) saveRuleDialog() {
 	content := strings.TrimSpace(m.ruleContentDraft)
 	if content == "" {
@@ -309,17 +323,37 @@ func (m *Mod) saveRuleDialog() {
 		m.setDialogStatus("代理策略无效")
 		return
 	}
-	options := m.policyOptions()
+	options := m.ruleOptions
 	if index < 0 || index >= len(options) {
 		m.setDialogStatus("代理策略无效")
 		return
 	}
-	draft := m.draftRuleType + "," + content + "," + options[index].Name
+	if strings.ContainsAny(content, ",\r\n") || !slices.ContainsFunc(ruleTypes, func(t ruleType) bool { return t.Kind == m.draftRuleType }) {
+		m.setDialogStatus("请检查规则类型及内容，不能包含逗号或换行")
+		return
+	}
+	draft := m.draftRuleType + "," + content + "," + options[index].Name + m.ruleSuffix
 	if _, err := core.ParseRules([]byte(draft)); err != nil {
 		m.setDialogStatus("规则无效：" + err.Error())
 		return
 	}
-	rules := append(m.store.SettingsSnapshot().ExtraRules, draft)
+	rules := m.store.SettingsSnapshot().ExtraRules
+	pos := len(rules)
+	if m.ruleEditing >= 0 {
+		if m.ruleEditing >= len(rules) {
+			m.setDialogStatus("规则已变更，请重新打开")
+			return
+		}
+		pos = m.ruleEditing
+		rules = slices.Delete(rules, pos, pos+1)
+	}
+	switch m.rulePosition {
+	case "first":
+		pos = 0
+	case "last":
+		pos = len(rules)
+	}
+	rules = slices.Insert(rules, pos, draft)
 	if err := m.engine.SetExtraRules(rules); err != nil {
 		m.setDialogStatus("保存失败：" + err.Error())
 		return
@@ -329,7 +363,7 @@ func (m *Mod) saveRuleDialog() {
 		node.SetAttribute("value", "")
 	}
 	m.closeRuleDialog()
-	m.setStatus("已添加规则 " + draft)
+	m.setStatus("已保存规则 " + draft)
 	m.renderRuleViews()
 }
 
@@ -351,13 +385,55 @@ func (m *Mod) deleteExtraRule(index int) {
 	m.renderRuleViews()
 }
 
-// deleteRuleFromMenu removes the rule the open context menu points at. Only
-// hand-written rules can be deleted, which the menu itself already enforces.
-func (m *Mod) deleteRuleFromMenu() {
-	index := m.rules.extraIndex(m.ruleMenuRow)
+func (m *Mod) moveExtraRule(from, to int) {
+	rules := m.store.SettingsSnapshot().ExtraRules
+	if from < 0 || from >= len(rules) || to < 0 || to >= len(rules) || from == to {
+		return
+	}
+	rule := rules[from]
+	rules = slices.Delete(rules, from, from+1)
+	rules = slices.Insert(rules, to, rule)
+	if err := m.engine.SetExtraRules(rules); err != nil {
+		m.setStatus(err.Error())
+		return
+	}
+	m.renderRuleViews()
+	m.setStatus("已调整规则顺序")
+}
+
+func (m *Mod) ruleMenuAction(action string) {
+	if m.ruleMenuRow < 0 || m.ruleMenuRow >= m.rules.count {
+		return
+	}
+	entry := m.rules.entry(m.ruleMenuRow)
 	m.closeRuleMenu()
-	if index >= 0 {
-		m.deleteExtraRule(index)
+	if entry.SubID != "" {
+		switch action {
+		case "rule-menu-override":
+			m.openProfile("override", entry.SubID, nil)
+		case "rule-menu-block":
+			patch, err := m.store.SubscriptionRuleDraft(entry)
+			if err != nil {
+				m.setStatus(err.Error())
+				return
+			}
+			m.openProfile("override", entry.SubID, &patch)
+			m.setPageStatus("profile-status", "已生成移除草稿，保存后生效。删除 delete 列表中的条目即可恢复原规则。")
+		}
+		return
+	}
+	if entry.Index < 0 {
+		return
+	}
+	switch action {
+	case "rule-menu-delete":
+		m.deleteExtraRule(entry.Index)
+	case "rule-menu-edit":
+		m.openRuleDialog(entry.Index, "", "")
+	case "rule-menu-up":
+		m.moveExtraRule(entry.Index, entry.Index-1)
+	case "rule-menu-down":
+		m.moveExtraRule(entry.Index, entry.Index+1)
 	}
 }
 
@@ -418,8 +494,7 @@ func (m *Mod) selectRule(index int) {
 	}
 }
 
-// openRuleMenu shows the context menu for one row, delete enabled only for
-// hand-written rules, and keeps the row highlighted while it is open.
+// Offer direct edits for manual rules and persistent overrides for profile rules.
 func (m *Mod) openRuleMenu(index int, x, y float32) {
 	m.selectRule(index)
 	m.ruleMenuRow = index
@@ -429,13 +504,14 @@ func (m *Mod) openRuleMenu(index int, x, y float32) {
 		return
 	}
 	extra := m.rules.extraIndex(index)
-	if del, ok := m.document.FindByID("rule-menu-delete"); ok {
-		del.SetHidden(extra < 0)
+	sub := m.rules.entry(index).SubID != ""
+	for _, action := range []string{"edit", "up", "down", "delete"} {
+		m.hideControl("rule-menu-"+action, extra < 0)
 	}
-	if hint, ok := m.document.FindByID("rule-menu-hint"); ok {
-		hint.SetHidden(extra >= 0)
-	}
-	m.positionContextMenu(menu, x, y, 42)
+	m.hideControl("rule-menu-override", !sub)
+	m.hideControl("rule-menu-block", !sub)
+	m.hideControl("rule-menu-hint", extra >= 0 || sub)
+	m.positionContextMenu(menu, x, y, 132)
 	menu.SetHidden(false)
 }
 
@@ -457,7 +533,8 @@ func (m *Mod) closeRuleMenu() {
 // context menu. DOM events reach only control elements, so the table rows
 // are hit-tested through the input snapshot instead.
 func (m *Mod) pollRulePointer(c *module.Context) {
-	if m.currentView != "rules" {
+	if m.currentView != "rules" || m.ruleDialogOpen || m.profile.mode != "" {
+		m.ruleDragging = -1
 		if m.ruleMenuOpen {
 			m.closeRuleMenu()
 		}
@@ -468,7 +545,17 @@ func (m *Mod) pollRulePointer(c *module.Context) {
 		return
 	}
 	pointer := in.Pointer()
+	if in.MouseReleased(input.MouseLeft) && m.ruleDragging >= 0 {
+		from := m.ruleDragging
+		m.ruleDragging = -1
+		to := m.rules.extraIndex(m.ruleRowAt(c.Content(), pointer.X, pointer.Y))
+		if to >= 0 && from != to {
+			m.moveExtraRule(from, to)
+			return
+		}
+	}
 	if in.MousePressed(input.MouseRight) {
+		m.ruleDragging = -1
 		if row := m.ruleRowAt(c.Content(), pointer.X, pointer.Y); row >= 0 {
 			m.openRuleMenu(row, pointer.X, pointer.Y)
 		} else {
@@ -489,6 +576,7 @@ func (m *Mod) pollRulePointer(c *module.Context) {
 			m.closeRuleMenu()
 		}
 		if row := m.ruleRowAt(c.Content(), pointer.X, pointer.Y); row >= 0 {
+			m.ruleDragging = m.rules.extraIndex(row)
 			m.selectRule(row)
 		} else {
 			m.selectRule(-1)
@@ -508,6 +596,7 @@ func (m *Mod) renderRuleViews() {
 }
 
 func (m *Mod) filterRules() {
+	m.ruleDragging = -1
 	set := func(id, value string) {
 		if node, ok := m.document.FindByID(id); ok {
 			node.SetText(value)
@@ -522,15 +611,15 @@ func (m *Mod) filterRules() {
 		if strings.TrimSpace(m.ruleQuery) != "" {
 			text = "没有匹配的规则"
 		}
-		empty.SetText(text)
+		empty.SetText(m.tr(text))
 		empty.SetHidden(m.rules.count > 0)
 	}
 	total := m.rules.list.Len()
 	if total == m.rules.count {
-		set("rule-list-count", strconv.Itoa(m.rules.count)+" 条")
+		set("rule-list-count", strconv.Itoa(m.rules.count)+m.tr(" 条"))
 		return
 	}
-	set("rule-list-count", fmt.Sprintf("%d / %d 条", m.rules.count, total))
+	set("rule-list-count", fmt.Sprintf(m.tr("%d / %d 条"), m.rules.count, total))
 }
 
 // renderRuleTypeFilter fills the type dropdown with every rule kind currently
@@ -548,7 +637,7 @@ func (m *Mod) renderRuleTypeFilter(entries core.RuleList) {
 		option.RemoveAttribute("id")
 		option.SetAttribute("value", kind)
 		if kind == "" {
-			option.SetText("全部类型")
+			option.SetText(m.tr("全部类型"))
 		} else {
 			option.SetText(kind)
 		}

@@ -107,3 +107,52 @@ func runGSettings(args ...string) error {
 	}
 	return nil
 }
+
+func (s *sysProxyState) setPAC(address string) error {
+	if err := runGSettings("set", proxySchema, "autoconfig-url", address); err != nil {
+		return err
+	}
+	return setGNOMEProxyMode("auto")
+}
+
+func (s *sysProxyState) clearPAC(address string) error {
+	v, err := getGSettings(proxySchema, "autoconfig-url")
+	if err != nil || v != address {
+		return err
+	}
+	mode, err := getGSettings(proxySchema, "mode")
+	if err != nil {
+		return err
+	}
+	if mode == "auto" {
+		if err = setGNOMEProxyMode("none"); err != nil {
+			return err
+		}
+	}
+	return runGSettings("reset", proxySchema, "autoconfig-url")
+}
+
+func (s *sysProxyState) matchesProxy() (bool, error) {
+	mode, err := getGSettings(proxySchema, "mode")
+	if err != nil {
+		return false, err
+	}
+	if s.installed.AutoConfig != "" {
+		addr, err := getGSettings(proxySchema, "autoconfig-url")
+		return mode == "auto" && addr == s.installed.AutoConfig, err
+	}
+	if mode != "manual" {
+		return false, nil
+	}
+	for _, schema := range proxySchemas {
+		host, err := getGSettings(schema, "host")
+		if err != nil || host != s.installed.Host {
+			return false, err
+		}
+		port, err := getGSettings(schema, "port")
+		if err != nil || port != strconv.Itoa(s.installed.Port) {
+			return false, err
+		}
+	}
+	return true, nil
+}

@@ -23,6 +23,8 @@ import (
 
 // Mod owns the UI state of one GClash window.
 type Mod struct {
+	localized bool
+	tools     toolDialog
 	session   *desktop.Session
 	store     *core.Store
 	engine    *core.Engine
@@ -35,11 +37,18 @@ type Mod struct {
 	viewport  scene.ViewportSize
 
 	// Drafts hold authored input values between HTML change events.
-	draftSubURL     string
-	draftRuleType   string
-	draftRulePolicy string
-	draftNodes      string
-	nodeImportOpen  bool
+	profile                         profileEditor
+	host                            *module.Host
+	ruleEditing, ruleDragging       int
+	ruleDialogOpen                  bool
+	ruleOptions                     []rulePolicy
+	ruleSuffix, rulePosition        string
+	connectionKind, connectionValue string
+	draftSubURL                     string
+	draftRuleType                   string
+	draftRulePolicy                 string
+	draftNodes                      string
+	nodeImportOpen                  bool
 	// ruleContentDraft holds the add-rule dialog's content input.
 	ruleContentDraft string
 	// ruleQuery is the rules page search box value, lower-cased on use.
@@ -161,6 +170,8 @@ const AutoInstallEnv = "GCLASH_NO_AUTO_INSTALL"
 
 // Install builds the UI and starts the engine with the persisted settings.
 func (m *Mod) Install(c *module.Context) error {
+	m.host = c.Host()
+	m.ruleEditing, m.ruleDragging = -1, -1
 	m.selectedRule, m.ruleMenuRow = -1, -1
 	m.updateWindowLayout(c)
 	// Scrollbars occupy layout space (classic mode) instead of overlaying the
@@ -276,6 +287,8 @@ func (m *Mod) Install(c *module.Context) error {
 func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 	m.updateWindowLayout(c)
 	m.finishPicks()
+	m.finishProfileEdit()
+	m.finishTool()
 	switch m.currentView {
 	case "rules":
 		m.refreshRuleRows(c.Content())
@@ -297,7 +310,7 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 		m.setOverviewProxyError(m.session.TrayError)
 		m.refreshStatus()
 	}
-	rulesChanged := false
+	rulesChanged := drained
 	m.pollRulePointer(c)
 	m.pollNodePointer(c)
 	for len(m.session.FetchResults) > 0 {
@@ -417,6 +430,12 @@ func (m *Mod) initTitlebar(host *module.Host) error {
 
 // Destroy releases window resources. The desktop owns the running core.
 func (m *Mod) Destroy(c *module.Context) error {
+	if m.tools.cancel != nil {
+		m.tools.cancel()
+	}
+	if m.profile.cancel != nil {
+		m.profile.cancel()
+	}
 	if m.nodeScroll.dirty {
 		m.persistUI()
 	}
@@ -499,8 +518,14 @@ func (m *Mod) resetInput(slotID, controlID, placeholder string) {
 		return
 	}
 	templateID := "field-template"
-	if controlID == "node-input" {
-		templateID = "node-input-template"
+	if controlID == "dav-key" || controlID == "dav-password" {
+		templateID = "password-template"
+	}
+	if controlID == "net-pac-script" {
+		templateID = "profile-yaml-template"
+	}
+	if controlID == "node-input" || controlID == "profile-yaml" {
+		templateID = controlID + "-template"
 	}
 	template, ok := m.document.FindByID(templateID)
 	if !ok {
@@ -508,7 +533,7 @@ func (m *Mod) resetInput(slotID, controlID, placeholder string) {
 	}
 	fresh := template.Clone()
 	fresh.SetAttribute("id", controlID)
-	fresh.SetAttribute("placeholder", placeholder)
+	fresh.SetAttribute("placeholder", m.tr(placeholder))
 	slot.Clear()
 	slot.Append(fresh)
 }
@@ -517,7 +542,7 @@ func (m *Mod) resetInput(slotID, controlID, placeholder string) {
 // after navigating away. Core installation also has a persistent banner.
 func (m *Mod) setPageStatus(id, text string) {
 	if node, ok := m.document.FindByID(id); ok {
-		node.SetText(emoji.Display(text))
+		node.SetText(emoji.Display(m.tr(text)))
 	}
 }
 
@@ -554,10 +579,10 @@ func (m *Mod) renderAll() {
 func (m *Mod) renderCounters() {
 	nodes, subscriptions := m.store.Counts()
 	if node, ok := m.document.FindByID("node-count"); ok {
-		node.SetText(fmt.Sprintf("%d 个节点", nodes))
+		node.SetText(fmt.Sprintf(m.tr("%d 个节点"), nodes))
 	}
 	if node, ok := m.document.FindByID("sub-count"); ok {
-		node.SetText(fmt.Sprintf("%d 个订阅", subscriptions))
+		node.SetText(fmt.Sprintf(m.tr("%d 个订阅"), subscriptions))
 	}
 }
 

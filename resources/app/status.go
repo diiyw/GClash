@@ -27,7 +27,7 @@ func (m *Mod) refreshStatus() {
 	status := m.engine.Snapshot()
 	set := func(id, value string) {
 		if node, ok := m.document.FindByID(id); ok {
-			node.SetText(emoji.Display(value))
+			node.SetText(emoji.Display(m.tr(value)))
 		}
 	}
 	setRate := func(direction string, rate int64) {
@@ -68,7 +68,7 @@ func (m *Mod) refreshStatus() {
 	if status.Error != "" {
 		set("sysproxy-hint", status.Error)
 	} else {
-		set("sysproxy-hint", "混合端口 "+strconv.Itoa(status.MixedPort))
+		set("sysproxy-hint", m.tr("混合端口")+" "+strconv.Itoa(status.MixedPort))
 	}
 	m.renderCoreVersion()
 	switch {
@@ -77,7 +77,7 @@ func (m *Mod) refreshStatus() {
 	case status.Error != "":
 		set("core-hint", status.Error)
 	case status.Running:
-		hint := "内核进程 " + status.Binary
+		hint := m.tr("内核进程") + " " + status.Binary
 		if status.Version != "" {
 			hint += " · " + status.Version
 		}

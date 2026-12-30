@@ -79,14 +79,11 @@ func (m *Mod) deleteNodeByID(id string) {
 	if !found {
 		return
 	}
-	if err := m.store.DeleteNode(node.ID); err != nil {
+	if err := m.engine.UpdateConfig(func(draft *core.Store) error { return draft.DeleteNode(node.ID) }); err != nil {
 		m.setStatus(err.Error())
 		return
 	}
-	if err := m.engine.Apply(); err != nil {
-		m.setStatus(err.Error())
-		return
-	}
+
 	m.setStatus("已删除 " + node.Name)
 }
 
@@ -222,7 +219,7 @@ func (m *Mod) pollNodePointer(c *module.Context) {
 	}
 }
 
-const nodeImportHint = "支持 SS、Trojan、SOCKS5 和 HTTP(S) 分享链接"
+const nodeImportHint = "支持 SS/SSR、VMess、VLESS、Trojan、Hysteria 1/2、TUIC、AnyTLS、WireGuard、SOCKS5、HTTP(S)"
 
 func (m *Mod) setNodeImportOpen(open bool) {
 	m.nodeImportOpen = open
@@ -267,20 +264,16 @@ func (m *Mod) importNodes() {
 		m.setNodeImportStatus("没有可导入的分享链接")
 		return
 	}
-	if err := m.store.Update(func(state *core.State) error {
-		state.Nodes = append(state.Nodes, nodes...)
-		return nil
+	if err := m.engine.UpdateConfig(func(draft *core.Store) error {
+		return draft.Update(func(state *core.State) error {
+			state.Nodes = append(state.Nodes, nodes...)
+			return nil
+		})
 	}); err != nil {
 		m.setNodeImportStatus("导入失败：" + err.Error())
 		return
 	}
 	m.clearNodeDraft()
-	if err := m.engine.Apply(); err != nil {
-		message := "节点已保存，应用失败：" + err.Error()
-		m.setNodeImportStatus(message)
-		m.setStatus(message)
-		return
-	}
 	message := fmt.Sprintf("已导入 %d 个节点", len(nodes))
 	if failures > 0 {
 		message += fmt.Sprintf("，%d 行无法解析", failures)
@@ -472,9 +465,9 @@ func (m *Mod) renderNodeList() {
 	list.SetHidden(true)
 	if button, ok := m.document.FindByID("node-hide-unavailable"); ok {
 		if m.hideUnavailable {
-			button.SetText("显示不可用")
+			button.SetText(m.tr("显示不可用"))
 		} else {
-			button.SetText("隐藏不可用")
+			button.SetText(m.tr("隐藏不可用"))
 		}
 	}
 	m.renderGroupToggle(groups)
@@ -576,9 +569,9 @@ func testableNode(node *core.Node) bool {
 func (m *Mod) renderGroupActionLabels(sortLabel, downloadLabel module.HTMLNode, order int, groupID string) {
 	sortLabel.SetText(nodeSortOptions[order].label)
 	if m.testingDownload && m.testGroupID == groupID {
-		downloadLabel.SetText("停止")
+		downloadLabel.SetText(m.tr("停止"))
 	} else {
-		downloadLabel.SetText("测下载")
+		downloadLabel.SetText(m.tr("测下载"))
 	}
 }
 

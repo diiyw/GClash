@@ -9,22 +9,24 @@ import (
 
 // ConnectionRecord is one proxied connection the traffic page shows.
 type ConnectionRecord struct {
-	ID           string
-	Start        time.Time
-	End          time.Time
-	Upload       int64
-	Download     int64
-	UploadRate   int64
-	DownloadRate int64
-	Chains       []string
-	Rule         string
-	RulePayload  string
-	Network      string
-	Source       string
-	Destination  string
-	Host         string
-	Address      string
-	Closed       bool
+	Process, ProcessPath, Inbound, DNSMode string
+	UID                                    int
+	ID                                     string
+	Start                                  time.Time
+	End                                    time.Time
+	Upload                                 int64
+	Download                               int64
+	UploadRate                             int64
+	DownloadRate                           int64
+	Chains                                 []string
+	Rule                                   string
+	RulePayload                            string
+	Network                                string
+	Source                                 string
+	Destination                            string
+	Host                                   string
+	Address                                string
+	Closed                                 bool
 }
 
 // TrafficStats is the snapshot the traffic page renders every second.
@@ -154,6 +156,8 @@ func (s *TrafficStore) Update(now time.Time, conns []Connection) {
 		record.Rule = conn.Rule
 		record.RulePayload = conn.RulePayload
 		record.Network = conn.Meta.Network
+		record.Process, record.ProcessPath, record.UID = conn.Meta.Process, conn.Meta.ProcessPath, conn.Meta.UID
+		record.Inbound, record.DNSMode = conn.Meta.InboundName, conn.Meta.DNSMode
 		record.Source = net.JoinHostPort(conn.Meta.SourceIP, conn.Meta.SourcePort)
 		if conn.Meta.DestinationIP != "" {
 			record.Destination = net.JoinHostPort(conn.Meta.DestinationIP, conn.Meta.DestinationPort)

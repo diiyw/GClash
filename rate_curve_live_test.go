@@ -76,7 +76,7 @@ func openRateUI(t *testing.T, connections []core.Connection) (*ecs.World, ecs.En
 	// A tiny stand-in core keeps ProcessAlive true while the in-process
 	// httptest server answers the control API the engine polls.
 	script := "#!/bin/sh\n" +
-		"if [ \"$1\" = \"-v\" ]; then\n" +
+		"if [ \"$1\" = -t ]; then exit 0; fi\nif [ \"$1\" = \"-v\" ]; then\n" +
 		"  echo \"Mihomo Meta v9.9.9 linux amd64 with go1.24.0\"\n" +
 		"  exit 0\n" +
 		"fi\n" +

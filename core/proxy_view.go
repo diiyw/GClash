@@ -20,10 +20,11 @@ type ProxyView struct {
 // ProxyView preserves the runtime group order and uses the controller's exact
 // membership (including provider nodes). Offline, reconstruct it from the store.
 func (state State) ProxyView(live map[string]CoreProxy) ProxyView {
+	state = state.scopedProfiles()
 	nodes := configNodes(state)
 	groups := configGroups(state, nodes)
 	configuredGlobal := slices.ContainsFunc(groups, func(g Group) bool { return g.Name == GlobalModeGroup })
-	groups = append(groups, defaultGroup(nodes, groups))
+	groups = append(groups, state.defaultGroup(nodes, groups))
 	v := ProxyView{Mode: state.Settings.Mode, ByName: maps.Clone(live), ConfiguredGlobal: configuredGlobal}
 	if len(live) == 0 {
 		v.match = state.MatchTarget

@@ -173,8 +173,8 @@ func TestGlobalAndIncludeAllMemberOrder(t *testing.T) {
 		if got := proxies["GLOBAL"].All; !slices.Equal(got, []string{"DIRECT", "REJECT", "Z", "A", "B", manual, "All", GroupName}) {
 			t.Errorf("GLOBAL lost document order %v", got)
 		}
-		if got := proxies["All"].All; !slices.Equal(got, []string{"A", "B", "Z"}) {
-			t.Errorf("include-all order should follow mihomo %v", got)
+		if got := proxies["All"].All; !slices.Equal(got, []string{"A", "Z"}) {
+			t.Errorf("include-all must stay within its subscription in mihomo order %v", got)
 		}
 		if got := proxies[GroupName].All; !slices.Equal(got, []string{"A", "B", "Z", manual, "All", "DIRECT"}) {
 			t.Errorf("built-in selector order %v", got)

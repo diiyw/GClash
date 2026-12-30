@@ -5,10 +5,12 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -151,21 +153,33 @@ func urlHost(raw string) string {
 	return parsed.Host
 }
 
-// Subscription is a remote proxy list source.
+// Subscription owns either a remote document or an imported local YAML snapshot.
 type Subscription struct {
+	Overrides      Overrides           `json:"overrides,omitzero"`
+	LocalYAML      string              `json:"localYaml,omitempty"`
+	Description    string              `json:"description,omitempty"`
+	UserAgent      string              `json:"userAgent,omitempty"`
+	Timeout        int                 `json:"timeout,omitempty"`
+	DownloadMode   string              `json:"downloadMode,omitempty"`
+	FollowInterval bool                `json:"followInterval,omitempty"`
+	ServerInterval int                 `json:"serverInterval,omitempty"`
+	HomePage       string              `json:"homePage,omitempty"`
+	Options        map[string]any      `json:"options,omitempty"`
+	SubRules       map[string][]string `json:"subRules,omitempty"`
 	// Rules holds the rules the subscription document itself shipped; they are
 	// applied before the local-network fallback of the generated config.
-	Rules          []string                `json:"rules,omitempty"`
-	ProxyProviders proxyProviders          `json:"proxyProviders,omitempty"`
-	RuleProviders  map[string]ruleProvider `json:"ruleProviders,omitempty"`
-	ID             string                  `json:"id"`
-	Name           string                  `json:"name"`
-	URL            string                  `json:"url"`
-	Enabled        bool                    `json:"enabled"`
-	Interval       int                     `json:"interval"`
-	UpdatedAt      time.Time               `json:"updatedAt"`
-	LastError      string                  `json:"lastError,omitempty"`
-	NodeCount      int                     `json:"nodeCount"`
+	Rules           []string                `json:"rules,omitempty"`
+	ProxyProviders  proxyProviders          `json:"proxyProviders,omitempty"`
+	RuleProviders   map[string]ruleProvider `json:"ruleProviders,omitempty"`
+	ID              string                  `json:"id"`
+	Name            string                  `json:"name"`
+	URL             string                  `json:"url"`
+	Enabled         bool                    `json:"enabled"`
+	Interval        int                     `json:"interval"` // Legacy and whole-hour intervals.
+	IntervalMinutes int                     `json:"intervalMinutes,omitempty"`
+	UpdatedAt       time.Time               `json:"updatedAt"`
+	LastError       string                  `json:"lastError,omitempty"`
+	NodeCount       int                     `json:"nodeCount"`
 	// Upload, Download, TrafficTotal and ExpireAt come from the server's
 	// Subscription-Userinfo header: the quota the plan offers and when it ends.
 	Upload       int64     `json:"upload,omitempty"`
@@ -234,19 +248,23 @@ type RuleSubscription struct {
 
 // Settings are the user-visible switches of the core.
 type Settings struct {
-	Mode                  Mode        `json:"mode"`
-	SystemProxy           bool        `json:"systemProxy"`
-	Tun                   bool        `json:"tun"`
-	MixedPort             int         `json:"mixedPort"`
-	Controller            string      `json:"controller"`
-	Secret                string      `json:"secret"`
-	AllowLan              bool        `json:"allowLan"`
-	IPv6                  bool        `json:"ipv6"`
-	UnifiedDelay          bool        `json:"unifiedDelay"`
-	SystemProxyBypass     string      `json:"systemProxyBypass,omitempty"` // Legacy additional entries.
-	SystemProxyBypassList []string    `json:"systemProxyBypassList,omitzero"`
-	TunStack              string      `json:"tunStack,omitempty"`
-	TunOptions            *TunOptions `json:"tunOptions,omitempty"`
+	Chain                 ProxyChain     `json:"chain,omitzero"`
+	Network               NetworkOptions `json:"network,omitzero"`
+	Desktop               DesktopOptions `json:"desktop,omitzero"`
+	Overrides             Overrides      `json:"overrides,omitzero"`
+	Mode                  Mode           `json:"mode"`
+	SystemProxy           bool           `json:"systemProxy"`
+	Tun                   bool           `json:"tun"`
+	MixedPort             int            `json:"mixedPort"`
+	Controller            string         `json:"controller"`
+	Secret                string         `json:"secret"`
+	AllowLan              bool           `json:"allowLan"`
+	IPv6                  bool           `json:"ipv6"`
+	UnifiedDelay          bool           `json:"unifiedDelay"`
+	SystemProxyBypass     string         `json:"systemProxyBypass,omitempty"` // Legacy additional entries.
+	SystemProxyBypassList []string       `json:"systemProxyBypassList,omitzero"`
+	TunStack              string         `json:"tunStack,omitempty"`
+	TunOptions            *TunOptions    `json:"tunOptions,omitempty"`
 
 	LogLevel         string            `json:"logLevel"`
 	TestURL          string            `json:"testUrl"`
@@ -265,7 +283,7 @@ type Settings struct {
 	GroupSelections map[string]string `json:"groupSelections,omitempty"`
 	RuleSet         []string          `json:"ruleSet,omitempty"`
 	// ExtraRules are rules the user added by hand in the rules page. They run
-	// after the subscription rules and before the terminal MATCH.
+	// before public sources and subscription rules.
 	ExtraRules []string `json:"extraRules,omitempty"`
 	// CoreBinary pins the mihomo executable. Empty means "look next to the
 	// app data directory, then $PATH".
@@ -326,7 +344,8 @@ type Store struct {
 	mu     sync.Mutex
 	path   string
 	state  State
-	saveMu sync.Mutex
+	saveMu sync.Mutex // serializes updates, including validation of a draft
+	draft  bool
 	// hasRecordTraffic remembers whether the loaded document contained the
 	// recordTraffic key, so the setting can default to on.
 	hasRecordTraffic bool
@@ -529,10 +548,28 @@ func (s *Store) SubscriptionSummaries() []Subscription {
 	defer s.mu.Unlock()
 	subs := slices.Clone(s.state.Subscriptions)
 	for i := range subs {
+		subs[i].LocalYAML, subs[i].Overrides = "", Overrides{}
+		subs[i].Options, subs[i].SubRules = nil, nil
 		subs[i].ProxyProviders = nil
 		subs[i].Groups, subs[i].Rules, subs[i].RuleProviders, subs[i].Renames = nil, nil, nil, nil
 	}
 	return subs
+}
+
+// SubscriptionForEdit omits the parsed document and unrelated profiles.
+func (s *Store) SubscriptionForEdit(id string) (Subscription, int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, sub := range s.state.Subscriptions {
+		if sub.ID != id {
+			continue
+		}
+		sub.Groups, sub.Rules, sub.Options, sub.SubRules = nil, nil, nil, nil
+		sub.ProxyProviders, sub.RuleProviders, sub.Renames = nil, nil, nil
+		sub.Overrides = sub.Overrides.clone()
+		return sub, i, len(s.state.Subscriptions)
+	}
+	return Subscription{}, -1, len(s.state.Subscriptions)
 }
 
 func (s *Store) subscriptionForRefresh(id string) (Subscription, bool) {
@@ -540,6 +577,8 @@ func (s *Store) subscriptionForRefresh(id string) (Subscription, bool) {
 	defer s.mu.Unlock()
 	for _, sub := range s.state.Subscriptions {
 		if sub.ID == id {
+			sub.Overrides = Overrides{}
+			sub.Options, sub.SubRules = nil, nil
 			sub.ProxyProviders = nil
 			sub.Rules, sub.RuleProviders, sub.Groups = nil, nil, nil
 			sub.Renames = maps.Clone(sub.Renames)
@@ -611,7 +650,7 @@ func (s *Store) NodeSnapshot() State {
 		Subscriptions: slices.Clone(s.state.Subscriptions),
 	}
 	if s.matchTarget == "" {
-		s.matchTarget, _ = s.state.matchOutbound()
+		s.matchTarget, _ = s.state.scopedProfiles().matchOutbound()
 	}
 	out.MatchTarget = s.matchTarget
 	for i := range out.Nodes {
@@ -619,6 +658,9 @@ func (s *Store) NodeSnapshot() State {
 	}
 	for i := range out.Subscriptions {
 		sub := &out.Subscriptions[i]
+		sub.Overrides = Overrides{}
+		sub.Options, sub.SubRules = nil, nil
+		sub.LocalYAML = ""
 		sub.Groups = groups(sub.Groups)
 		if len(sub.ProxyProviders) > 0 {
 			keys := make(proxyProviders, len(sub.ProxyProviders))
@@ -654,7 +696,9 @@ func (s Settings) clone() Settings {
 		options := s.EffectiveTunOptions()
 		s.TunOptions = &options
 	}
+	s.Chain.Hops = slices.Clone(s.Chain.Hops)
 	s.RuleSet = slices.Clone(s.RuleSet)
+	s.Overrides = s.Overrides.clone()
 	s.ExtraRules = slices.Clone(s.ExtraRules)
 	s.GroupSelections = maps.Clone(s.GroupSelections)
 	s.GroupTestURLs = maps.Clone(s.GroupTestURLs)
@@ -684,6 +728,14 @@ func (s State) clone() State {
 		copyState.RuleSources[index].Rules = append([]string(nil), source.Rules...)
 	}
 	for index, sub := range s.Subscriptions {
+		copyState.Subscriptions[index].Overrides = sub.Overrides.clone()
+		if sub.Options != nil {
+			copyState.Subscriptions[index].Options = normalizeYAML(sub.Options).(map[string]any)
+		}
+		copyState.Subscriptions[index].SubRules = maps.Clone(sub.SubRules)
+		for name, rules := range sub.SubRules {
+			copyState.Subscriptions[index].SubRules[name] = slices.Clone(rules)
+		}
 		copyState.Subscriptions[index].Groups = cloneGroups(sub.Groups)
 		copyState.Subscriptions[index].Renames = maps.Clone(sub.Renames)
 		if sub.Rules != nil {
@@ -700,7 +752,7 @@ func (n Node) clone() Node {
 	if n.Config != nil {
 		copyNode.Config = make(map[string]any, len(n.Config))
 		for key, value := range n.Config {
-			copyNode.Config[key] = value
+			copyNode.Config[key] = normalizeYAML(value)
 		}
 	}
 	return copyNode
@@ -708,35 +760,50 @@ func (n Node) clone() Node {
 
 // Update mutates the state under the store lock and persists the result.
 func (s *Store) Update(fn func(*State) error) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A failed edit discards the whole isolated draft, so it needs no
+	// additional copy of all node options and rule lists.
+	if s.draft {
+		if err := fn(&s.state); err != nil {
+			return err
+		}
+		s.normalize()
+		s.matchTarget = ""
+		return nil
+	}
 	previous := s.state.clone()
 	if err := fn(&s.state); err != nil {
 		s.state = previous
-		s.mu.Unlock()
 		return err
 	}
 	s.normalize()
 	s.matchTarget = ""
-	s.mu.Unlock()
-	return s.save()
+	if err := s.save(); err != nil {
+		s.state = previous
+		return err
+	}
+	return nil
 }
 
+// Called at open or with exclusive access to state.
 func (s *Store) save() error {
-	s.saveMu.Lock()
-	defer s.saveMu.Unlock()
-	s.mu.Lock()
-	// Only exports need pretty printing. Indenting the live store builds
-	// another full copy of every subscription and rule on each update.
-	data, err := json.Marshal(s.state)
-	s.mu.Unlock()
+	return saveState(s.path, s.state)
+}
+
+func saveState(path string, state State) error {
+	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	temp := s.path + ".tmp"
+	temp := path + ".tmp"
 	if err := os.WriteFile(temp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(temp, s.path)
+	defer os.Remove(temp)
+	return os.Rename(temp, path)
 }
 
 // SetSettings replaces the settings block.
@@ -808,6 +875,7 @@ func (s *Store) SetSubscriptionUserInfo(id string, info SubscriptionUserInfo) er
 }
 
 func (sub *Subscription) setUserInfo(info SubscriptionUserInfo) {
+	sub.ServerInterval, sub.HomePage = info.ServerInterval, info.HomePage
 	sub.Upload = info.Upload
 	sub.Download = info.Download
 	sub.TrafficTotal = info.Total
@@ -957,7 +1025,7 @@ func (s *Store) replaceSubscriptionDocument(id string, document parsedSubscripti
 			}
 		}
 		kept := slices.DeleteFunc(state.Nodes, func(n Node) bool { return n.SubID == id })
-		taken := make(map[string]bool, len(kept)+len(nodes))
+		taken := map[string]bool{GroupName: true, GlobalModeGroup: true, "DIRECT": true, "REJECT": true, "PASS": true, "REJECT-DROP": true}
 		for _, node := range kept {
 			taken[node.Name] = true
 		}
@@ -989,6 +1057,7 @@ func (s *Store) replaceSubscriptionDocument(id string, document parsedSubscripti
 			sub.NodeCount = len(nodes)
 			sub.LastError = ""
 			sub.Groups = groups
+			sub.Options, sub.SubRules = document.options, document.subRules
 			sub.Rules = document.rules
 			sub.RuleProviders = document.ruleProviders
 			sub.ProxyProviders = document.proxyProviders
@@ -1104,10 +1173,17 @@ func (s *Store) SetRuleSourceError(id string, failure error) error {
 
 // SetSubscriptionError records a failed refresh.
 func (s *Store) SetSubscriptionError(id string, failure error) error {
+	return s.recordRefreshError(Subscription{ID: id}, failure)
+}
+func (s *Store) recordRefreshError(target Subscription, failure error) error {
+	id := target.ID
 	return s.Update(func(state *State) error {
 		for index := range state.Subscriptions {
 			if state.Subscriptions[index].ID != id {
 				continue
+			}
+			if (target.URL != "" || target.LocalYAML != "") && !state.Subscriptions[index].sameRequest(target) {
+				return errStaleSubscription
 			}
 			if failure == nil {
 				state.Subscriptions[index].LastError = ""
@@ -1134,52 +1210,45 @@ func ParseLink(link string) (Node, error) {
 	if !ok {
 		return Node{}, fmt.Errorf("gclash: %q is not a share link", link)
 	}
-	parsed, err := url.Parse(link)
-	if err != nil {
-		return Node{}, fmt.Errorf("gclash: %q: %w", link, err)
-	}
 	node := Node{Type: strings.ToLower(scheme), Config: map[string]any{}, Name: linkName(link)}
+	body, _, _ := strings.Cut(link[len(scheme)+3:], "#")
+	var err error
 	switch node.Type {
 	case "ss":
-		if err := parseShadowsocks(node.Config, link); err != nil {
-			return Node{}, err
+		err = parseShadowsocks(node.Config, "ss://"+body)
+	case "ssr":
+		err = parseSSR(&node, body)
+	case "vmess", "vless", "hysteria", "hy", "hysteria2", "hy2", "tuic", "wireguard", "wg", "anytls", "trojan":
+		err = parseShareEndpoint(&node, body)
+	case "socks", "socks5", "http", "https":
+		parsed, parseErr := url.Parse(link)
+		if parseErr != nil {
+			return Node{}, fmt.Errorf("无效的 %s 地址", node.Type)
 		}
-	case "ssr", "vmess", "vless", "hysteria", "hysteria2", "hy2", "tuic", "wireguard":
-		return Node{}, fmt.Errorf("gclash: %q is not supported yet, use a subscription with a proxy list instead", node.Type)
-	case "socks5", "socks":
-		node.Type = "socks5"
 		node.Config["server"] = parsed.Hostname()
 		node.Config["port"] = portNumber(parsed.Port())
-		if parsed.User != nil {
-			node.Config["username"] = parsed.User.Username()
-			if password, ok := parsed.User.Password(); ok {
-				node.Config["password"] = password
-			}
-		}
-	case "http", "https":
-		node.Config["server"] = parsed.Hostname()
-		node.Config["port"] = portNumber(parsed.Port())
-		if node.Type == "https" {
+		switch node.Type {
+		case "socks":
+			node.Type = "socks5"
+		case "https":
+			node.Type = "http"
 			node.Config["tls"] = true
 		}
-		node.Type = "http"
 		if parsed.User != nil {
 			node.Config["username"] = parsed.User.Username()
 			if password, ok := parsed.User.Password(); ok {
 				node.Config["password"] = password
 			}
 		}
-	case "trojan":
-		node.Config["server"] = parsed.Hostname()
-		node.Config["port"] = portNumber(parsed.Port())
-		node.Config["password"] = parsed.User.Username()
-		applyQuery(node.Config, parsed.Query())
 	default:
 		return Node{}, fmt.Errorf("gclash: unsupported link scheme %q", scheme)
 	}
+	if err != nil {
+		return Node{}, err
+	}
 	node.Server, _ = node.Config["server"].(string)
 	node.Port = intValue(node.Config["port"])
-	if node.Server == "" || node.Port <= 0 {
+	if node.Server == "" || node.Port <= 0 || node.Port > 65535 {
 		return Node{}, fmt.Errorf("gclash: %s link has no usable server address", node.Type)
 	}
 	if node.Name == "" {
@@ -1209,6 +1278,34 @@ func parseShadowsocks(config map[string]any, link string) error {
 		query, _ := url.ParseQuery(body[queryIndex+1:])
 		body = body[:queryIndex]
 		applyQuery(config, query)
+		if plugin := query.Get("plugin"); plugin != "" {
+			parts := strings.Split(plugin, ";")
+			opts := map[string]any{}
+			for _, item := range parts[1:] {
+				key, value, found := strings.Cut(item, "=")
+				if key == "" {
+					continue
+				}
+				if !found || value == "" {
+					opts[key] = true
+				} else {
+					opts[key] = value
+				}
+			}
+			switch parts[0] {
+			case "obfs-local", "simple-obfs", "obfs":
+				config["plugin"] = "obfs"
+				config["plugin-opts"] = map[string]any{"mode": opts["obfs"], "host": opts["obfs-host"]}
+			case "v2ray-plugin":
+				config["plugin"] = "v2ray-plugin"
+				if opts["mode"] == nil {
+					opts["mode"] = "websocket"
+				}
+				config["plugin-opts"] = opts
+			default:
+				return fmt.Errorf("不支持的 SS 插件 %s", parts[0])
+			}
+		}
 	}
 	payload := body
 	if decoded, err := tryBase64(body); err == nil {
@@ -1228,8 +1325,8 @@ func parseShadowsocks(config map[string]any, link string) error {
 	if !ok || method == "" {
 		return fmt.Errorf("gclash: ss link has no method")
 	}
-	host, port, ok := strings.Cut(address, ":")
-	if !ok {
+	host, port, err := net.SplitHostPort(strings.TrimSuffix(address, "/"))
+	if err != nil {
 		return fmt.Errorf("gclash: ss link has no server")
 	}
 	config["server"] = host
@@ -1274,10 +1371,16 @@ func applyQuery(config map[string]any, query url.Values) {
 	if sni := query.Get("sni"); sni != "" {
 		config["sni"] = sni
 	}
-	if peer := query.Get("peer"); peer != "" {
+	if peer := query.Get("peer"); peer != "" && query.Get("sni") == "" {
 		config["sni"] = peer
 	}
-	if query.Get("allowInsecure") == "1" || query.Get("insecure") == "1" {
+	if alpn := query.Get("alpn"); alpn != "" {
+		config["alpn"] = strings.Split(alpn, ",")
+	}
+	if fp := query.Get("fp"); fp != "" {
+		config["client-fingerprint"] = fp
+	}
+	if linkBool(cmp.Or(query.Get("allowInsecure"), query.Get("insecure"), query.Get("skip-cert-verify"), query.Get("allow-insecure"))) {
 		config["skip-cert-verify"] = true
 	}
 	switch query.Get("type") {
@@ -1295,7 +1398,7 @@ func applyQuery(config map[string]any, query url.Values) {
 		}
 	case "grpc":
 		config["network"] = "grpc"
-		if name := query.Get("serviceName"); name != "" {
+		if name := cmp.Or(query.Get("serviceName"), query.Get("path")); name != "" {
 			config["grpc-opts"] = map[string]any{"grpc-service-name": name}
 		}
 	}

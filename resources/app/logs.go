@@ -14,7 +14,7 @@ func (m *Mod) updateLogCounters(shown, coreLines, guiLines int) {
 	if !ok {
 		return
 	}
-	node.SetText(fmt.Sprintf("%d 条日志 · 内核 %d · GUI %d", shown, coreLines, guiLines))
+	node.SetText(fmt.Sprintf(m.tr("%d 条日志 · 内核 %d · GUI %d"), shown, coreLines, guiLines))
 }
 
 // refreshLogs redraws the pane when the log view is open and something new
@@ -35,9 +35,9 @@ func (m *Mod) refreshLogs() {
 func (m *Mod) renderLogs() {
 	if pause, found := m.document.FindByID("log-pause"); found {
 		if m.logPaused {
-			pause.SetText("继续刷新")
+			pause.SetText(m.tr("继续刷新"))
 		} else {
-			pause.SetText("暂停刷新")
+			pause.SetText(m.tr("暂停刷新"))
 		}
 	}
 	list, ok := m.document.FindByID("log-list")
@@ -88,18 +88,18 @@ func (m *Mod) renderLogs() {
 	list.SetText(m.logText.Format(entries))
 	if len(entries) == 0 {
 		if node, ok := m.document.FindByID("log-hint"); ok {
-			node.SetText("暂无日志：内核日志来自 RESTful /logs 事件流")
+			node.SetText(m.tr("暂无日志：内核日志来自 RESTful /logs 事件流"))
 		}
 		return
 	}
 	if node, ok := m.document.FindByID("log-hint"); ok {
 		switch m.logSource {
 		case "core":
-			node.SetText("内核日志：RESTful /logs 事件流，同时写入 mihomo.log")
+			node.SetText(m.tr("内核日志：RESTful /logs 事件流，同时写入 mihomo.log"))
 		case "gui":
 			node.SetText(emoji.Display("GUI 日志：" + m.engine.Logs().Path()))
 		default:
-			node.SetText("内核日志来自 RESTful /logs 事件流")
+			node.SetText(m.tr("内核日志来自 RESTful /logs 事件流"))
 		}
 	}
 	if node, ok := m.document.FindByID("log-path"); ok {

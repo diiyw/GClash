@@ -294,6 +294,10 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 
 // CoreConfig is the subset of the live configuration the UI mirrors.
 type CoreConfig struct {
+	HTTP      int    `json:"port"`
+	SOCKS     int    `json:"socks-port"`
+	Redir     int    `json:"redir-port"`
+	TProxy    int    `json:"tproxy-port"`
 	Mode      string `json:"mode"`
 	MixedPort int    `json:"mixed-port"`
 	AllowLan  bool   `json:"allow-lan"`
@@ -503,6 +507,10 @@ func (c *Client) Memory(ctx context.Context, report func(MemoryValue)) error {
 
 // ConnectionMeta is the metadata block of one connection.
 type ConnectionMeta struct {
+	Process         string `json:"process"`
+	ProcessPath     string `json:"processPath"`
+	UID             int    `json:"uid"`
+	DNSMode         string `json:"dnsMode"`
 	Network         string `json:"network"`
 	Type            string `json:"type"`
 	InboundName     string `json:"inboundName"`

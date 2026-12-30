@@ -24,6 +24,7 @@ type sysProxyState struct {
 	// installed tracks cleanup across restarts, including the macOS services
 	// that may no longer be the primary route. Accessed under the engine lifecycle lock.
 	installed sysProxyRecord
+	pac       *pacServer
 }
 
 type sysProxyRecord struct {
@@ -87,10 +88,38 @@ func (e *Engine) applySystemProxy(settings Settings) error {
 	if !settings.SystemProxy && !e.proxy.enabled() && !e.proxy.installed.Enabled && len(e.proxy.installed.MacServices) == 0 {
 		return nil
 	}
+	s := e.proxy
+	if s.installed.AutoConfig != "" && (!settings.SystemProxy || !settings.Network.PAC) {
+		if err := s.clearPAC(s.installed.AutoConfig); err != nil {
+			return err
+		}
+		s.stopPAC()
+		s.installed.AutoConfig = ""
+		if err := s.record(false, "", 0, ""); err != nil {
+			return err
+		}
+		if !settings.SystemProxy {
+			return nil
+		}
+	}
+	if settings.SystemProxy && settings.Network.PAC {
+		if s.installed.Enabled && s.installed.AutoConfig == "" {
+			if err := s.setSystemProxy("", 0, false, nil); err != nil {
+				return err
+			}
+			if err := s.record(false, "", 0, ""); err != nil {
+				return err
+			}
+		}
+		return s.enablePAC(settings)
+	}
 	host, port := "", 0
 	var entries []string
 	if settings.SystemProxy {
-		host, port = "127.0.0.1", settings.MixedPort
+		host, port = settings.Network.Host, settings.MixedPort
+		if host == "" {
+			host = "127.0.0.1"
+		}
 		entries = systemProxyBypassForOS(runtime.GOOS, settings.ProxyBypassEntries())
 	}
 	if err := e.proxy.setSystemProxy(host, port, settings.SystemProxy, entries); err != nil {
@@ -160,7 +189,7 @@ func systemProxyBypassForOS(goos string, entries []string) []string {
 
 func (s *sysProxyState) record(enabled bool, host string, port int, bypass string) error {
 	s.mark(enabled)
-	record := sysProxyRecord{Enabled: enabled, Host: host, Port: port, Bypass: bypass, Platform: runtime.GOOS, MacServices: s.installed.MacServices}
+	record := sysProxyRecord{Enabled: enabled, Host: host, Port: port, Bypass: bypass, Platform: runtime.GOOS, AutoConfig: s.installed.AutoConfig, MacServices: s.installed.MacServices}
 	s.installed = record
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
@@ -238,6 +267,9 @@ func (e *Engine) SetSystemProxyOptions(port int, allowLan bool, bypass string) e
 	previous := e.store.SettingsSnapshot()
 	settings := previous
 	settings.MixedPort = port
+	if err := settings.writeNetwork(&strings.Builder{}, nil); err != nil {
+		return err
+	}
 	settings.AllowLan = allowLan
 	settings.SystemProxyBypass = ""
 	settings.SystemProxyBypassList = append([]string{}, entries...)

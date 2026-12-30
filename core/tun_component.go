@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"time"
 
 	"gclash/internal/tunhelper"
 )
@@ -119,38 +118,4 @@ func deviceRequest(s Settings) (tunhelper.Request, error) {
 		return r, err
 	}
 	return r, r.Validate()
-}
-
-// A new utun descriptor can only be inherited at exec. Turning TUN off can
-// still use the live API. Keep the system proxy in place during the restart.
-func (e *Engine) applyComponentTun(client *Client, settings Settings) error {
-	if !e.tunComponent.bridge && !settings.Tun && e.ProcessAlive() {
-		if err := e.patchTun(client, settings); err != nil {
-			return err
-		}
-		if e.proc.tunSession != nil {
-			_ = e.proc.tunSession.Close()
-			e.proc.tunSession = nil
-		}
-		return nil
-	}
-	state := e.store.Snapshot()
-	state.Settings = settings
-	path, err := e.writeRuntimeConfig(state)
-	if err != nil {
-		return err
-	}
-	if err := e.stopChild(); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(e.lifecycle, 30*time.Second)
-	defer cancel()
-	if err := e.start(ctx, client, path, settings); err != nil {
-		return err
-	}
-	e.syncTunState(ctx, client, settings.Tun)
-	if settings.Tun && !e.Snapshot().Tun {
-		return errors.New("内核未能接管 TUN 网卡，请检查内核版本和日志")
-	}
-	return nil
 }

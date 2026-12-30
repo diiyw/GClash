@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"gclash/core"
+	"gclash/internal/locale"
 
 	"github.com/onix-engine/onix/systray"
 )
@@ -27,6 +28,10 @@ func (d *desktopApp) menu(open bool) []systray.Item {
 	// The tray opens before the first window starts the engine.
 	if s := d.session; s != nil {
 		revision := s.Engine.ConfigRevision()
+		options := s.Store.SettingsSnapshot().Desktop
+		if options.TraySpeed {
+			items = append(items[:1], systray.Item{Label: d.speedLabel(), Disabled: true}, systray.Item{Separator: true})
+		}
 		state := s.Store.NodeSnapshot()
 		view := state.ProxyView(s.Engine.LiveProxies())
 		groups := view.TrayGroups()
@@ -38,12 +43,40 @@ func (d *desktopApp) menu(open bool) []systray.Item {
 			systray.Item{Label: "代理模式", Submenu: d.modeMenu(state.Settings.Mode)},
 			systray.Item{Label: "切换节点", Disabled: len(groups) == 0, Submenu: d.nodeMenu(groups, view.ByName, revision)},
 		)
+		var profiles []systray.Item
+		for _, sub := range state.Subscriptions {
+			profiles = append(profiles, systray.Item{Label: core.SubscriptionLabel(sub), Checked: sub.Enabled, Action: func() {
+				if s.Engine.ConfigRevision() != revision {
+					d.updateMenu()
+					return
+				}
+				d.trayResult(s.Engine.UpdateConfig(func(draft *core.Store) error { return draft.SetSubscriptionEnabled(sub.ID, !sub.Enabled) }))
+			}})
+		}
+		items = append(items,
+			systray.Item{Label: "TUN", Checked: s.Engine.Snapshot().Tun, Action: func() { d.trayResult(s.Engine.SetTun(!s.Engine.Snapshot().Tun)) }},
+			systray.Item{Label: "订阅", Disabled: len(profiles) == 0, Submenu: profiles},
+			systray.Item{Label: "复制代理环境变量", Action: func() { d.trayResult(copyProxyEnvironment(s.Store.SettingsSnapshot())) }},
+			systray.Item{Label: "重启内核", Action: func() { d.trayResult(s.Engine.RestartCore()) }},
+			systray.Item{Label: "重启 GClash", Action: func() { d.restart = true; d.tray.Quit() }},
+		)
 		if s.TrayError != "" {
 			items = append(items, systray.Item{Label: s.TrayError, Disabled: true})
 		}
 		items = append(items, systray.Item{Separator: true})
 	}
-	return append(items, systray.Item{Label: "退出 GClash", Action: d.tray.Quit})
+	items = append(items, systray.Item{Label: "退出 GClash", Action: d.tray.Quit})
+	if d.session != nil && d.session.Store.SettingsSnapshot().Desktop.Language == "en" {
+		for i := range items {
+			items[i].Label = locale.English(items[i].Label)
+			if items[i].Label == "Mode" {
+				for j := range items[i].Submenu {
+					items[i].Submenu[j].Label = locale.English(items[i].Submenu[j].Label)
+				}
+			}
+		}
+	}
+	return items
 }
 
 func (d *desktopApp) modeMenu(current core.Mode) []systray.Item {
@@ -112,6 +145,7 @@ func (d *desktopApp) updateMenu() {
 		return
 	}
 	d.menuRevision = d.session.Engine.RoutingRevision()
+	d.options = d.session.Store.SettingsSnapshot().Desktop
 	if err := d.tray.SetMenu(d.menu(d.window != nil)); err != nil {
 		log.Printf("更新托盘菜单失败：%v", err)
 	}

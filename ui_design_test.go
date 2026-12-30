@@ -16,6 +16,7 @@ import (
 	"github.com/onix-engine/onix/ecs"
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/project"
+	"github.com/onix-engine/onix/project/compiler"
 	"github.com/onix-engine/onix/scene"
 	onixtext "github.com/onix-engine/onix/text"
 	htmlui "github.com/onix-engine/onix/ui/html"
@@ -51,7 +52,7 @@ func TestWindowTitlebar(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
 	world, page, rt := openUI(t)
-	plan, err := project.CompileProject(os.DirFS("."), ".")
+	plan, err := compiler.CompileProject(os.DirFS("."), ".")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +578,7 @@ func TestTrafficTableLayoutAndScrolling(t *testing.T) {
 // Runtime src changes are invisible to the release asset collector. Declare
 // both states so navigation and node group controls work in packaged builds.
 func TestDynamicIconsDeclaredForPackaging(t *testing.T) {
-	plan, err := project.CompileProject(os.DirFS("."), ".")
+	plan, err := compiler.CompileProject(os.DirFS("."), ".")
 	if err != nil {
 		t.Fatal(err)
 	}

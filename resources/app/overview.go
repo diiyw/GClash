@@ -82,7 +82,7 @@ func onOff(value bool) string {
 func (m *Mod) renderTakeover(key string, on bool) {
 	m.renderSwitch("toggle-"+key, on)
 	label, _ := m.document.FindByID(key + "-state")
-	label.SetText("已" + onOff(on))
+	label.SetText(m.tr("已" + onOff(on)))
 	option, _ := m.document.FindByID(key + "-option")
 	if on {
 		option.SetAttribute("data-on", "")

@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -106,8 +107,9 @@ func (m *Mod) renderTrafficRows(dataChanged bool) {
 			table.rows = append(table.rows, row)
 		}
 	}
+	cols := columns(m.settings.Desktop)
 	for i, record := range visibleRecords {
-		table.rows[i].update(record)
+		table.rows[i].update(record, cols, m.tr)
 	}
 }
 
@@ -137,20 +139,62 @@ func chainLabel(chain []string) string {
 	return label.String()
 }
 
-func (row *trafficRow) update(conn core.ConnectionRecord) {
+var columnKeys = []string{"address", "process", "path", "chain", "source", "network", "rule", "start", "ip", "inbound", "off"}
+var columnNames = map[string]string{"off": "隐藏", "address": "目标地址", "process": "进程", "path": "进程路径", "chain": "代理链路", "source": "来源", "network": "协议", "rule": "规则", "start": "开始时间", "ip": "目标 IP", "inbound": "入站"}
+
+func columns(d core.DesktopOptions) [4]string {
+	cols := [4]string{"address", "chain", "rule", "start"}
+	for i, key := range d.Columns {
+		if slices.Contains(columnKeys, key) {
+			cols[i] = key
+		}
+	}
+	return cols
+}
+
+func columnText(c core.ConnectionRecord, key string) string {
+	switch key {
+	case "address":
+		return c.Address
+	case "process":
+		return c.Process
+	case "path":
+		return c.ProcessPath
+	case "chain":
+		return chainLabel(c.Chains)
+	case "source":
+		return c.Source
+	case "network":
+		return c.Network
+	case "rule":
+		return c.Rule
+	case "start":
+		return c.Start.Format("15:04:05")
+	case "ip":
+		return c.Destination
+	case "inbound":
+		return c.Inbound
+	}
+	return ""
+}
+
+func (row *trafficRow) update(conn core.ConnectionRecord, cols [4]string, tr func(string) string) {
 	if conn.Closed {
 		row.root.SetAttribute("class", "closed")
-		row.state.SetText("已结束")
+		row.state.SetText(tr("已结束"))
 		row.state.SetAttribute("title", "结束于 "+conn.End.Format("15:04:05"))
 	} else {
 		row.root.RemoveAttribute("class")
-		row.state.SetText("活动")
+		row.state.SetText(tr("活动"))
 		row.state.RemoveAttribute("title")
 	}
 	row.close.SetHidden(conn.Closed)
+	for j, i := range [...]int{0, 1, 2, 5} {
+		row.cells[i].SetHidden(cols[j] == "off")
+	}
 	for i, text := range [...]string{
-		conn.Address, chainLabel(conn.Chains), conn.Rule,
-		formatRate(conn.UploadRate) + "/s", formatRate(conn.DownloadRate) + "/s", conn.Start.Format("15:04:05"),
+		columnText(conn, cols[0]), columnText(conn, cols[1]), columnText(conn, cols[2]),
+		formatRate(conn.UploadRate) + "/s", formatRate(conn.DownloadRate) + "/s", columnText(conn, cols[3]),
 	} {
 		row.cells[i].SetText(emoji.Display(text))
 		row.cells[i].SetAttribute("title", text)

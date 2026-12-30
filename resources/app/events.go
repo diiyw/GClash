@@ -9,6 +9,18 @@ import (
 )
 
 func (m *Mod) onClick(id string) error {
+	if m.tools.page != "" {
+		m.toolClick(id)
+		return nil
+	}
+	if page, ok := strings.CutPrefix(id, "open-"); ok && toolTitles[page] != "" {
+		m.openTool(page)
+		return nil
+	}
+	if m.profile.mode != "" {
+		m.profileClick(id)
+		return nil
+	}
 	if m.groupTools.name != "" {
 		m.onGroupToolsClick(id)
 		return nil
@@ -133,12 +145,21 @@ func (m *Mod) onClick(id string) error {
 	case "node-import-open":
 		m.setNodeImportOpen(true)
 		return nil
+	case "network-override":
+		m.openProfile("override", "", nil)
+		return nil
+	case "sub-local":
+		m.openProfile("local", "", nil)
+		return nil
+	case "sub-advanced":
+		m.openProfile("remote", "", nil)
+		return nil
 	case "sub-add":
 		m.addSubscription()
 	case "sub-refresh-all":
 		m.refreshAll()
 	case "rule-add":
-		m.openRuleDialog()
+		m.openRuleDialog(-1, "DOMAIN-SUFFIX", "")
 	case "rule-sources-toggle":
 		panel, _ := m.document.FindByID("rule-sources")
 		toggle, _ := m.document.FindByID(id)
@@ -179,6 +200,9 @@ func (m *Mod) onClick(id string) error {
 	case "traffic-pause":
 		m.trafficPaused = !m.trafficPaused
 		m.renderTraffic()
+	case "traffic-add-rule":
+		m.hideControl("traffic-dialog", true)
+		m.openRuleDialog(-1, m.connectionKind, m.connectionValue)
 	case "traffic-dialog-close":
 		if dialog, ok := m.document.FindByID("traffic-dialog"); ok {
 			dialog.SetHidden(true)
@@ -362,6 +386,10 @@ func (m *Mod) onRowClick(id string) bool {
 		}
 	case id == "node-toggle-all":
 		m.toggleAllGroups()
+	case strings.HasPrefix(id, "sub-edit-"):
+		m.editSubscription(indexSuffix(id, "sub-edit-"), false)
+	case strings.HasPrefix(id, "sub-override-"):
+		m.editSubscription(indexSuffix(id, "sub-override-"), true)
 	case strings.HasPrefix(id, "sub-refresh-"):
 		m.refreshSubscription(indexSuffix(id, "sub-refresh-"))
 	case strings.HasPrefix(id, "sub-del-"):
@@ -380,8 +408,8 @@ func (m *Mod) onRowClick(id string) bool {
 		m.refreshRuleSource(indexSuffix(id, "rule-source-refresh-"))
 	case strings.HasPrefix(id, "extrarule-del-"):
 		m.deleteExtraRule(indexSuffix(id, "extrarule-del-"))
-	case id == "rule-menu-delete":
-		m.deleteRuleFromMenu()
+	case strings.HasPrefix(id, "rule-menu-"):
+		m.ruleMenuAction(id)
 	default:
 		return false
 	}
@@ -397,6 +425,23 @@ func indexSuffix(id, prefix string) int {
 }
 
 func (m *Mod) onChange(id, value string) {
+	if m.tools.page != "" {
+		m.tools.confirm = ""
+		m.tools.fields[id] = value
+		if id == "dav-url" || id == "dav-user" {
+			m.toolChoices("dav-files", nil, nil, "")
+		}
+		if id == "provider-choice" {
+			m.showProvider()
+		}
+		return
+	}
+	if m.profile.mode != "" {
+		if _, ok := m.profile.fields[id]; ok {
+			m.profile.fields[id] = value
+		}
+		return
+	}
 	if m.groupTools.name != "" {
 		switch id {
 		case "group-filter":
@@ -461,6 +506,8 @@ func (m *Mod) onChange(id, value string) {
 		m.draftRuleType = value
 	case "rule-policy":
 		m.draftRulePolicy = value
+	case "rule-position":
+		m.rulePosition = value
 	case "rule-content":
 		m.ruleContentDraft = value
 	case "rule-source-url":

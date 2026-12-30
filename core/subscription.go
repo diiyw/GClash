@@ -1,8 +1,10 @@
 package core
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -39,26 +41,46 @@ type parsedSubscription struct {
 	rules          []string
 	ruleProviders  map[string]ruleProvider
 	proxyProviders proxyProviders
+	options        map[string]any
+	subRules       map[string][]string
 }
 
 // parseProxyDocument reads the proxies and the routing configuration they use.
 func parseProxyDocument(body []byte) (parsedSubscription, error) {
 	var document struct {
-		Proxies        []map[string]any `yaml:"proxies"`
-		ProxyGroups    []map[string]any `yaml:"proxy-groups"`
-		Rules          []string         `yaml:"rules"`
-		ProxyProviders proxyProviders   `yaml:"proxy-providers"`
-		RuleProviders  yaml.Node        `yaml:"rule-providers"`
+		Proxies        []map[string]any    `yaml:"proxies"`
+		ProxyGroups    []map[string]any    `yaml:"proxy-groups"`
+		Rules          []string            `yaml:"rules"`
+		ProxyProviders proxyProviders      `yaml:"proxy-providers"`
+		RuleProviders  yaml.Node           `yaml:"rule-providers"`
+		SubRules       map[string][]string `yaml:"sub-rules"`
 	}
-	if err := yaml.Unmarshal(body, &document); err != nil {
+	var root yaml.Node
+	decoder := yaml.NewDecoder(bytes.NewReader(body))
+	if err := decoder.Decode(&root); err != nil {
 		return parsedSubscription{}, fmt.Errorf("gclash: subscription yaml: %w", err)
 	}
+	if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
+		return parsedSubscription{}, fmt.Errorf("订阅只允许一个 YAML 文档")
+	}
+	preserveShortIDs(&root)
+	if err := root.Decode(&document); err != nil {
+		return parsedSubscription{}, fmt.Errorf("gclash: subscription yaml: %w", err)
+	}
+	seen := make(map[string]bool)
 	nodes := make([]Node, 0, len(document.Proxies))
 	for index, entry := range document.Proxies {
 		node, err := nodeFromMapping(entry)
 		if err != nil {
 			return parsedSubscription{}, fmt.Errorf("gclash: proxy %d: %w", index, err)
 		}
+		if node.Name == "" || seen[node.Name] {
+			return parsedSubscription{}, fmt.Errorf("订阅节点 %d 名称为空或重复：%q", index+1, node.Name)
+		}
+		if node.Server == "" && node.Type != "direct" && node.Type != "reject" && node.Type != "dns" && node.Type != "wireguard" {
+			return parsedSubscription{}, fmt.Errorf("订阅节点 %q 缺少服务器地址", node.Name)
+		}
+		seen[node.Name] = true
 		nodes = append(nodes, node)
 	}
 	groups := make([]Group, 0, len(document.ProxyGroups))
@@ -67,10 +89,14 @@ func parseProxyDocument(body []byte) (parsedSubscription, error) {
 		if err != nil {
 			return parsedSubscription{}, fmt.Errorf("gclash: proxy group %d: %w", index, err)
 		}
+		if seen[group.Name] {
+			return parsedSubscription{}, fmt.Errorf("订阅中的分组名称重复：%q", group.Name)
+		}
+		seen[group.Name] = true
 		groups = append(groups, group)
 	}
 	providers := document.ProxyProviders.usable()
-	if len(nodes) == 0 && (len(providers) == 0 || len(groups) == 0) {
+	if len(nodes) == 0 && len(providers) == 0 {
 		return parsedSubscription{}, fmt.Errorf("gclash: subscription contains no proxies")
 	}
 	// YAML already decoded the list. Only multiline scalars need splitting.
@@ -81,13 +107,24 @@ func parseProxyDocument(body []byte) (parsedSubscription, error) {
 			break
 		}
 	}
-	rules, err := normalizeRules(entries, groups)
+	var rules []string
+	var err error
+	if len(entries) != 0 {
+		if rules, err = normalizeRules(entries, groups); err != nil {
+			return parsedSubscription{}, fmt.Errorf("订阅规则错误：%w", err)
+		}
+	}
+	for name, list := range document.SubRules {
+		if document.SubRules[name], err = normalizeRules(list, groups); err != nil {
+			return parsedSubscription{}, fmt.Errorf("子规则 %s：%w", name, err)
+		}
+	}
+	options, err := profileOptions(&root)
 	if err != nil {
-		// A bad rule in the document must not take the whole subscription
-		// down: the nodes are still usable, the rules are simply skipped.
-		rules = nil
+		return parsedSubscription{}, err
 	}
 	return parsedSubscription{
+		options: options, subRules: document.SubRules,
 		nodes: nodes, groups: groups, rules: rules,
 		ruleProviders:  parseSubscriptionRuleProviders(document.RuleProviders),
 		proxyProviders: providers,
@@ -218,5 +255,17 @@ func normalizeYAML(value any) any {
 		return out
 	default:
 		return value
+	}
+}
+
+// Resolve scalar types before decoding any maps. Walking Content (not Alias)
+// visits anchored mappings once without following recursive aliases.
+func preserveShortIDs(node *yaml.Node) {
+	for i, child := range node.Content {
+		if node.Kind == yaml.MappingNode && i%2 == 1 && node.Content[i-1].Value == "short-id" &&
+			child.Kind == yaml.ScalarNode && (child.Tag == "!!float" || child.Tag == "!!int") {
+			child.Tag = "!!str"
+		}
+		preserveShortIDs(child)
 	}
 }

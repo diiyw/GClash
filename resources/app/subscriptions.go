@@ -28,8 +28,7 @@ func (m *Mod) addSubscription() {
 		return
 	}
 	// The label starts as the file name in the URL and switches to the one the
-	// server reports once the first download finishes; a subscription has no
-	// separate name field any more.
+	// server reports once the first download finishes.
 	sub := core.Subscription{Name: core.SubscriptionName(url), URL: url, Enabled: true, Interval: 24}
 	if _, err := m.store.AddSubscription(sub); err != nil {
 		m.setStatus("添加订阅失败：" + err.Error())
@@ -50,10 +49,18 @@ func (m *Mod) refreshAll() {
 		m.setStatus("还没有订阅")
 		return
 	}
+	count := 0
 	for _, sub := range subs {
-		m.startRefresh(sub)
+		if sub.URL != "" {
+			m.startRefresh(sub)
+			count++
+		}
 	}
-	m.setStatus(fmt.Sprintf("正在更新 %d 个订阅…", len(subs)))
+	if count == 0 {
+		m.setStatus("没有远程订阅")
+		return
+	}
+	m.setStatus(fmt.Sprintf("正在更新 %d 个订阅…", count))
 }
 
 func (m *Mod) refreshSubscription(index int) {
@@ -81,7 +88,7 @@ func refreshedSubscription(store *core.Store, id string, fallback core.Subscript
 // startRefresh runs one subscription download off the render loop.
 func (m *Mod) startRefresh(sub core.Subscription) {
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*sub.FetchTimeout())
 		defer cancel()
 		nodes, err := m.engine.RefreshSubscription(ctx, sub.ID)
 		select {
@@ -98,12 +105,11 @@ func (m *Mod) toggleSubscription(index int) {
 	}
 	sub := state.Subscriptions[index]
 	sub.Enabled = !sub.Enabled
-	if err := m.store.SetSubscriptionEnabled(sub.ID, sub.Enabled); err != nil {
+	if err := m.engine.UpdateConfig(func(draft *core.Store) error { return draft.SetSubscriptionEnabled(sub.ID, sub.Enabled) }); err != nil {
 		m.setStatus(err.Error())
 		return
 	}
 	m.syncProfileRoot()
-	applyErr := m.engine.Apply()
 	// Update the mounted cards so the clicked thumb retains its position
 	// and a change of active node also updates the other card's highlight.
 	state = m.store.NodeSnapshot()
@@ -116,10 +122,7 @@ func (m *Mod) toggleSubscription(index int) {
 	if toggle, ok := m.document.FindByID("sub-toggle-" + strconv.Itoa(index)); ok {
 		setSubscriptionSwitch(toggle, sub.Enabled)
 	}
-	if applyErr != nil {
-		m.setStatus("订阅状态已保存，但应用失败：" + applyErr.Error())
-		return
-	}
+
 	m.setStatus("订阅 " + subDisplayName(sub) + " 已" + onOff(sub.Enabled))
 }
 
@@ -129,21 +132,16 @@ func (m *Mod) deleteSubscription(index int) {
 		return
 	}
 	sub := subs[index]
-	if err := m.store.DeleteSubscription(sub.ID); err != nil {
+	if err := m.engine.UpdateConfig(func(draft *core.Store) error { return draft.DeleteSubscription(sub.ID) }); err != nil {
 		m.setStatus(err.Error())
 		return
 	}
 	m.syncProfileRoot()
-	if err := m.engine.Apply(); err != nil {
-		m.setStatus(err.Error())
-		return
-	}
+
 	m.setStatus("已删除订阅 " + sub.Name)
 }
 
-// subDisplayName is the label a subscription shows: the downloaded file name,
-// falling back to the name derived from the URL. A long URL never stands in for
-// a label.
+// A custom label wins over the name derived from the URL.
 func subDisplayName(sub core.Subscription) string {
 	if name := strings.TrimSpace(sub.Name); name != "" {
 		return name
@@ -207,21 +205,25 @@ func (m *Mod) subscriptionRow(index int, sub core.Subscription, activeID string)
 	displayName := subDisplayName(sub)
 	name.SetText(emoji.Display(displayName))
 	name.SetAttribute("title", displayName)
-	summary := fmt.Sprintf("%d 个节点", sub.NodeCount)
+	summary := fmt.Sprintf(m.tr("%d 个节点"), sub.NodeCount)
 	if len(sub.Groups) > 0 {
-		summary += fmt.Sprintf(" · %d 个策略组", len(sub.Groups))
+		summary += fmt.Sprintf(m.tr(" · %d 个策略组"), len(sub.Groups))
 	}
 	count.SetText(summary)
 
 	switch {
 	case sub.LastError != "":
-		state.SetText("更新失败")
+		state.SetText(m.tr("更新失败"))
 		state.SetAttribute("class", "sub-alert")
 		state.SetAttribute("title", sub.LastError)
 	case sub.UpdatedAt.IsZero():
-		state.SetText("待更新")
+		state.SetText(m.tr("待更新"))
 	default:
-		state.SetText(timeAgo(sub.UpdatedAt) + "更新")
+		if m.settings.Desktop.Language == "en" {
+			state.SetText(sub.UpdatedAt.Local().Format("2006-01-02 15:04"))
+		} else {
+			state.SetText(timeAgo(sub.UpdatedAt) + "更新")
+		}
 	}
 	card.SetAttribute("class", subscriptionCardClass(sub, activeID))
 
@@ -232,8 +234,24 @@ func (m *Mod) subscriptionRow(index int, sub core.Subscription, activeID string)
 	toggle.SetAttribute("id", "sub-toggle-"+suffix)
 	refresh.SetAttribute("id", "sub-refresh-"+suffix)
 	remove.SetAttribute("id", "sub-del-"+suffix)
+	for _, action := range []string{"edit", "override"} {
+		btn, _ := card.FindByID("row-" + action)
+		if action == "edit" {
+			btn.SetText(m.tr("编辑"))
+		} else {
+			btn.SetText(m.tr("覆写"))
+		}
+		btn.SetAttribute("id", "sub-"+action+"-"+suffix)
+	}
+	if sub.URL == "" {
+		refresh.SetHidden(true)
+		state.SetText(m.tr("本地 YAML"))
+	}
+	if sub.Description != "" {
+		name.SetAttribute("title", displayName+" · "+sub.Description)
+	}
 	m.subscriptionRefreshButtons[sub.ID] = subscriptionRefreshButton{button: refresh, icon: refreshIcon}
-	renderSubscriptionPlan(card, sub)
+	m.renderSubscriptionPlan(card, sub)
 	releaseIDs(name, count, state, refreshIcon)
 	return card
 }
@@ -302,9 +320,9 @@ func timeAgo(stamp time.Time) string {
 	}
 }
 
-func renderSubscriptionPlan(card module.HTMLNode, sub core.Subscription) {
+func (m *Mod) renderSubscriptionPlan(card module.HTMLNode, sub core.Subscription) {
 	remaining, _ := card.FindByID("row-remaining")
-	remaining.SetText("套餐流量")
+	remaining.SetText(m.tr("套餐流量"))
 	quota, _ := card.FindByID("row-quota")
 	track, _ := card.FindByID("row-track")
 	fill, _ := card.FindByID("row-plan")
@@ -314,8 +332,8 @@ func renderSubscriptionPlan(card module.HTMLNode, sub core.Subscription) {
 	track.SetHidden(sub.TrafficTotal <= 0)
 	switch {
 	case sub.TrafficTotal > 0:
-		remaining.SetText("剩余 " + formatQuotaBytes(max(0, sub.TrafficTotal-used)))
-		detail := "已用 " + formatQuotaBytes(used) + " / " + formatQuotaBytes(sub.TrafficTotal)
+		remaining.SetText(m.tr("剩余") + " " + formatQuotaBytes(max(0, sub.TrafficTotal-used)))
+		detail := m.tr("已用") + " " + formatQuotaBytes(used) + " / " + formatQuotaBytes(sub.TrafficTotal)
 		quota.SetText(detail)
 		quota.SetAttribute("title", "套餐流量 "+detail)
 		percent := int(max(0, min(100, 100*float64(used)/float64(sub.TrafficTotal))))
@@ -326,19 +344,19 @@ func renderSubscriptionPlan(card module.HTMLNode, sub core.Subscription) {
 			fill.SetAttribute("class", "warn")
 		}
 	case used > 0:
-		quota.SetText("已用 " + formatQuotaBytes(used))
+		quota.SetText(m.tr("已用") + " " + formatQuotaBytes(used))
 	default:
-		quota.SetText("未提供")
+		quota.SetText(m.tr("未提供"))
 	}
 
 	switch {
 	case sub.ExpireAt.IsZero():
-		expiry.SetText("到期日未提供")
+		expiry.SetText(m.tr("到期日未提供"))
 	case sub.ExpireAt.Before(time.Now()):
-		expiry.SetText(sub.ExpireAt.Format("2006-01-02") + " 已过期")
+		expiry.SetText(sub.ExpireAt.Format("2006-01-02") + " " + m.tr("已过期"))
 		expiry.SetAttribute("class", "sub-expiry sub-alert")
 	default:
-		expiry.SetText("到期日  " + sub.ExpireAt.Format("2006-01-02"))
+		expiry.SetText(m.tr("到期日") + "  " + sub.ExpireAt.Format("2006-01-02"))
 	}
 	releaseIDs(remaining, quota, track, fill, expiry)
 }

@@ -384,7 +384,7 @@ func TestShutdownCancelsReloadAndPreventsRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := filepath.Join(store.Dir(), "fake-core")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n[ \"$1\" = -t ] && exit 0\nexec sleep 60\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	reloading := make(chan struct{})

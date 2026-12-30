@@ -7,7 +7,7 @@ import (
 )
 
 // GClash can merge multiple subscriptions. Their ordered IDs identify the
-// active profile because order determines which duplicate group and MATCH win.
+// active profile because order determines group aliases and the first effective MATCH.
 // The active choices stay in Settings for compatibility with existing stores.
 type profileChoices struct {
 	IDs      []string          `json:"ids"`

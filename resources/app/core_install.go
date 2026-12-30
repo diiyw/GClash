@@ -143,7 +143,11 @@ func (m *Mod) renderCoreVersion() {
 		version = live
 	}
 	if node, ok := m.document.FindByID("core-version"); ok {
-		node.SetText(core.Banner(version))
+		if m.settings.Desktop.Language == "en" && version != "" {
+			node.SetText("MIHOMO " + version)
+		} else {
+			node.SetText(m.tr(core.Banner(version)))
+		}
 	}
 }
 

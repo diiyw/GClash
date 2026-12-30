@@ -18,13 +18,14 @@ import (
 var current *Session
 
 type Session struct {
-	Store           *core.Store
-	Engine          *core.Engine
-	ctx             context.Context
-	cancel          context.CancelFunc
-	Quit            func()
-	MinimizeOnClose bool
-	detached        atomic.Bool
+	ConfigureHotkeys func(bool) error
+	Store            *core.Store
+	Engine           *core.Engine
+	ctx              context.Context
+	cancel           context.CancelFunc
+	Quit             func()
+	MinimizeOnClose  bool
+	detached         atomic.Bool
 
 	// Tray actions and window updates both run on the Onix UI thread.
 	TrayChanged bool
@@ -50,10 +51,29 @@ func Attach() (*Session, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Session{
+	s := &Session{
 		Store: store, Engine: core.NewEngine(store), ctx: ctx, cancel: cancel,
 		InstallResults: make(chan InstallResult, 1), FetchResults: make(chan FetchResult, 8),
-	}, nil
+	}
+	go s.maintain()
+	return s, nil
+}
+
+func (s *Session) maintain() {
+	guard := time.NewTicker(10 * time.Second)
+	defer guard.Stop()
+	backup := time.NewTicker(5 * time.Minute)
+	defer backup.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-guard.C:
+			s.Engine.GuardSystemProxy()
+		case now := <-backup.C:
+			go s.Engine.BackupIfDue(s.ctx, now)
+		}
+	}
 }
 
 // Start binds successive windows to the same engine on the UI thread.

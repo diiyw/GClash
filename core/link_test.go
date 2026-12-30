@@ -28,13 +28,13 @@ func TestParseShadowsocksLink(t *testing.T) {
 	}
 }
 
-func TestParseVmessLinkOffersSubscriptionAdvice(t *testing.T) {
+func TestParseVmessLinkRejectsMissingID(t *testing.T) {
 	body := base64.StdEncoding.EncodeToString([]byte(`{"v":"2","ps":"日本","add":"j.example.com","port":"443"}`))
 	_, err := ParseLink("vmess://" + body)
 	if err == nil {
-		t.Fatal("vmess links are not parsed locally yet")
+		t.Fatal("accepted a VMess link without an id")
 	}
-	if !strings.Contains(err.Error(), "subscription") {
+	if !strings.Contains(err.Error(), "id") {
 		t.Fatalf("unexpected error %v", err)
 	}
 }

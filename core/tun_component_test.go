@@ -40,7 +40,10 @@ func componentEngine(t *testing.T, f *fakeComponent, requested bool) *Engine {
 	}
 	binary := filepath.Join(store.Dir(), "fake-core")
 	script := `#!/bin/sh
-if grep -q 'file-descriptor: 3' "$4"; then
+[ "$1" = -t ] && exit 0
+# The external stub can report ready before this script gets scheduled.
+# The validated file may already have been renamed into place.
+if grep -q 'file-descriptor: 3' "$4" 2>/dev/null || { [ ! -f "$4" ] && grep -q 'file-descriptor: 3' "$2/config.yaml"; }; then
     cat <&3 > "$2/inherited"
 fi
 exec sleep 60

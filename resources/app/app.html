@@ -267,6 +267,12 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 .node-heading { flex: 1; min-width: 0; }
 #node-count { flex-shrink: 0; white-space: nowrap; }
 #node-status { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#profile-dialog .network-dialog { width: 594px; height: 520px; }
+#profile-dialog textarea { height: 252px; overflow: hidden; }
+#profile-dialog .status-line, #rule-dialog-status { min-width: 0; overflow-wrap: anywhere; }
+#profile-status { max-height: 66px; overflow-y: auto; }
+#profile-remote { display: flex; flex-direction: column; gap: 12px; }
+.sub-card .sub-action { font-size: 12px; padding: 4px 6px; }
 #node-import-dialog .dialog { width: 520px; }
 #node-input { height: 112px; }
 #node-import-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -740,6 +746,23 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 @media (max-height: 400px) {
   #core-version { display: none; }
 }
+
+#tools-dialog .network-dialog { width: 634px; height: 556px; }
+#tools-dialog .status-line { overflow-wrap: anywhere; }
+#tools-status { max-height: 70px; overflow-y: auto; }
+#tools-dialog .tool-section { display: flex; flex-direction: column; gap: 12px; }
+#tools-dialog .tool-section > * { flex-shrink: 0; }
+#tools-dialog select { min-width: 0; }
+#tools-dialog .row > select { flex: 1; }
+.tool-output { height: 295px; overflow: hidden; }
+#net-pac-script { height: 142px; overflow: hidden; }
+#chain-list { display: flex; flex-direction: column; gap: 6px; }
+.chain-step { padding: 6px 10px; border: 1px solid #869bb7; border-radius: 8px; }
+.chain-step .chain-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.accent-jade .primary, .accent-jade .nav.active, .accent-jade .switch[aria-checked=true] { background: #087666; color: #ffffff; }
+.accent-violet .primary, .accent-violet .nav.active, .accent-violet .switch[aria-checked=true] { background: #7042bd; color: #ffffff; }
+.accent-jade .pill.active { color: #056655; background: #d6f7ed; }
+.accent-violet .pill.active { color: #6334af; background: #efe6ff; }
 </style>
 </head>
 <body>
@@ -758,20 +781,20 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       <div><b>GClash</b></div>
     </div>
     <nav aria-label="主导航">
-      <button id="nav-overview" class="nav active"><img id="nav-overview-icon" class="nav-icon" alt="" src="icons/nav-overview-active-light.svg"><span class="nav-label">总览</span></button>
-      <button id="nav-subs" class="nav"><img id="nav-subs-icon" class="nav-icon" alt="" src="icons/nav-subs.svg"><span class="nav-label">订阅</span></button>
-      <button id="nav-nodes" class="nav"><img id="nav-nodes-icon" class="nav-icon" alt="" src="icons/nav-nodes.svg"><span class="nav-label">节点</span></button>
-      <button id="nav-rules" class="nav"><img id="nav-rules-icon" class="nav-icon" alt="" src="icons/nav-rules.svg"><span class="nav-label">规则</span></button>
+      <button id="nav-overview" class="nav active"><img id="nav-overview-icon" class="nav-icon" alt="" src="icons/nav-overview-active-light.svg"><span class="nav-label" id="lang-0">总览</span></button>
+      <button id="nav-subs" class="nav"><img id="nav-subs-icon" class="nav-icon" alt="" src="icons/nav-subs.svg"><span class="nav-label" id="lang-1">订阅</span></button>
+      <button id="nav-nodes" class="nav"><img id="nav-nodes-icon" class="nav-icon" alt="" src="icons/nav-nodes.svg"><span class="nav-label" id="lang-2">节点</span></button>
+      <button id="nav-rules" class="nav"><img id="nav-rules-icon" class="nav-icon" alt="" src="icons/nav-rules.svg"><span class="nav-label" id="lang-3">规则</span></button>
       <div class="nav-divider" aria-hidden="true"></div>
-      <button id="nav-traffic" class="nav"><img id="nav-traffic-icon" class="nav-icon" alt="" src="icons/nav-traffic.svg"><span class="nav-label">网络</span></button>
-      <button id="nav-logs" class="nav"><img id="nav-logs-icon" class="nav-icon" alt="" src="icons/nav-logs.svg"><span class="nav-label">日志</span></button>
-      <button id="nav-settings" class="nav"><img id="nav-settings-icon" class="nav-icon" alt="" src="icons/nav-settings.svg"><span class="nav-label">设置</span></button>
+      <button id="nav-traffic" class="nav"><img id="nav-traffic-icon" class="nav-icon" alt="" src="icons/nav-traffic.svg"><span class="nav-label" id="lang-4">网络</span></button>
+      <button id="nav-logs" class="nav"><img id="nav-logs-icon" class="nav-icon" alt="" src="icons/nav-logs.svg"><span class="nav-label" id="lang-5">日志</span></button>
+      <button id="nav-settings" class="nav"><img id="nav-settings-icon" class="nav-icon" alt="" src="icons/nav-settings.svg"><span class="nav-label" id="lang-6">设置</span></button>
     </nav>
     <div class="side-bottom">
       <div class="side-foot">
         <div id="net-stats" hidden>
-          <div class="row"><span class="reading-label down">↓ 下载</span><span id="down-rate" class="side-value">0.0 kB/s</span></div>
-          <div class="row"><span class="reading-label up">↑ 上传</span><span id="up-rate" class="side-value">0.0 kB/s</span></div>
+          <div class="row"><span class="reading-label down" id="lang-7">↓ 下载</span><span id="down-rate" class="side-value">0.0 kB/s</span></div>
+          <div class="row"><span class="reading-label up" id="lang-8">↑ 上传</span><span id="up-rate" class="side-value">0.0 kB/s</span></div>
         </div>
         <div class="row"><span id="status-dot" class="dot"></span><span id="status-text">未启动</span><span id="mem-value" class="side-value" title="内核内存占用">-</span></div>
       </div>
@@ -796,8 +819,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <!-- overview -->
     <section id="view-overview" class="view">
       <div class="view-head overview-head">
-        <h1>连接总览</h1>
-        <div class="row"><span class="mode-label">代理模式</span>
+        <h1 id="lang-12">连接总览</h1>
+        <div class="row"><button id="open-checks" class="ghost">出口与解锁</button><span class="mode-label" id="lang-14">代理模式</span>
           <div class="pills">
             <button id="mode-rule" class="pill">规则</button>
             <button id="mode-global" class="pill">全局</button>
@@ -812,7 +835,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
             <span class="takeover-icon"><img src="icons/sysproxy.svg" alt=""></span>
             <div class="takeover-body">
               <div class="row">
-                <span class="switch-label">系统代理</span><span id="sysproxy-state" class="takeover-state">已关闭</span><span class="spacer"></span>
+                <span class="switch-label" id="lang-18">系统代理</span><span id="sysproxy-state" class="takeover-state">已关闭</span><span class="spacer"></span>
                 <button class="icon-btn takeover-settings" id="open-sysproxy-settings" aria-label="系统代理设置" title="系统代理设置"><img src="icons/takeover-settings.svg" alt=""></button>
                 <button class="switch" role="switch" id="toggle-sysproxy" aria-label="系统代理"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
               </div>
@@ -823,12 +846,12 @@ input::placeholder, textarea::placeholder { color: #677a91; }
             <span class="takeover-icon"><img src="icons/tun.svg" alt=""></span>
             <div class="takeover-body">
               <div class="row">
-                <span class="switch-label">TUN 模式</span><span id="tun-state" class="takeover-state">已关闭</span><span class="spacer"></span>
+                <span class="switch-label" id="lang-20">TUN 模式</span><span id="tun-state" class="takeover-state">已关闭</span><span class="spacer"></span>
                 <button class="icon-btn takeover-settings" id="tun-component" aria-label="安装 TUN 组件" title="安装 TUN 组件" hidden><img id="tun-component-icon" src="icons/tun-install.svg" alt=""></button>
                 <button class="icon-btn takeover-settings" id="open-tun-settings" aria-label="TUN 设置" title="TUN 设置"><img src="icons/takeover-settings.svg" alt=""></button>
                 <button class="switch" role="switch" id="toggle-tun" aria-label="TUN 模式"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
               </div>
-              <div class="row tun-options"><span id="tun-hint" class="status-line">需要管理员权限</span><span class="spacer"></span><select id="tun-stack" aria-label="TUN 栈"><option value="mixed">Mixed 栈</option><option value="system">System 栈</option><option value="gvisor">gVisor 栈</option><option value="mips">MIPS 栈</option></select></div>
+              <div class="row tun-options"><span id="tun-hint" class="status-line">需要管理员权限</span><span class="spacer"></span><select id="tun-stack" aria-label="TUN 栈"><option value="mixed" id="lang-22">Mixed 栈</option><option value="system" id="lang-23">System 栈</option><option value="gvisor" id="lang-24">gVisor 栈</option><option value="mips" id="lang-25">MIPS 栈</option></select></div>
             </div>
           </div>
         </div>
@@ -839,7 +862,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
             <span id="overview-nodes-label" aria-live="polite"></span>
             <div class="overview-group-actions">
               <button class="group-action" id="overview-sort" aria-label="默认排序" title="默认排序"><img id="overview-sort-icon" src="icons/group-sort-default.svg" alt=""><span id="overview-sort-label">默认排序</span></button>
-              <button class="group-action" id="overview-ping" aria-label="测试 Ping 延迟" title="测试 Ping 延迟"><img src="icons/group-ping.svg" alt=""><span>测延迟</span></button>
+              <button class="group-action" id="overview-ping" aria-label="测试 Ping 延迟" title="测试 Ping 延迟"><img src="icons/group-ping.svg" alt=""><span id="lang-27">测延迟</span></button>
               <button class="group-action" id="overview-download" aria-label="测试下载速度" title="测试下载速度"><img id="overview-download-icon" src="icons/group-download.svg" alt=""><span id="overview-download-label">测下载</span></button>
             </div>
           </div>
@@ -852,26 +875,26 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       </div>
       <div id="overview-traffic" class="card trend-card">
         <div class="trend-summary">
-          <h2>实时流量</h2>
+          <h2 id="lang-30">实时流量</h2>
           <div class="trend-readings">
             <div class="trend-reading">
-              <div class="reading-label down">↓ 下载</div>
+              <div class="reading-label down" id="lang-31">↓ 下载</div>
               <div class="reading-value"><b id="overview-down">0.0</b><small id="overview-down-unit">kB/s</small></div>
             </div>
             <div class="trend-reading">
-              <div class="reading-label up">↑ 上传</div>
+              <div class="reading-label up" id="lang-32">↑ 上传</div>
               <div class="reading-value"><b id="overview-up">0.0</b><small id="overview-up-unit">kB/s</small></div>
             </div>
           </div>
-          <div class="trend-total"><span>累计</span><span id="total-traffic">↑ 0 B · ↓ 0 B</span></div>
+          <div class="trend-total"><span id="lang-33">累计</span><span id="total-traffic">↑ 0 B · ↓ 0 B</span></div>
         </div>
         <div class="trend-graph">
-          <div class="chart-scale"><span>最近 60 秒</span><span id="rate-chart-max"></span></div>
+          <div class="chart-scale"><span id="lang-34">最近 60 秒</span><span id="rate-chart-max"></span></div>
           <div id="rate-lines" class="chart-area">
             <i class="chart-midline"></i><img id="rate-curve" class="rate-curve" alt="最近 60 秒的上传与下载曲线" hidden>
             <span id="rate-empty" class="chart-placeholder">等待网络流量</span>
           </div>
-          <div class="chart-axis"><span>60 秒前</span><span>30 秒前</span><span>现在</span></div>
+          <div class="chart-axis"><span id="lang-36">60 秒前</span><span id="lang-37">30 秒前</span><span id="lang-38">现在</span></div>
         </div>
       </div>
     </section>
@@ -880,7 +903,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <section id="view-nodes" class="view" hidden>
       <div class="view-head">
         <div class="node-heading">
-          <h1>节点</h1>
+          <h1 id="lang-39">节点</h1>
           <div class="row sub"><span id="node-count">0 个节点</span><span id="node-status" role="status"></span></div>
         </div>
         <div class="row">
@@ -896,7 +919,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
             </button>
             <span id="node-test-hint" class="node-action-hint" aria-hidden="true">测试全部延迟</span>
           </div>
-          <button id="node-import-open" class="primary" aria-haspopup="dialog">添加节点</button>
+          <button id="open-providers" class="ghost">提供者</button><button id="open-chain" class="ghost">链式代理</button><button id="node-import-open" class="primary" aria-haspopup="dialog">添加节点</button>
         </div>
       </div>
       <div class="row">
@@ -910,8 +933,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <!-- subscriptions -->
     <section id="view-subs" class="view" hidden>
       <div class="view-head">
-        <div><h1>订阅</h1><p class="sub" id="sub-count">拉取远程订阅并自动生成节点</p></div>
-        <div class="row"><button id="sub-refresh-all" class="ghost">全部更新</button></div>
+        <div><h1 id="lang-46">订阅</h1><p class="sub" id="sub-count">拉取远程订阅并自动生成节点</p></div>
+        <div class="row"><button id="sub-local" class="ghost">本地 YAML</button><button id="sub-advanced" class="ghost">高级添加</button><button id="sub-refresh-all" class="ghost">全部更新</button></div>
       </div>
       <div class="card tight">
         <div class="row">
@@ -926,7 +949,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <!-- rules: one merged, searchable list of the whole rule table -->
     <section id="view-rules" class="view" hidden>
       <div class="view-head">
-        <div><h1>规则</h1><p class="sub" id="rule-count">按生效顺序列出全部规则</p></div>
+        <div><h1 id="lang-51">规则</h1><p class="sub" id="rule-count">手写规则优先，可拖动排序或右键编辑</p></div>
         <div class="row"><button id="rule-sources-toggle" class="ghost" aria-controls="rule-sources" aria-expanded="false">规则提供者</button><button id="rule-add" class="primary">添加规则</button></div>
       </div>
       <div id="rule-status" class="status-line" role="status"></div>
@@ -939,14 +962,14 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       <div class="card tight rules-card">
         <div class="row" style="margin-bottom:10px">
           <input id="rule-search" class="rule-search" type="text" placeholder="搜索规则，例如 example.com 或 DIRECT">
-          <select id="rule-type-filter" class="rule-type-filter" aria-label="按类型筛选"><option value="">全部类型</option></select>
+          <select id="rule-type-filter" class="rule-type-filter" aria-label="按类型筛选"><option value="" id="lang-56">全部类型</option></select>
           <button id="rule-search-clear" class="ghost">清除</button>
           <span class="spacer"></span>
           <span id="rule-list-count" class="status-line">0 条</span>
         </div>
         <div class="rule-table-wrap">
           <div class="rule-table-header">
-            <table class="rule-table"><thead class="rule-head"><tr><th class="rule-order">#</th><th class="rule-kind">类型</th><th>内容与策略</th><th class="rule-origin">来源</th><th class="rule-actions"></th></tr></thead></table>
+            <table class="rule-table"><thead class="rule-head"><tr><th class="rule-order">#</th><th class="rule-kind" id="lang-58">类型</th><th id="lang-59">内容与策略</th><th class="rule-origin" id="lang-60">来源</th><th class="rule-actions"></th></tr></thead></table>
           </div>
           <div class="rule-table-scroll" id="rule-scroll">
             <div id="rule-before" aria-hidden="true"></div>
@@ -961,15 +984,15 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <!-- traffic -->
     <section id="view-traffic" class="view" hidden>
       <div class="view-head">
-        <div><h1>网络</h1><p class="sub" id="traffic-count">通过代理的实时连接与历史记录（各最多 500 条）</p></div>
-        <div class="row"><button id="traffic-close-all" class="ghost">关闭全部连接</button><button id="traffic-clear" class="ghost">清空历史</button></div>
+        <div><h1 id="lang-62">网络</h1><p class="sub" id="traffic-count">通过代理的实时连接与历史记录（各最多 500 条）</p></div>
+        <div class="row"><button id="open-columns" class="ghost">连接管理</button><button id="traffic-close-all" class="ghost">关闭全部连接</button><button id="traffic-clear" class="ghost">清空历史</button></div>
       </div>
-      <div class="row traffic-tools"><input id="traffic-search" type="text" placeholder="搜索地址、链路或规则"><select id="traffic-status-filter" aria-label="连接状态"><option value="">全部状态</option><option value="active">活动连接</option><option value="closed">历史连接</option></select><button id="traffic-pause" class="ghost">暂停刷新</button><span id="traffic-filter-count" class="status-line"></span></div>
+      <div class="row traffic-tools"><input id="traffic-search" type="text" placeholder="地址、进程、协议、链路或规则"><select id="traffic-status-filter" aria-label="连接状态"><option value="" id="lang-66">全部状态</option><option value="active" id="lang-67">活动连接</option><option value="closed" id="lang-68">历史连接</option></select><button id="traffic-pause" class="ghost">暂停刷新</button><span id="traffic-filter-count" class="status-line"></span></div>
       <div class="stats traffic-stats">
-        <div class="stat"><span>上传速率</span><b id="traffic-up-rate">0.0 kB/s</b></div>
-        <div class="stat"><span>下载速率</span><b id="traffic-down-rate">0.0 kB/s</b></div>
-        <div class="stat"><span>上传总量</span><b id="traffic-up-total">0 B</b></div>
-        <div class="stat"><span>下载总量</span><b id="traffic-down-total">0 B</b></div>
+        <div class="stat"><span id="lang-70">上传速率</span><b id="traffic-up-rate">0.0 kB/s</b></div>
+        <div class="stat"><span id="lang-71">下载速率</span><b id="traffic-down-rate">0.0 kB/s</b></div>
+        <div class="stat"><span id="lang-72">上传总量</span><b id="traffic-up-total">0 B</b></div>
+        <div class="stat"><span id="lang-73">下载总量</span><b id="traffic-down-total">0 B</b></div>
       </div>
       <div class="card tight traffic-card">
         <div class="traffic-table-wrap">
@@ -977,13 +1000,13 @@ input::placeholder, textarea::placeholder { color: #677a91; }
             <table class="traffic-table">
               <thead>
                 <tr>
-                  <th class="traffic-state">状态</th>
+                  <th class="traffic-state" id="lang-74">状态</th>
                   <th id="traffic-head-host">目标地址</th>
                   <th id="traffic-head-chain">代理链路</th>
                   <th id="traffic-head-rule" class="traffic-rule">规则</th>
                   <th class="traffic-number"><button id="traffic-sort-upload" title="按上传速度排序">上传 ↕</button></th>
                   <th class="traffic-number"><button id="traffic-sort-download" title="按下载速度排序">下载 ↕</button></th>
-                  <th class="traffic-time">开始时间</th>
+                  <th id="traffic-head-start" class="traffic-time">开始时间</th>
                   <th class="traffic-actions" aria-label="连接操作"></th>
                 </tr>
               </thead>
@@ -1004,7 +1027,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <!-- logs -->
     <section id="view-logs" class="view" hidden>
       <div class="view-head">
-        <div><h1>日志</h1><p class="sub" id="log-count">内核与 GUI 的运行日志</p></div>
+        <div><h1 id="lang-82">日志</h1><p class="sub" id="log-count">内核与 GUI 的运行日志</p></div>
         <div class="row log-actions" id="log-actions">
           <button id="log-pause" class="ghost">暂停刷新</button>
           <button id="log-refresh" class="ghost">刷新</button>
@@ -1018,7 +1041,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
           <button id="log-src-gui" class="pill">GUI</button>
         </div>
         <input id="log-search" type="text" placeholder="搜索日志">
-        <select id="log-level-filter" class="log-level-filter" aria-label="按等级筛选"><option value="">全部等级</option><option value="debug">debug</option><option value="info">info</option><option value="warning">warning</option><option value="error">error</option></select>
+        <select id="log-level-filter" class="log-level-filter" aria-label="按等级筛选"><option value="" id="lang-89">全部等级</option><option value="debug">debug</option><option value="info">info</option><option value="warning">warning</option><option value="error">error</option></select>
       </div>
       <div class="card log-card">
         <textarea id="log-list" class="log-view" readonly spellcheck="false" aria-label="日志内容"></textarea>
@@ -1033,7 +1056,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <!-- settings -->
     <section id="view-settings" class="view" hidden>
       <div class="view-head">
-        <h1>设置</h1>
+        <h1 id="lang-91">设置</h1>
         <div class="row">
           <button id="app-quit" class="ghost" hidden>退出 GClash</button>
           <button id="set-save" class="primary" hidden>保存并应用</button>
@@ -1050,31 +1073,31 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       <span id="set-status" class="status-line" role="status"></span>
       <div id="settings-general" class="settings-body">
         <div class="card setting-row">
-          <div><h2>外观主题</h2><p class="sub">切换后立即生效</p></div>
+          <div><h2 id="lang-97">外观主题</h2><p class="sub" id="lang-98">切换后立即生效</p></div>
           <div class="pills" role="group" aria-label="外观主题">
-            <button id="theme-light" class="pill active" aria-pressed="true">亮色</button>
+            <button id="open-desktop" class="ghost">桌面与语言</button><button id="theme-light" class="pill active" aria-pressed="true">亮色</button>
             <button id="theme-dark" class="pill" aria-pressed="false">暗色</button>
           </div>
         </div>
         <div class="card">
           <div class="setting-row">
-            <div><h2>开机启动</h2><p id="autostart-hint" class="sub">登录时自动打开 GClash，开关立即生效</p></div>
+            <div><h2 id="lang-102">开机启动</h2><p id="autostart-hint" class="sub">登录时自动打开 GClash，开关立即生效</p></div>
             <button class="switch" role="switch" id="set-autostart" aria-label="开机启动" aria-describedby="autostart-hint" aria-checked="false"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
           </div>
           <span id="autostart-error" class="status-line network-error" role="alert" hidden></span>
         </div>
         <div class="card setting-row">
-          <div><h2>网络记录</h2><p class="sub">实时与历史连接各保留 500 条，开关立即生效</p></div>
+          <div><h2 id="lang-103">网络记录</h2><p class="sub" id="lang-104">实时与历史连接各保留 500 条，开关立即生效</p></div>
             <button class="switch" role="switch" id="set-record-traffic" aria-label="记录网络连接"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
         </div>
         <div class="card">
-          <div class="row"><h2 style="margin:0">GClash 更新</h2><span id="app-version" class="status-line"></span><span class="spacer"></span><button id="app-update-check" class="ghost">检查更新</button></div>
+          <div class="row"><h2 style="margin:0" id="lang-105">GClash 更新</h2><span id="app-version" class="status-line"></span><span class="spacer"></span><button id="app-update-check" class="ghost">检查更新</button></div>
           <span id="app-update-status" class="status-line" role="status"></span>
         </div>
         <div class="card">
-          <h2>配置备份</h2>
+          <h2 id="lang-107">配置备份</h2>
           <div class="row backup-actions">
-            <button id="config-export" class="ghost">导出备份</button>
+            <button id="open-dav" class="ghost">WebDAV</button><button id="config-export" class="ghost">导出备份</button>
             <div id="config-import-slot"><input id="config-import" type="text" placeholder="粘贴备份 JSON 后点击导入恢复"></div>
             <button id="config-import-btn" class="ghost">导入恢复</button>
           </div>
@@ -1085,42 +1108,43 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       </div>
       <div id="settings-network" class="settings-body" hidden>
         <div class="card">
-          <h2>端口与控制器</h2>
+          <div class="row" style="margin-bottom:12px"><h2 style="margin:0" id="lang-110">端口与控制器</h2><span class="spacer"></span><button id="open-ports" class="ghost">独立端口与网卡</button><button id="open-pac" class="ghost">PAC 与守护</button></div>
           <div class="grid2" style="margin-bottom:12px">
-            <label class="field"><span>混合端口</span><input id="set-port" type="text" placeholder="7890"></label>
-            <label class="field"><span>外部控制器</span><input id="set-controller" type="text" placeholder="127.0.0.1:9090"></label>
+            <label class="field"><span id="lang-113">混合端口</span><input id="set-port" type="text" placeholder="7890"></label>
+            <label class="field"><span id="lang-114">外部控制器</span><input id="set-controller" type="text" placeholder="127.0.0.1:9090"></label>
           </div>
           <div class="grid2">
-            <label class="field"><span>面板密钥</span><input id="set-secret" type="password" placeholder="留空表示不校验"></label>
-            <label class="field"><span>日志等级</span><input id="set-log" type="text" placeholder="warning / info / debug"></label>
+            <label class="field"><span id="lang-115">面板密钥</span><input id="set-secret" type="password" placeholder="留空表示不校验"></label>
+            <label class="field"><span id="lang-116">日志等级</span><input id="set-log" type="text" placeholder="warning / info / debug"></label>
           </div>
         </div>
         <div class="card">
-          <h2>高级</h2>
+          <div class="row"><h2 style="margin:0" id="lang-117">高级</h2><span class="spacer"></span><button id="network-override" class="ghost">DNS / Hosts / 嗅探覆写</button></div>
           <div class="network-switches">
-            <div class="row"><button class="switch" role="switch" id="set-lan" aria-label="允许局域网"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">允许局域网连接</span></div>
-            <div class="row"><button class="switch" role="switch" id="set-ipv6" aria-label="启用 IPv6"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">启用 IPv6</span></div>
-            <div class="row"><button class="switch" role="switch" id="set-unified" aria-label="统一延迟"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">统一延迟</span></div>
-            <div class="row"><button class="switch" role="switch" id="set-follow" title="规则模式下，若所选分组尚无规则使用，自动让父分组指向它" aria-label="自动切换父分组"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动切换父分组</span></div>
-            <div class="row"><button class="switch" role="switch" id="set-auto-close" title="切换或取消固定时断开经过原节点或联动父分组的连接，可能影响其他分组。切换模式或关闭系统代理时断开全部连接" aria-label="自动断开连接"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动断开连接</span></div>
+            <div class="row"><button class="switch" role="switch" id="set-lan" aria-label="允许局域网"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-119">允许局域网连接</span></div>
+            <div class="row"><button class="switch" role="switch" id="set-ipv6" aria-label="启用 IPv6"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-120">启用 IPv6</span></div>
+            <div class="row"><button class="switch" role="switch" id="set-unified" aria-label="统一延迟"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-121">统一延迟</span></div>
+            <div class="row"><button class="switch" role="switch" id="set-follow" title="规则模式下，若所选分组尚无规则使用，自动让父分组指向它" aria-label="自动切换父分组"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-122">自动切换父分组</span></div>
+            <div class="row"><button class="switch" role="switch" id="set-auto-close" title="切换或取消固定时断开经过原节点或联动父分组的连接，可能影响其他分组。切换模式或关闭系统代理时断开全部连接" aria-label="自动断开连接"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-123">自动断开连接</span></div>
           </div>
         </div>
         <div class="card">
-          <h2>延迟测试</h2>
+          <h2 id="lang-124">延迟测试</h2>
           <div class="grid2">
-            <label class="field"><span>测试地址</span><input id="set-test-url" type="text" placeholder="http://cp.cloudflare.com/generate_204"></label>
-            <label class="field"><span>超时（毫秒）</span><input id="set-timeout" type="text" placeholder="10000"></label>
+            <label class="field"><span id="lang-125">测试地址</span><input id="set-test-url" type="text" placeholder="http://cp.cloudflare.com/generate_204"></label>
+            <label class="field"><span id="lang-126">超时（毫秒）</span><input id="set-timeout" type="text" placeholder="10000"></label>
           </div>
           <div class="grid2" style="margin-top:12px">
-            <div class="row"><button class="switch" role="switch" id="set-auto-delay" aria-label="自动检测当前节点延迟" title="停留在总览时，定期测试当前分组链路的末端节点"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动检测当前节点延迟</span></div>
-            <label class="field"><span>检测间隔（分钟）</span><input id="set-auto-delay-minutes" type="text" placeholder="5"></label>
+            <div class="row"><button class="switch" role="switch" id="set-auto-delay" aria-label="自动检测当前节点延迟" title="停留在总览时，定期测试当前分组链路的末端节点"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-127">自动检测当前节点延迟</span></div>
+            <label class="field"><span id="lang-128">检测间隔（分钟）</span><input id="set-auto-delay-minutes" type="text" placeholder="5"></label>
           </div>
         </div>
       </div>
       <div id="settings-core" class="settings-body" hidden>
+        <div class="card setting-row"><h2 style="margin:0" id="lang-129">运行诊断</h2><button id="open-report" class="ghost">检查状态与查看配置</button></div>
         <div class="card">
-          <h2>内核</h2>
-          <label class="field" style="margin-bottom:12px"><span>mihomo 可执行文件路径（留空自动查找）</span><input id="set-core" type="text" placeholder="例如 /usr/local/bin/mihomo"></label>
+          <h2 id="lang-131">内核</h2>
+          <label class="field" style="margin-bottom:12px"><span id="lang-132">mihomo 可执行文件路径（留空自动查找）</span><input id="set-core" type="text" placeholder="例如 /usr/local/bin/mihomo"></label>
           <div class="core-actions">
             <span id="core-hint" class="status-line">内核作为独立进程运行，GClash 通过 RESTful API 控制它</span>
             <span class="spacer"></span>
@@ -1141,7 +1165,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
           </div>
         </div>
         <div class="card">
-          <h2>DNS 查询</h2>
+          <h2 id="lang-140">DNS 查询</h2>
           <div class="row"><input id="dns-name" type="text" placeholder="域名，例如 example.com"><select id="dns-type" aria-label="DNS 记录类型"><option>A</option><option>AAAA</option><option>CNAME</option><option>TXT</option><option>MX</option><option>NS</option></select><button id="dns-query" class="primary">查询</button></div>
           <textarea id="dns-result" class="log-view" style="height:70px;flex:none;margin-top:10px" readonly placeholder="查询结果"></textarea>
         </div>
@@ -1151,6 +1175,11 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 
   <!-- context menus are positioned by code on right-click -->
   <div id="rule-menu" class="context-menu" hidden>
+    <button id="rule-menu-edit" hidden>编辑规则</button>
+    <button id="rule-menu-up" hidden>上移</button>
+    <button id="rule-menu-down" hidden>下移</button>
+    <button id="rule-menu-override" hidden>编辑订阅覆写</button>
+    <button id="rule-menu-block" hidden>移除此规则…</button>
     <button id="rule-menu-delete" hidden>删除规则</button>
     <span id="rule-menu-hint" class="context-menu-hint">内置规则不可删除</span>
   </div>
@@ -1162,16 +1191,16 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   <section id="group-tools-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="group-tools-title" hidden>
     <div class="dialog network-dialog">
       <h2 id="group-tools-title"></h2>
-      <label class="field"><span>筛选本组节点</span><div id="group-filter-slot"></div></label>
+      <label class="field"><span id="lang-151">筛选本组节点</span><div id="group-filter-slot"></div></label>
       <div class="pills">
         <button id="group-case" class="pill" aria-pressed="false">区分大小写</button>
         <button id="group-word" class="pill" aria-pressed="false">全词匹配</button>
         <button id="group-regex" class="pill" aria-pressed="false">正则表达式</button>
       </div>
-      <p class="sub">可用 type=ss、delay&lt;200、delay=timeout 或 delay=error 筛选。筛选不影响整组测速。</p>
+      <p class="sub" id="lang-155">可用 type=ss、delay&lt;200、delay=timeout 或 delay=error 筛选。筛选不影响整组测速。</p>
       <div class="pills"><button id="group-show-type" class="pill" aria-pressed="true">显示协议和分组类型</button></div>
-      <label class="field"><span>本组测速地址</span><div id="group-url-slot"></div></label>
-      <p class="sub">留空沿用分组或默认地址。此设置只用于手动测速，不改变内核健康检查。</p>
+      <label class="field"><span id="lang-157">本组测速地址</span><div id="group-url-slot"></div></label>
+      <p class="sub" id="lang-158">留空沿用分组或默认地址。此设置只用于手动测速，不改变内核健康检查。</p>
       <span id="group-tools-status" class="status-line network-error" role="alert"></span>
       <div class="row"><button id="group-tools-reset" class="ghost">重置</button><span class="spacer"></span><button id="group-tools-cancel" class="ghost">取消</button><button id="group-tools-save" class="primary">应用</button></div>
     </div>
@@ -1184,9 +1213,9 @@ input::placeholder, textarea::placeholder { color: #677a91; }
         <button id="close-sysproxy-settings" class="icon-btn" aria-label="关闭系统代理设置">×</button>
       </div>
       <div class="network-form">
-        <label class="field"><span>混合端口</span><input id="proxy-mixed-port" type="text" inputmode="numeric" aria-label="混合端口"></label>
+        <label class="field"><span id="lang-163">混合端口</span><input id="proxy-mixed-port" type="text" inputmode="numeric" aria-label="混合端口"></label>
         <div class="proxy-bypass-editor">
-          <label class="switch-label" for="proxy-bypass">绕过地址</label>
+          <label class="switch-label" for="proxy-bypass" id="lang-164">绕过地址</label>
           <div id="proxy-bypass-list" class="proxy-bypass-list"></div>
           <span id="proxy-bypass-empty" class="status-line" hidden>未设置绕过地址</span>
           <div class="row">
@@ -1196,7 +1225,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
         </div>
         <div class="row">
           <button class="switch" role="switch" id="proxy-allow-lan" aria-label="允许局域网连接"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
-          <span class="switch-label">允许局域网连接混合端口</span>
+          <span class="switch-label" id="lang-167">允许局域网连接混合端口</span>
         </div>
       </div>
       <span id="sysproxy-settings-error" class="status-line network-error" role="alert" hidden></span>
@@ -1215,25 +1244,25 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       </div>
       <div class="network-form" id="tun-settings-form">
         <div class="grid2">
-          <label class="field"><span>协议栈</span><select id="tun-option-stack" aria-label="协议栈"><option value="mixed">Mixed</option><option value="system">System</option><option value="gvisor">gVisor</option><option value="mips">MIPS</option></select></label>
-          <label class="field"><span>网卡名称</span><input id="tun-device" type="text" aria-label="网卡名称" placeholder="留空由 Mihomo 分配"></label>
+          <label class="field"><span id="lang-171">协议栈</span><select id="tun-option-stack" aria-label="协议栈"><option value="mixed">Mixed</option><option value="system">System</option><option value="gvisor">gVisor</option><option value="mips">MIPS</option></select></label>
+          <label class="field"><span id="lang-172">网卡名称</span><input id="tun-device" type="text" aria-label="网卡名称" placeholder="留空由 Mihomo 分配"></label>
         </div>
         <div class="grid2">
           <label class="field"><span>MTU</span><input id="tun-mtu" type="text" inputmode="numeric" aria-label="MTU" placeholder="留空使用内核默认值"></label>
-          <label class="field"><span>系统 DNS 模式</span><select id="tun-dns-mode" aria-label="系统 DNS 模式"><option value="">自动（按平台）</option><option value="disabled">保持系统 DNS</option><option value="native">使用 TUN 地址</option><option value="hijack">使用 TUN 并劫持</option></select></label>
+          <label class="field"><span id="lang-173">系统 DNS 模式</span><select id="tun-dns-mode" aria-label="系统 DNS 模式"><option value="" id="lang-174">自动（按平台）</option><option value="disabled" id="lang-175">保持系统 DNS</option><option value="native" id="lang-176">使用 TUN 地址</option><option value="hijack" id="lang-177">使用 TUN 并劫持</option></select></label>
         </div>
-        <label class="field"><span>DNS 劫持地址</span><input id="tun-dns-hijack" type="text" aria-label="DNS 劫持地址" placeholder="例如 any:53, tcp://any:53"></label>
+        <label class="field"><span id="lang-178">DNS 劫持地址</span><input id="tun-dns-hijack" type="text" aria-label="DNS 劫持地址" placeholder="例如 any:53, tcp://any:53"></label>
         <div class="network-switches">
-          <div class="row"><button class="switch" role="switch" id="tun-auto-route" aria-label="自动路由"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动路由</span></div>
-          <div class="row"><button class="switch" role="switch" id="tun-auto-interface" aria-label="自动检测出口网卡"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动检测出口网卡</span></div>
-          <div class="row"><button class="switch" role="switch" id="tun-strict-route" aria-label="严格路由"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">严格路由</span></div>
-          <div class="row" id="tun-redirect-row"><button class="switch" role="switch" id="tun-auto-redirect" aria-label="自动重定向"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label">自动重定向（Linux）</span></div>
+          <div class="row"><button class="switch" role="switch" id="tun-auto-route" aria-label="自动路由"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-179">自动路由</span></div>
+          <div class="row"><button class="switch" role="switch" id="tun-auto-interface" aria-label="自动检测出口网卡"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-180">自动检测出口网卡</span></div>
+          <div class="row"><button class="switch" role="switch" id="tun-strict-route" aria-label="严格路由"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-181">严格路由</span></div>
+          <div class="row" id="tun-redirect-row"><button class="switch" role="switch" id="tun-auto-redirect" aria-label="自动重定向"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button><span class="switch-label" id="lang-182">自动重定向（Linux）</span></div>
         </div>
         <div class="grid2">
-          <label class="field"><span>接管网段（CIDR）</span><input id="tun-route-address" type="text" aria-label="接管网段" placeholder="留空使用默认路由"></label>
-          <label class="field"><span>排除网段（CIDR）</span><input id="tun-route-exclude" type="text" aria-label="排除网段" placeholder="例如 192.168.0.0/16"></label>
+          <label class="field"><span id="lang-183">接管网段（CIDR）</span><input id="tun-route-address" type="text" aria-label="接管网段" placeholder="留空使用默认路由"></label>
+          <label class="field"><span id="lang-184">排除网段（CIDR）</span><input id="tun-route-exclude" type="text" aria-label="排除网段" placeholder="例如 192.168.0.0/16"></label>
         </div>
-        <span class="status-line">DNS 劫持地址和网段可用逗号分隔。网段设置随自动路由生效。</span>
+        <span class="status-line" id="lang-185">DNS 劫持地址和网段可用逗号分隔。网段设置随自动路由生效。</span>
       </div>
       <span id="tun-settings-error" class="status-line network-error" role="alert" hidden></span>
       <div class="row network-footer">
@@ -1259,25 +1288,129 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     </div>
   </section>
 
+  <section id="tools-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="tools-title" hidden>
+    <div class="dialog network-dialog">
+      <div class="row"><h2 id="tools-title">工具</h2><span class="spacer"></span><button id="tools-close" class="icon-btn" aria-label="关闭">×</button></div>
+      <div class="network-form">
+        <div class="tool-section" id="tools-providers" hidden>
+          <div class="row"><select id="provider-choice" aria-label="代理提供者"></select><button id="provider-refresh" class="ghost">更新所选</button><button id="provider-all" class="ghost">全部更新</button></div>
+          <textarea class="tool-output" id="provider-output" readonly></textarea>
+        </div>
+        <div class="tool-section" id="tools-chain" hidden>
+          <div class="status-line" id="lang-193">按入口到出口的顺序添加静态节点。连接后，请在原策略组选择最后一跳作为出口。</div>
+          <div class="row"><select id="chain-choice" aria-label="节点"></select><button id="chain-add" class="ghost">添加一跳</button></div>
+          <div id="chain-list"></div>
+          <button id="chain-stop" class="ghost">断开并保留顺序</button>
+        </div>
+        <div class="tool-section" id="tools-ports" hidden>
+          <div class="status-line" id="lang-196">端口填 0 表示关闭。Redir 适用于 Linux 和 macOS，TProxy 仅适用于 Linux。</div>
+          <div class="grid2"><label class="field"><span>HTTP</span><div id="net-http-slot"></div></label><label class="field"><span>SOCKS</span><div id="net-socks-slot"></div></label><label class="field"><span>Redir</span><div id="net-redir-slot"></div></label><label class="field"><span>TProxy</span><div id="net-tproxy-slot"></div></label></div>
+          <label class="field"><span id="lang-197">出口网络接口</span><select id="net-interface"></select></label>
+        </div>
+        <div class="tool-section" id="tools-pac" hidden>
+          <div class="grid2"><label class="field"><span id="lang-198">系统代理模式</span><select id="net-mode"><option value="0" id="lang-199">手动代理</option><option value="1" id="lang-200">自动配置 PAC</option></select></label><label class="field"><span id="lang-201">系统代理守护（每 10 秒）</span><select id="net-guard"><option value="0" id="lang-202">关闭</option><option value="1" id="lang-203">开启</option></select></label></div>
+          <label class="field"><span id="lang-204">系统代理主机地址</span><div id="net-host-slot"></div></label>
+          <div class="row"><span>PAC JavaScript</span><span class="spacer"></span><button id="pac-reset" class="ghost">恢复默认脚本</button></div>
+          <div id="net-pac-script-slot"></div>
+          <div class="status-line" id="lang-206">{{proxy}} 会替换为主机和混合端口。使用 PAC 时由脚本决定绕过规则。</div>
+        </div>
+        <div class="tool-section" id="tools-checks" hidden>
+          <div class="status-line" id="lang-207">经当前内核规则访问 IPinfo、Google、GitHub、YouTube、Netflix 和 ChatGPT。仅检测公开页面，不验证账号或实际播放。</div>
+          <button id="check-start" class="primary">开始检测</button>
+          <textarea class="tool-output" id="check-output" readonly></textarea>
+        </div>
+        <div class="tool-section" id="tools-report" hidden>
+          <div class="row"><button id="report-state" class="ghost">运行状态</button><button id="report-config" class="ghost">配置预览（已隐藏常见凭据）</button></div>
+          <textarea class="tool-output" id="report-output" readonly></textarea>
+        </div>
+        <div class="tool-section" id="tools-columns" hidden>
+          <div class="grid2"><label class="field"><span id="lang-211">主列</span><select id="col-0"></select></label><label class="field"><span id="lang-223">第二列</span><select id="col-1"></select></label><label class="field"><span id="lang-235">第三列</span><select id="col-2"></select></label><label class="field"><span id="lang-247">时间列</span><select id="col-3"></select></label></div>
+          <div class="status-line" id="lang-259">上传与下载列保持可排序。下方只关闭当前筛选结果中的活动连接。</div>
+          <button id="connections-close" class="ghost danger">关闭筛选结果</button>
+        </div>
+        <div class="tool-section" id="tools-desktop" hidden>
+          <div class="grid2"><label class="field"><span id="lang-261">语言 / Language</span><select id="desk-language"><option value="zh" id="lang-262">简体中文</option><option value="en">English</option></select></label><label class="field"><span id="lang-263">主题强调色</span><select id="desk-accent"><option value="blue" id="lang-264">海蓝</option><option value="jade" id="lang-265">松绿</option><option value="violet" id="lang-266">紫罗兰</option></select></label><label class="field"><span id="lang-267">启动时仅显示托盘</span><select id="desk-silent"><option value="0" id="lang-268">关闭</option><option value="1" id="lang-269">开启</option></select></label><label class="field"><span id="lang-270">托盘菜单显示实时网速</span><select id="desk-speed"><option value="0" id="lang-271">关闭</option><option value="1" id="lang-272">开启</option></select></label><label class="field"><span id="lang-273">全局快捷键</span><select id="desk-hotkeys"><option value="0" id="lang-274">关闭</option><option value="1" id="lang-275">开启</option></select></label></div>
+          <div class="status-line" id="lang-276">Ctrl + Shift + P　系统代理　　Ctrl + Shift + T　TUN</div>
+          <div class="status-line" id="lang-277">Ctrl + Shift + M　循环模式　　Ctrl + Shift + G　显示或关闭主窗口</div>
+        </div>
+        <div class="tool-section" id="tools-dav" hidden>
+          <label class="field"><span id="lang-278">HTTPS WebDAV 目录</span><div id="dav-url-slot"></div></label>
+          <div class="grid2"><label class="field"><span id="lang-279">用户名</span><div id="dav-user-slot"></div></label><label class="field"><span id="lang-280">应用密码</span><div id="dav-password-slot"></div></label><label class="field"><span id="lang-281">备份加密口令</span><div id="dav-key-slot"></div></label><label class="field"><span id="lang-282">自动备份间隔（小时，0 停用）</span><div id="dav-hours-slot"></div></label></div>
+          <div class="status-line" id="lang-283">保存会在本机单独明文存储凭据和口令。请另存口令，遗失后无法解密。清空地址再保存可移除凭据。</div>
+          <div class="row"><button id="dav-upload" class="ghost">立即加密备份</button><button id="dav-list" class="ghost">读取历史版本</button></div>
+          <div class="row"><select id="dav-files" aria-label="历史版本"></select><button id="dav-restore" class="ghost danger">恢复所选版本</button></div>
+        </div>
+      </div>
+      <div id="tools-status" class="status-line" role="status"></div>
+      <div class="row"><span class="spacer"></span><button class="ghost" id="tools-cancel">关闭</button><button class="primary" id="tools-save">保存并应用</button></div>
+    </div>
+  </section>
+
+  <section id="profile-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="profile-title" hidden>
+    <div class="dialog network-dialog">
+      <div class="row"><h2 id="profile-title">编辑订阅</h2><span class="spacer"></span><button id="profile-close" class="icon-btn" aria-label="关闭">×</button></div>
+      <div class="network-form">
+        <div id="profile-meta" class="grid2">
+          <label class="field"><span id="lang-289">名称</span><div id="profile-name-slot"></div></label>
+          <label class="field"><span id="lang-290">备注</span><div id="profile-desc-slot"></div></label>
+        </div>
+        <div id="profile-remote">
+          <label class="field"><span id="lang-291">订阅地址</span><div id="profile-url-slot"></div></label>
+          <label class="field"><span>User-Agent</span><div id="profile-ua-slot"></div></label>
+          <div class="grid2">
+            <label class="field"><span id="lang-292">更新间隔（分钟，0 停用）</span><div id="profile-interval-slot"></div></label>
+            <label class="field"><span id="lang-293">请求超时（秒，1–300）</span><div id="profile-timeout-slot"></div></label>
+          </div>
+          <div class="grid2">
+            <label class="field"><span id="lang-294">更新周期</span><select id="profile-follow"><option value="fixed" id="lang-295">使用指定间隔</option><option value="server" id="lang-296">优先采用服务端建议</option></select></label>
+            <label class="field"><span id="lang-297">下载方式</span><select id="profile-route"><option value="auto" id="lang-298">自动，失败时经内核重试</option><option value="direct" id="lang-299">仅直连</option><option value="proxy" id="lang-300">仅内核代理</option></select></label>
+          </div>
+          <div id="profile-info" class="status-line"></div>
+        </div>
+        <div id="profile-yaml-panel">
+          <div class="row" style="margin-bottom:8px">
+            <button id="profile-browse" class="ghost">选择 YAML 文件</button>
+            <button id="profile-example" class="ghost">填入示例</button>
+            <button id="profile-clear" class="ghost">清空</button>
+            <span id="profile-hint" class="status-line"></span>
+          </div>
+          <div id="profile-yaml-slot"></div>
+        </div>
+      </div>
+      <div id="profile-status" class="status-line" role="status"></div>
+      <div class="row">
+        <button id="profile-up" class="ghost">上移订阅</button>
+        <button id="profile-down" class="ghost">下移订阅</button>
+        <span class="spacer"></span>
+        <button id="profile-cancel" class="ghost">取消</button>
+        <button id="profile-save" class="primary">保存并应用</button>
+      </div>
+    </div>
+  </section>
+
   <!-- add-rule dialog -->
-  <section id="rule-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-label="添加规则" hidden>
+  <section id="rule-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="rule-dialog-title" hidden>
     <div class="dialog">
       <div class="row" style="margin-bottom:12px">
-        <h2 style="margin:0">添加规则</h2>
+        <h2 id="rule-dialog-title" style="margin:0">添加规则</h2>
         <span class="spacer"></span>
         <button id="rule-dialog-close" class="icon-btn" title="关闭">×</button>
       </div>
       <div class="field" style="margin-bottom:10px">
-        <span>规则类型</span>
+        <span id="lang-308">规则类型</span>
         <select id="rule-type" aria-label="规则类型"></select>
       </div>
       <div class="field" style="margin-bottom:10px">
-        <span>代理内容</span>
-        <input id="rule-content" type="text" placeholder="例如 example.com 或 1.2.3.0/24">
+        <span id="lang-309">代理内容</span>
+        <div id="rule-content-slot"><input id="rule-content" type="text" placeholder="例如 example.com 或 1.2.3.0/24"></div>
       </div>
       <div class="field" style="margin-bottom:12px">
-        <span>代理策略</span>
+        <span id="lang-310">代理策略</span>
         <select id="rule-policy" aria-label="代理策略"></select>
+      </div>
+      <div class="field" style="margin-bottom:12px">
+        <span id="lang-311">匹配顺序</span>
+        <select id="rule-position" aria-label="匹配顺序"><option value="keep" id="lang-312">保持位置（新增放在手写规则末尾）</option><option value="first" id="lang-313">手写规则首位</option><option value="last" id="lang-314">手写规则末尾</option></select>
       </div>
       <div class="row">
         <span id="rule-dialog-status" class="status-line">规则内容必填</span>
@@ -1290,7 +1423,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 
   <section id="traffic-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-label="连接详情" hidden>
     <div class="dialog" style="width:520px">
-      <div class="row" style="margin-bottom:12px"><h2 style="margin:0">连接详情</h2><span class="spacer"></span><button id="traffic-dialog-close" class="icon-btn" aria-label="关闭连接详情">×</button></div>
+      <div class="row" style="margin-bottom:12px"><h2 style="margin:0" id="lang-317">连接详情</h2><span class="spacer"></span><button id="traffic-dialog-close" class="icon-btn" aria-label="关闭连接详情">×</button></div>
+      <div class="row" style="margin-bottom:10px"><button id="traffic-add-rule" class="ghost">从此连接添加规则</button></div>
       <textarea id="traffic-details" aria-label="连接详情" class="log-view" readonly></textarea>
     </div>
   </section>
@@ -1304,7 +1438,10 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   <button id="overview-level-template" class="pill"></button>
   <option id="dialog-option-template">选项</option>
   <option id="rule-type-option-template">类型</option>
+  <textarea id="profile-yaml-template" aria-label="YAML 内容" spellcheck="false"></textarea>
   <textarea id="node-input-template" aria-label="节点分享链接"></textarea>
+  <div id="chain-template" class="row chain-step"><span id="step-name" class="chain-name"></span><button id="step-up" class="ghost">↑</button><button id="step-down" class="ghost">↓</button><button id="step-remove" class="ghost danger">×</button></div>
+  <input id="password-template" type="password">
   <input id="field-template" type="text">
   <div id="rule-source-template" class="item" style="margin:8px 0;min-height:42px;height:auto">
     <button class="switch" role="switch" id="source-toggle" aria-label="启用规则集"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
@@ -1366,6 +1503,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <div class="sub-progress" id="row-track" aria-hidden="true"><i id="row-plan"></i></div>
     <div class="sub-card-bottom">
       <span class="sub-expiry" id="row-expiry"></span>
+      <button class="ghost sub-action" id="row-edit">编辑</button>
+      <button class="ghost sub-action" id="row-override">覆写</button>
       <button class="icon-btn" id="row-refresh" aria-label="更新订阅" title="更新订阅"><img id="row-refresh-icon" src="icons/sub-refresh.svg" alt=""></button>
       <button class="icon-btn danger" id="row-delete" aria-label="删除订阅" title="删除订阅"><img src="icons/sub-delete.svg" alt=""></button>
     </div>

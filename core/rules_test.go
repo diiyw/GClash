@@ -177,10 +177,10 @@ func TestBuildConfigRuleOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
+		"DOMAIN-SUFFIX,extra.example,DIRECT",
 		"RULE-SET,geosite-google,GCLASH",
 		"DOMAIN-SUFFIX,public.example,GCLASH",
 		"DOMAIN-SUFFIX,sub.example,DIRECT",
-		"DOMAIN-SUFFIX,extra.example,DIRECT",
 	}
 	rules := document.Rules[:len(want)]
 	for index, expected := range want {
@@ -389,9 +389,9 @@ func TestNormalizeDecodedRulesAndPlainList(t *testing.T) {
 			t.Fatalf("subscription rules: %q, %v", rules, err)
 		}
 	}
-	nodes, _, rules, err := ParseSubscriptionDocument([]byte(body + "  - " + first + "\n  - invalid"))
-	if err != nil || len(nodes) != 1 || len(rules) != 0 {
-		t.Fatal("invalid rule must discard the rule list but preserve usable nodes")
+	_, _, _, err = ParseSubscriptionDocument([]byte(body + "  - " + first + "\n  - invalid"))
+	if err == nil || !strings.Contains(err.Error(), "rule 2") {
+		t.Fatalf("malformed rule must fail the refresh with its index: %v", err)
 	}
 }
 

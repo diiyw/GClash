@@ -23,15 +23,30 @@ import (
 	"gclash/core"
 	"gclash/internal/emoji"
 
+	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/ecs"
 	"github.com/onix-engine/onix/graphics"
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
-	"github.com/onix-engine/onix/project"
+	"github.com/onix-engine/onix/project/compiler"
 	"github.com/onix-engine/onix/scene"
 	"github.com/onix-engine/onix/ui"
 	htmlui "github.com/onix-engine/onix/ui/html"
 )
+
+func TestWindowSystemSchedules(t *testing.T) {
+	app := onix.NewApp()
+	defer app.Destroy()
+	if err := installWindowSystems(app); err != nil {
+		t.Fatal(err)
+	}
+	// A system and its UI dependencies must run in the same stage.
+	for _, stage := range []onix.Stage{onix.StagePostUpdate, onix.StageFrameEnd} {
+		if _, err := app.Schedule(stage).Order(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 // Load the real project and generated registry without opening a window or
 // binding a port. GCLASH_NO_CORE keeps the mihomo engine out of the test.
@@ -39,7 +54,7 @@ func TestProjectUI(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
 	source := os.DirFS(".")
-	plan, err := project.CompileProject(source, ".")
+	plan, err := compiler.CompileProject(source, ".")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +542,7 @@ func openUI(t *testing.T) (*ecs.World, ecs.Entity, *module.Runtime) {
 func openUIWithHost(t *testing.T, host *module.Host) (*ecs.World, ecs.Entity, *module.Runtime) {
 	t.Helper()
 	source := os.DirFS(".")
-	plan, err := project.CompileProject(source, ".")
+	plan, err := compiler.CompileProject(source, ".")
 	if err != nil {
 		t.Fatal(err)
 	}

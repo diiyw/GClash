@@ -158,6 +158,7 @@ func (m *Mod) restoreUI() {
 	}
 	m.logLevelFilter = ui["logLevelFilter"]
 	m.renderTheme()
+	m.localize()
 }
 
 func (m *Mod) setTheme(theme string) {
@@ -173,6 +174,7 @@ func (m *Mod) setTheme(theme string) {
 	}
 	m.settings.UIState = m.store.SettingsSnapshot().UIState
 	m.renderTheme()
+	m.localize()
 	m.renderRateLines(m.engine.Snapshot())
 }
 
@@ -182,7 +184,11 @@ func (m *Mod) renderTheme() {
 		theme = "dark"
 	}
 	if root, ok := m.document.FindByID("app"); ok {
-		root.SetAttribute("class", "app theme-"+theme)
+		classes := "app theme-" + theme
+		if accent := m.settings.Desktop.Accent; accent == "jade" || accent == "violet" {
+			classes += " accent-" + accent
+		}
+		root.SetAttribute("class", classes)
 	}
 	m.renderNavigation()
 	for _, name := range []string{"light", "dark"} {
