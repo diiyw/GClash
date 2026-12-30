@@ -12,7 +12,6 @@ require (
 	github.com/sagernet/netlink v0.0.0-20240612041022-b9a21c07ac6a
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.design/x/clipboard v0.11.0
-	golang.design/x/hotkey v0.6.6
 	golang.org/x/mod v0.43.0
 	golang.org/x/net v0.61.0
 	golang.org/x/sys v0.51.0

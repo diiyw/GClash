@@ -98,7 +98,9 @@ func (m *Mod) openProfile(mode, id string, patch *core.Overrides) {
 		m.profileField("profile-name", sub.Name, "留空自动命名")
 		m.profileField("profile-desc", sub.Description, "可选")
 		if mode == "local" {
-			title = "本地 YAML"
+			if id == "" {
+				title = "导入订阅"
+			}
 			text = sub.LocalYAML
 		} else {
 			m.profileField("profile-url", sub.URL, "https://example.com/sub")

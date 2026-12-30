@@ -259,6 +259,7 @@ func (m *Mod) Install(c *module.Context) error {
 	m.renderCoreVersion()
 	if node, ok := document.FindByID("config-path"); ok {
 		node.SetText(emoji.Display("配置：" + m.store.Path()))
+		node.SetAttribute("title", m.store.Path())
 	}
 	m.showView("overview")
 
@@ -499,7 +500,8 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 		}
 	case htmlui.EventInput:
 		// Native selects emit both events on commit.
-		if event.HTMLID == "overview-group" || event.HTMLID == "tun-stack" {
+		switch event.HTMLID {
+		case "overview-group", "tun-stack", "desk-language", "desk-accent":
 			return nil
 		}
 		fallthrough

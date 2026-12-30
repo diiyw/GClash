@@ -67,9 +67,9 @@ func (m *Mod) openNetworkSettings(dialog string) {
 	for id, value := range draft.fields {
 		switch id {
 		case "tun-option-stack":
-			m.setNetworkSelect(id, tunStacks, value)
+			m.setSelectValue(id, tunStacks, value)
 		case "tun-dns-mode":
-			m.setNetworkSelect(id, tunDNSModes, value)
+			m.setSelectValue(id, tunDNSModes, value)
 		case "proxy-bypass":
 			m.resetInput("proxy-bypass-slot", id, proxyBypassPlaceholder)
 		default:
@@ -81,12 +81,6 @@ func (m *Mod) openNetworkSettings(dialog string) {
 	m.networkSettingsError("")
 	if node, ok := m.document.FindByID(dialog + "-settings-dialog"); ok {
 		node.SetHidden(false)
-	}
-}
-
-func (m *Mod) setNetworkSelect(id string, values []string, current string) {
-	if node, ok := m.document.FindByID(id); ok {
-		node.SetSelectedIndex(max(0, slices.Index(values, current)))
 	}
 }
 

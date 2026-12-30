@@ -234,14 +234,14 @@ func (m *Mod) subscriptionRow(index int, sub core.Subscription, activeID string)
 	toggle.SetAttribute("id", "sub-toggle-"+suffix)
 	refresh.SetAttribute("id", "sub-refresh-"+suffix)
 	remove.SetAttribute("id", "sub-del-"+suffix)
-	for _, action := range []string{"edit", "override"} {
-		btn, _ := card.FindByID("row-" + action)
-		if action == "edit" {
-			btn.SetText(m.tr("编辑"))
-		} else {
-			btn.SetText(m.tr("覆写"))
-		}
-		btn.SetAttribute("id", "sub-"+action+"-"+suffix)
+	for _, action := range []struct{ id, label string }{
+		{"edit", m.tr("编辑订阅")},
+		{"override", m.tr("编辑订阅覆写")},
+	} {
+		btn, _ := card.FindByID("row-" + action.id)
+		btn.SetAttribute("id", "sub-"+action.id+"-"+suffix)
+		btn.SetAttribute("title", action.label)
+		btn.SetAttribute("aria-label", action.label)
 	}
 	if sub.URL == "" {
 		refresh.SetHidden(true)

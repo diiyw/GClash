@@ -286,6 +286,9 @@ func (m *Mod) onClick(id string) error {
 		} else {
 			m.setStatus("DNS 与 Fake-IP 缓存已清理")
 		}
+	case "desk-silent", "desk-speed":
+		m.updateDesktop(id, "")
+		return nil
 	case "set-autostart":
 		m.updateAutostart(true)
 		return nil
@@ -485,6 +488,8 @@ func (m *Mod) onChange(id, value string) {
 			m.renderOverviewProxy()
 			m.persistUI()
 		}
+	case "desk-language", "desk-accent":
+		m.updateDesktop(id, value)
 	case "config-import":
 		m.importDraft = value
 	case "traffic-search":

@@ -18,14 +18,13 @@ import (
 var current *Session
 
 type Session struct {
-	ConfigureHotkeys func(bool) error
-	Store            *core.Store
-	Engine           *core.Engine
-	ctx              context.Context
-	cancel           context.CancelFunc
-	Quit             func()
-	MinimizeOnClose  bool
-	detached         atomic.Bool
+	Store           *core.Store
+	Engine          *core.Engine
+	ctx             context.Context
+	cancel          context.CancelFunc
+	Quit            func()
+	MinimizeOnClose bool
+	detached        atomic.Bool
 
 	// Tray actions and window updates both run on the Onix UI thread.
 	TrayChanged bool

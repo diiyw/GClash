@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -48,8 +47,6 @@ func main() {
 }
 
 type desktopApp struct {
-	keys         shortcuts
-	renderTarget atomic.Pointer[onix.App]
 	options      core.DesktopOptions
 	restart      bool
 	speedAt      time.Time
@@ -138,13 +135,6 @@ func run(ctx context.Context, quit func()) error {
 			return err
 		}
 	}
-	d.keys.wake = func() { d.renderTarget.Load().RequestRender() }
-	d.session.ConfigureHotkeys = d.keys.configure
-	defer d.keys.close()
-	if err := d.keys.configure(d.options.Hotkeys); err != nil {
-		d.session.TrayError = err.Error()
-		d.session.Engine.Log("error", "%v", err)
-	}
 	if app == nil {
 		d.session.CoreVersion, _ = d.session.Engine.DetectVersion()
 		d.session.Started = true
@@ -156,7 +146,7 @@ func run(ctx context.Context, quit func()) error {
 		return err
 	}
 	if !hasTray {
-		d.application.BetweenFrames = func() error { d.pollDesktop(); return ctx.Err() }
+		d.application.BetweenFrames = ctx.Err
 		stopWake := context.AfterFunc(ctx, app.RequestRender)
 		defer stopWake()
 		return d.application.Run()
@@ -164,7 +154,7 @@ func run(ctx context.Context, quit func()) error {
 	d.updateMenu()
 	d.application.OnReopen = d.showWindow
 	d.application.BetweenFrames = func() error {
-		d.pollDesktop()
+		d.pollTray()
 		return ctx.Err()
 	}
 	// BetweenFrames is not called while the tray has no window.
@@ -191,12 +181,12 @@ type openedTray struct {
 }
 
 // Keep native tray calls on the UI thread. Only use nonblocking dispatch
-// when tray-only mode also has shortcuts or a live transfer-rate label.
+// when the tray needs to refresh its live transfer-rate label.
 type idleWake struct{}
 
 func (idleWake) Wake() {}
 func (t *openedTray) Dispatch(window interface{ Wake() }) bool {
-	if window != nil || (!t.app.options.TraySpeed && t.app.keys.done == nil) {
+	if window != nil || !t.app.options.TraySpeed {
 		t.idle = false
 		return t.Tray.Dispatch(window)
 	}
@@ -204,7 +194,7 @@ func (t *openedTray) Dispatch(window interface{ Wake() }) bool {
 		t.idle = true
 		t.OnTrayOnly()
 	}
-	t.app.pollDesktop()
+	t.app.pollTray()
 	if t.app.window == nil {
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -242,12 +232,11 @@ func (d *desktopApp) addWindow(app *onix.App) error {
 		app.Destroy()
 		return err
 	}
-	if err := d.application.Add(app, func() { d.renderTarget.Store(nil); d.window = nil }); err != nil {
+	if err := d.application.Add(app, func() { d.window = nil }); err != nil {
 		app.Destroy()
 		return err
 	}
 	d.window = app
-	d.renderTarget.Store(app)
 	// Drop temporary config and module-loading buffers before going idle.
 	debug.FreeOSMemory()
 	return nil

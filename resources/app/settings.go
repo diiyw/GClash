@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -144,7 +145,7 @@ func (m *Mod) saveSettings() {
 
 func (m *Mod) renderSwitches() {
 	m.settings = m.store.SettingsSnapshot()
-	m.setNetworkSelect("tun-stack", tunStacks, m.settings.TunStackOrDefault())
+	m.setSelectValue("tun-stack", tunStacks, m.settings.TunStackOrDefault())
 	m.renderSwitch("set-lan", m.setAllowLan)
 	m.renderSwitch("set-ipv6", m.setIPv6)
 	m.renderSwitch("set-unified", m.setUnified)
@@ -243,7 +244,60 @@ func (m *Mod) renderSettingsForm() {
 	m.renderSwitch("set-auto-close", m.setAutoClose)
 	m.renderAutoDelaySwitch()
 	m.renderTrafficSwitch()
+	m.renderDesktopSettings()
 	m.updateAutostart(false)
+}
+
+func (m *Mod) setSelectValue(id string, values []string, current string) {
+	if node, ok := m.document.FindByID(id); ok {
+		node.SetSelectedIndex(max(0, slices.Index(values, current)))
+	}
+}
+
+func (m *Mod) renderDesktopSettings() {
+	d := m.settings.Desktop
+	m.setSelectValue("desk-language", []string{"zh", "en"}, d.Language)
+	m.setSelectValue("desk-accent", []string{"blue", "jade", "violet"}, d.Accent)
+	m.renderSwitch("desk-silent", d.Silent)
+	m.renderSwitch("desk-speed", d.TraySpeed)
+}
+
+// Desktop preferences apply independently of any pending network or core edits.
+func (m *Mod) updateDesktop(id, value string) {
+	old := m.store.SettingsSnapshot().Desktop
+	d := old
+	switch id {
+	case "desk-language":
+		d.Language = value
+	case "desk-accent":
+		d.Accent = value
+	case "desk-silent":
+		d.Silent = !old.Silent
+	case "desk-speed":
+		d.TraySpeed = !old.TraySpeed
+	}
+	if d == old {
+		return
+	}
+	defer m.renderDesktopSettings()
+	if err := m.store.Update(func(s *core.State) error {
+		s.Settings.Desktop = d
+		return nil
+	}); err != nil {
+		m.setStatus(err.Error())
+		return
+	}
+	m.settings.Desktop = d
+	m.engine.NotifyProxyChange()
+	if d.Accent != old.Accent {
+		m.renderTheme()
+	}
+	if d.Language != old.Language {
+		m.localize()
+		m.renderCounters()
+		m.refreshStatus()
+	}
+	m.settingsEdited()
 }
 
 // Startup is a per-user OS setting. Apply it immediately, without saving

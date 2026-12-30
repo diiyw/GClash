@@ -272,7 +272,6 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 #profile-dialog .status-line, #rule-dialog-status { min-width: 0; overflow-wrap: anywhere; }
 #profile-status { max-height: 66px; overflow-y: auto; }
 #profile-remote { display: flex; flex-direction: column; gap: 12px; }
-.sub-card .sub-action { font-size: 12px; padding: 4px 6px; }
 #node-import-dialog .dialog { width: 520px; }
 #node-input { height: 112px; }
 #node-import-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -497,16 +496,27 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 #core-hint { overflow-wrap: anywhere; }
 #settings-hint[data-dirty] { color: #986015; }
 .theme-dark #settings-hint[data-dirty] { color: #eeb869; }
-.backup-actions { margin-bottom: 12px; }
+#settings-general .card { padding: 14px 16px; }
+.general-columns, .desktop-fields { display: flex; gap: 12px; }
+.general-columns > *, .desktop-fields > * { flex: 1; min-width: 0; }
+.preference-card { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }
+.preference-card h2 { margin: 0; min-width: 0; }
+.desktop-fields select { width: 100%; min-width: 0; max-width: none; }
+#settings-general .setting-row > div:first-child { min-width: 0; }
+#settings-general .pills, #settings-general .ghost { flex-shrink: 0; }
+#app-update-status { overflow-wrap: anywhere; }
+#app-update-status:empty { display: none; }
+.settings-backup { display: flex; flex-direction: column; gap: 10px; }
+.backup-label { flex: 1; min-width: 0; }
+.settings-backup h2 { margin: 0 0 4px; }
 #config-import-slot { min-width: 0; flex: 1; }
 .core-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .core-actions > .status-line { flex: 0 0 100%; margin-bottom: 4px; }
 .core-actions > .spacer { display: none; }
-.settings-storage-row { display: flex; flex-direction: column; gap: 8px; }
-#config-path { white-space: normal; overflow-wrap: anywhere; }
+#config-path { display: block; white-space: normal; overflow-wrap: anywhere; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .setting-row h2 { margin: 0; }
-#autostart-error { display: block; margin-top: 8px; }
+#autostart-error { display: block; overflow-wrap: anywhere; }
 #autostart-error[hidden] { display: none; }
 
 /* Both themes use the same layout. Native Onix resolves literal paint values. */
@@ -639,6 +649,11 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   #overview-grid { grid-template-columns: repeat(2, 1fr); }
 }
 
+@media (max-width: 639px) {
+  .general-columns { flex-direction: column; }
+  .general-columns > * { flex: 0 0 auto; }
+}
+
 @media (max-width: 850px) {
   .node-grid { grid-template-columns: repeat(2, 1fr); }
   .view-head, .view-head > .row, .log-toolbar, .notice { flex-wrap: wrap; }
@@ -681,8 +696,6 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   .mode-label { display: none; }
   .settings-body .card { padding: 14px; }
   .settings-bar { gap: 5px; }
-  .backup-actions { flex-wrap: wrap; }
-  .backup-actions #config-import-slot { flex: 1 0 100%; }
   #config-import { font-size: 12px; }
   #view-settings .ghost, #view-settings .primary { padding: 0 10px; }
   #view-settings .pill { padding: 0 10px; }
@@ -720,6 +733,15 @@ input::placeholder, textarea::placeholder { color: #677a91; }
   .sub-grid, .rules-card, .log-card, .traffic-card { min-height: 200px; }
 }
 
+@media (max-height: 620px), (max-width: 850px) {
+  #settings-general, .general-columns, .desktop-fields { gap: 8px; }
+  .preference-card { gap: 5px; }
+  #settings-general .card { padding: 7px 12px; }
+  #settings-general .sub { margin-top: 1px; }
+  #settings-general .pill, #settings-general .ghost { padding: 0 10px; }
+  .settings-backup { gap: 6px; }
+  #config-path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
 @media (max-height: 620px) {
   .side-foot { padding-top: 6px; padding-bottom: 6px; }
   .sidebar { padding-bottom: 10px; }
@@ -934,7 +956,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <section id="view-subs" class="view" hidden>
       <div class="view-head">
         <div><h1 id="lang-46">订阅</h1><p class="sub" id="sub-count">拉取远程订阅并自动生成节点</p></div>
-        <div class="row"><button id="sub-local" class="ghost">本地 YAML</button><button id="sub-advanced" class="ghost">高级添加</button><button id="sub-refresh-all" class="ghost">全部更新</button></div>
+        <div class="row"><button id="sub-local" class="ghost">导入订阅</button><button id="sub-advanced" class="ghost">高级添加</button><button id="sub-refresh-all" class="ghost">全部更新</button></div>
       </div>
       <div class="card tight">
         <div class="row">
@@ -1072,37 +1094,69 @@ input::placeholder, textarea::placeholder { color: #677a91; }
       </div>
       <span id="set-status" class="status-line" role="status"></span>
       <div id="settings-general" class="settings-body">
-        <div class="card setting-row">
-          <div><h2 id="lang-97">外观主题</h2><p class="sub" id="lang-98">切换后立即生效</p></div>
-          <div class="pills" role="group" aria-label="外观主题">
-            <button id="open-desktop" class="ghost">桌面与语言</button><button id="theme-light" class="pill active" aria-pressed="true">亮色</button>
-            <button id="theme-dark" class="pill" aria-pressed="false">暗色</button>
+        <div class="general-columns">
+          <div class="card preference-card" id="appearance-card">
+            <div class="setting-row">
+              <h2 id="lang-97">外观与语言</h2>
+              <div class="pills" role="group" aria-labelledby="lang-97">
+                <button id="theme-light" class="pill active" aria-pressed="true">亮色</button>
+                <button id="theme-dark" class="pill" aria-pressed="false">暗色</button>
+              </div>
+            </div>
+            <div class="desktop-fields">
+              <label class="field">
+                <span id="lang-261">语言 / Language</span>
+                <select id="desk-language"><option value="zh" id="lang-262">简体中文</option><option value="en">English</option></select>
+              </label>
+              <label class="field">
+                <span id="lang-263">主题强调色</span>
+                <select id="desk-accent"><option value="blue" id="lang-264">海蓝</option><option value="jade" id="lang-265">松绿</option><option value="violet" id="lang-266">紫罗兰</option></select>
+              </label>
+            </div>
+          </div>
+          <div class="card preference-card" id="startup-card">
+            <h2 id="startup-title">启动与托盘</h2>
+            <div class="setting-row">
+              <span id="lang-102">开机启动</span>
+              <button class="switch" role="switch" id="set-autostart" aria-labelledby="lang-102" aria-checked="false"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
+            </div>
+            <span id="autostart-error" class="status-line network-error" role="alert" hidden></span>
+            <div class="setting-row">
+              <span id="lang-267">启动时仅显示托盘</span>
+              <button class="switch" role="switch" id="desk-silent" aria-labelledby="lang-267"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
+            </div>
+            <div class="setting-row">
+              <span id="lang-270">托盘菜单显示实时网速</span>
+              <button class="switch" role="switch" id="desk-speed" aria-labelledby="lang-270"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
+            </div>
           </div>
         </div>
-        <div class="card">
-          <div class="setting-row">
-            <div><h2 id="lang-102">开机启动</h2><p id="autostart-hint" class="sub">登录时自动打开 GClash，开关立即生效</p></div>
-            <button class="switch" role="switch" id="set-autostart" aria-label="开机启动" aria-describedby="autostart-hint" aria-checked="false"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
-          </div>
-          <span id="autostart-error" class="status-line network-error" role="alert" hidden></span>
-        </div>
-        <div class="card setting-row">
-          <div><h2 id="lang-103">网络记录</h2><p class="sub" id="lang-104">实时与历史连接各保留 500 条，开关立即生效</p></div>
+        <div class="general-columns">
+          <div class="card setting-row" id="history-card">
+            <div><h2 id="lang-103">网络记录</h2><p class="sub" id="lang-104">实时与历史连接各保留 500 条</p></div>
             <button class="switch" role="switch" id="set-record-traffic" aria-label="记录网络连接"><span class="knob"><img src="switch-thumb.svg" alt=""></span></button>
+          </div>
+          <div class="card setting-row" id="update-card">
+            <div>
+              <h2 id="lang-105">GClash 更新</h2>
+              <p id="app-version" class="sub"></p>
+              <p id="app-update-status" class="sub" role="status"></p>
+            </div>
+            <button id="app-update-check" class="ghost">检查更新</button>
+          </div>
         </div>
-        <div class="card">
-          <div class="row"><h2 style="margin:0" id="lang-105">GClash 更新</h2><span id="app-version" class="status-line"></span><span class="spacer"></span><button id="app-update-check" class="ghost">检查更新</button></div>
-          <span id="app-update-status" class="status-line" role="status"></span>
-        </div>
-        <div class="card">
-          <h2 id="lang-107">配置备份</h2>
-          <div class="row backup-actions">
-            <button id="open-dav" class="ghost">WebDAV</button><button id="config-export" class="ghost">导出备份</button>
+        <div class="card settings-backup" id="backup-card">
+          <div class="row">
+            <div class="backup-label">
+              <h2 id="lang-107">配置备份</h2>
+              <span id="config-path" class="status-line"></span>
+            </div>
+            <button id="open-dav" class="ghost">WebDAV</button>
+            <button id="config-export" class="ghost">导出备份</button>
+          </div>
+          <div class="row">
             <div id="config-import-slot"><input id="config-import" type="text" placeholder="粘贴备份 JSON 后点击导入恢复"></div>
             <button id="config-import-btn" class="ghost">导入恢复</button>
-          </div>
-          <div class="settings-storage-row">
-            <span id="config-path" class="status-line"></span>
           </div>
         </div>
       </div>
@@ -1328,11 +1382,6 @@ input::placeholder, textarea::placeholder { color: #677a91; }
           <div class="status-line" id="lang-259">上传与下载列保持可排序。下方只关闭当前筛选结果中的活动连接。</div>
           <button id="connections-close" class="ghost danger">关闭筛选结果</button>
         </div>
-        <div class="tool-section" id="tools-desktop" hidden>
-          <div class="grid2"><label class="field"><span id="lang-261">语言 / Language</span><select id="desk-language"><option value="zh" id="lang-262">简体中文</option><option value="en">English</option></select></label><label class="field"><span id="lang-263">主题强调色</span><select id="desk-accent"><option value="blue" id="lang-264">海蓝</option><option value="jade" id="lang-265">松绿</option><option value="violet" id="lang-266">紫罗兰</option></select></label><label class="field"><span id="lang-267">启动时仅显示托盘</span><select id="desk-silent"><option value="0" id="lang-268">关闭</option><option value="1" id="lang-269">开启</option></select></label><label class="field"><span id="lang-270">托盘菜单显示实时网速</span><select id="desk-speed"><option value="0" id="lang-271">关闭</option><option value="1" id="lang-272">开启</option></select></label><label class="field"><span id="lang-273">全局快捷键</span><select id="desk-hotkeys"><option value="0" id="lang-274">关闭</option><option value="1" id="lang-275">开启</option></select></label></div>
-          <div class="status-line" id="lang-276">Ctrl + Shift + P　系统代理　　Ctrl + Shift + T　TUN</div>
-          <div class="status-line" id="lang-277">Ctrl + Shift + M　循环模式　　Ctrl + Shift + G　显示或关闭主窗口</div>
-        </div>
         <div class="tool-section" id="tools-dav" hidden>
           <label class="field"><span id="lang-278">HTTPS WebDAV 目录</span><div id="dav-url-slot"></div></label>
           <div class="grid2"><label class="field"><span id="lang-279">用户名</span><div id="dav-user-slot"></div></label><label class="field"><span id="lang-280">应用密码</span><div id="dav-password-slot"></div></label><label class="field"><span id="lang-281">备份加密口令</span><div id="dav-key-slot"></div></label><label class="field"><span id="lang-282">自动备份间隔（小时，0 停用）</span><div id="dav-hours-slot"></div></label></div>
@@ -1503,8 +1552,8 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <div class="sub-progress" id="row-track" aria-hidden="true"><i id="row-plan"></i></div>
     <div class="sub-card-bottom">
       <span class="sub-expiry" id="row-expiry"></span>
-      <button class="ghost sub-action" id="row-edit">编辑</button>
-      <button class="ghost sub-action" id="row-override">覆写</button>
+      <button class="icon-btn" id="row-edit"><img src="icons/sub-edit.svg" alt=""></button>
+      <button class="icon-btn" id="row-override"><img src="icons/sub-override.svg" alt=""></button>
       <button class="icon-btn" id="row-refresh" aria-label="更新订阅" title="更新订阅"><img id="row-refresh-icon" src="icons/sub-refresh.svg" alt=""></button>
       <button class="icon-btn danger" id="row-delete" aria-label="删除订阅" title="删除订阅"><img src="icons/sub-delete.svg" alt=""></button>
     </div>

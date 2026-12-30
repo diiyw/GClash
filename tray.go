@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	_ "embed"
+	"fmt"
 	"log"
 	"strconv"
+	"time"
 
 	"gclash/core"
 	"gclash/internal/locale"
 
 	"github.com/onix-engine/onix/systray"
+	"golang.design/x/clipboard"
 )
 
 //go:embed internal/desktop/tray.svg
@@ -149,4 +153,33 @@ func (d *desktopApp) updateMenu() {
 	if err := d.tray.SetMenu(d.menu(d.window != nil)); err != nil {
 		log.Printf("更新托盘菜单失败：%v", err)
 	}
+}
+
+func (d *desktopApp) pollTray() {
+	if d.menuRevision != d.session.Engine.RoutingRevision() {
+		d.updateMenu()
+	}
+	if d.options.TraySpeed && time.Since(d.speedAt) >= 2*time.Second {
+		d.speedAt = time.Now()
+		if len(d.tray.Menu) > 1 {
+			items := append(d.tray.Menu[:0:0], d.tray.Menu...)
+			items[1].Label = d.speedLabel()
+			_ = d.tray.SetMenu(items)
+		}
+	}
+}
+
+func (d *desktopApp) speedLabel() string {
+	status := d.session.Engine.Snapshot()
+	return fmt.Sprintf("↓ %.1f   ↑ %.1f KiB/s", float64(status.DownloadRate)/1024, float64(status.UploadRate)/1024)
+}
+
+func copyProxyEnvironment(settings core.Settings) error {
+	if err := clipboard.Init(); err != nil {
+		return err
+	}
+	addr := settings.ProxyAddress()
+	text := fmt.Sprintf("export http_proxy=http://%s https_proxy=http://%s all_proxy=socks5://%s", addr, addr, addr)
+	_, err := clipboard.Write(context.Background(), clipboard.FmtText, []byte(text))
+	return err
 }

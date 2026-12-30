@@ -1016,6 +1016,69 @@ func TestLogLevelSpansFollowNativeText(t *testing.T) {
 	}
 }
 
+func TestGeneralSettingsLayout(t *testing.T) {
+	t.Setenv("GCLASH_HOME", t.TempDir())
+	t.Setenv("GCLASH_NO_CORE", "1")
+	world, page, rt := openUI(t)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "nav-settings", Kind: htmlui.EventClick}); err != nil {
+		t.Fatal(err)
+	}
+	bounds := func(id string) htmlui.Rect {
+		t.Helper()
+		box, ok := boundsOf(world, page, id)
+		if !ok || box.Width <= 0 || box.Height <= 0 {
+			t.Fatalf("%s has no visible bounds: %+v", id, box)
+		}
+		return box
+	}
+	checkLayout := func(width, height float32) {
+		t.Helper()
+		size := scene.ViewportSize{Width: width, Height: height}
+		world.InsertResource(size)
+		settleUI(t, rt, world, 2)
+		panel, backup := bounds("settings-general"), bounds("backup-card")
+		if width >= 640 && backup.Y+backup.Height > panel.Y+panel.Height {
+			t.Errorf("backup requires scrolling at %+v: panel=%+v backup=%+v", size, panel, backup)
+		}
+		checkCard := func(id string, children ...string) htmlui.Rect {
+			t.Helper()
+			card := bounds(id)
+			for _, child := range children {
+				box := bounds(child)
+				if box.X < card.X || box.X+box.Width > card.X+card.Width || box.Y < card.Y || box.Y+box.Height > card.Y+card.Height {
+					t.Errorf("%s outside %s at %+v: %+v %+v", child, id, size, box, card)
+				}
+			}
+			return card
+		}
+		appearance := checkCard("appearance-card", "lang-97", "theme-light", "theme-dark", "desk-language", "desk-accent")
+		startup := checkCard("startup-card", "set-autostart", "desk-silent", "desk-speed")
+		history := checkCard("history-card", "set-record-traffic")
+		update := checkCard("update-card", "app-version", "app-update-check")
+		if language, accent := bounds("desk-language"), bounds("desk-accent"); language.X+language.Width > accent.X || language.Y != accent.Y {
+			t.Errorf("language and accent controls misaligned at %+v: %+v %+v", size, language, accent)
+		}
+		if width < 640 {
+			if appearance.Y+appearance.Height > startup.Y || startup.Y+startup.Height > history.Y || history.Y+history.Height > update.Y || update.Y+update.Height > backup.Y {
+				t.Errorf("stacked settings overlap at %+v", size)
+			}
+		} else if appearance.X+appearance.Width > startup.X || appearance.Y != startup.Y ||
+			appearance.X != history.X || startup.X != update.X || history.Y != update.Y ||
+			startup.Y+startup.Height > update.Y || update.Y+update.Height > backup.Y {
+			t.Errorf("misaligned general settings at %+v: %+v %+v %+v %+v", size, appearance, startup, history, update)
+		}
+	}
+	checkLayout(1100, 720)
+	checkLayout(800, 600)
+	checkLayout(650, 720)
+	checkLayout(500, 600)
+	if err := rt.HandleHTMLEvent(htmlui.Event{Entity: page, ID: "desk-language", Kind: htmlui.EventChange, Value: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	checkLayout(800, 600)
+	checkLayout(1100, 720)
+}
+
 func TestSettingsSectionsKeepDraftsSeparateFromImmediateActions(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
@@ -1057,9 +1120,10 @@ func TestSettingsSectionsKeepDraftsSeparateFromImmediateActions(t *testing.T) {
 	checkSection("core")
 	click("settings-tab-general")
 	click("theme-dark")
+	click("desk-speed")
 	got := readState(t).Settings
-	if got.IPv6 || got.MixedPort == 8123 || got.UIState["theme"] != "dark" {
-		t.Fatal("changing the theme applied the network draft or lost the theme")
+	if got.IPv6 || got.MixedPort == 8123 || got.UIState["theme"] != "dark" || !got.Desktop.TraySpeed {
+		t.Fatal("general preferences applied the network draft or were lost")
 	}
 	if _, ok := boundsOf(world, page, "set-save"); !ok || !strings.Contains(serialize(t, world, page, "settings-hint"), "未保存") {
 		t.Fatal("pending network edits are invisible on the general tab")
@@ -1076,7 +1140,7 @@ func TestSettingsSectionsKeepDraftsSeparateFromImmediateActions(t *testing.T) {
 		t.Fatal("recording preference should take effect immediately")
 	}
 	click("set-save")
-	if saved := readState(t).Settings; !saved.IPv6 || saved.MixedPort != 8123 || saved.RecordTraffic || saved.UIState["theme"] != "dark" {
+	if saved := readState(t).Settings; !saved.IPv6 || saved.MixedPort != 8123 || saved.RecordTraffic || saved.UIState["theme"] != "dark" || !saved.Desktop.TraySpeed {
 		t.Fatal("saving the network draft lost changes to the port, IPv6, recording or theme")
 	}
 	if strings.Contains(serialize(t, world, page, "settings-hint"), "未保存") {

@@ -8,9 +8,6 @@ import (
 	"gclash/core"
 	"gclash/internal/desktop"
 	htmlui "github.com/onix-engine/onix/ui/html"
-	"golang.design/x/hotkey"
-	"os"
-	"runtime"
 )
 
 func TestAdvancedToolsUI(t *testing.T) {
@@ -107,13 +104,12 @@ func TestAdvancedToolsUI(t *testing.T) {
 	if store.WebDAV().URL != "https://example.test/backups" {
 		t.Fatal("missing WebDAV settings")
 	}
-	click("open-desktop")
 	visible("desk-language")
 	change("desk-language", "en")
 	change("desk-accent", "jade")
-	change("desk-speed", "1")
-	save("tools-save")
-	if d := readState(t).Settings.Desktop; d.Language != "en" || d.Accent != "jade" || !d.TraySpeed {
+	click("desk-speed")
+	click("desk-silent")
+	if d := readState(t).Settings.Desktop; d.Language != "en" || d.Accent != "jade" || !d.TraySpeed || !d.Silent {
 		t.Fatal(d)
 	}
 	if !strings.Contains(serialize(t, world, page, "nav-settings"), "Settings") {
@@ -131,9 +127,23 @@ func TestAdvancedToolsUI(t *testing.T) {
 	if _, ok := boundsOf(world, page, "traffic-head-start"); ok {
 		t.Fatal("hidden column still visible")
 	}
+	world, page, rt = openUI(t)
+	click("nav-settings")
+	settleUI(t, rt, world, 2)
+	visible("desk-language")
+	for id, want := range map[string]string{"desk-language": "en", "desk-accent": "jade"} {
+		if got := overviewControlValue(t, world, id); got != want {
+			t.Errorf("%s after restart = %q, want %q", id, got, want)
+		}
+	}
+	for _, id := range []string{"desk-speed", "desk-silent"} {
+		if !strings.Contains(serialize(t, world, page, id), `aria-checked="true"`) {
+			t.Errorf("%s not restored", id)
+		}
+	}
 }
 
-func TestDesktopMenuAndKeys(t *testing.T) {
+func TestDesktopTrayMenu(t *testing.T) {
 	t.Setenv("GCLASH_HOME", t.TempDir())
 	t.Setenv("GCLASH_NO_CORE", "1")
 	s, err := desktop.Start(true, func() {})
@@ -148,7 +158,6 @@ func TestDesktopMenuAndKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &desktopApp{session: s}
-	d.keys.commands = make(chan hotkey.Key, 2)
 	d.updateMenu()
 	if !strings.Contains(d.tray.Menu[1].Label, "KiB/s") {
 		t.Fatal("missing speed")
@@ -163,35 +172,8 @@ func TestDesktopMenuAndKeys(t *testing.T) {
 	if !changed {
 		t.Fatal("tray did not toggle profile")
 	}
-	d.keys.commands <- hotkey.KeyP
-	d.keys.commands <- hotkey.KeyM
-	d.pollDesktop()
-	d.pollDesktop()
-	if !s.Engine.Snapshot().SystemProxy || s.Engine.Snapshot().Mode != core.ModeGlobal {
-		t.Fatal("hotkey commands were not applied")
-	}
+	d.pollTray()
 	if d.tray.Menu[0].Label != "Show window" || !strings.Contains(d.tray.Menu[1].Label, "KiB/s") {
 		t.Fatal("lost menu after periodic refresh")
-	}
-}
-
-// Opt in only under an isolated virtual display, never grab desktop shortcuts
-// from the developer's running session during ordinary tests.
-func TestVirtualDisplayShortcuts(t *testing.T) {
-	if runtime.GOOS != "linux" || os.Getenv("GCLASH_TEST_XVFB") != "1" {
-		t.Skip("run under xvfb-run")
-	}
-	var keys shortcuts
-	defer keys.close()
-	for range 2 {
-		if err := keys.configure(true); err != nil {
-			t.Fatal(err)
-		}
-		if len(keys.bindings) != 4 {
-			t.Fatal("incomplete registration")
-		}
-		if err := keys.configure(false); err != nil {
-			t.Fatal(err)
-		}
 	}
 }

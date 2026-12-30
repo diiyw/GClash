@@ -1743,23 +1743,35 @@ func TestSubscriptionCardsRenderGrid(t *testing.T) {
 			t.Errorf("missing subscription quota %q", quota)
 		}
 	}
-	// Relabelling nodes from the subscription page was removed, so the card
-	// only offers refresh and delete.
 	if strings.Contains(markup, "改名") {
 		t.Fatalf("the rename action is still rendered: %s", markup)
 	}
-	// Refresh and delete are icon-only buttons carrying a tooltip.
-	if strings.Contains(markup, ">更新<") || strings.Contains(markup, ">删除<") {
-		t.Fatalf("the actions still carry text: %s", markup)
-	}
-	if !strings.Contains(markup, `title="更新订阅"`) || !strings.Contains(markup, `title="删除订阅"`) {
-		t.Fatalf("the icon actions have no tooltip: %s", markup)
-	}
-	if _, ok := boundsOf(world, page, "sub-refresh-0"); !ok {
+	first, ok := boundsOf(world, page, "sub-refresh-0")
+	if !ok {
 		t.Fatal("the card has no refresh action")
 	}
+	surface, _ := world.Get[htmlui.Surface](page)
+	for _, action := range []struct{ id, icon, label, text string }{
+		{"edit", "edit", "编辑订阅", "编辑"},
+		{"override", "override", "编辑订阅覆写", "覆写"},
+		{"refresh", "refresh", "更新订阅", "更新"},
+		{"del", "delete", "删除订阅", "删除"},
+	} {
+		id := "sub-" + action.id + "-0"
+		if box, ok := boundsOf(world, page, id); !ok || box.Width != first.Width || box.Height != first.Height || box.Y != first.Y {
+			t.Errorf("%s does not align with refresh: %+v vs %+v", id, box, first)
+		}
+		button := serialize(t, world, page, id)
+		src := "icons/sub-" + action.icon + ".svg"
+		if !strings.Contains(button, `src="`+src+`"`) || strings.Contains(button, ">"+action.text+"<") ||
+			!strings.Contains(button, `title="`+action.label+`"`) || !strings.Contains(button, `aria-label="`+action.label+`"`) {
+			t.Errorf("expected a labelled icon button: %s", button)
+		}
+		if _, ok := surface.Images.Provider.ResolveHTMLImage(src, 16, 16); !ok {
+			t.Errorf("cannot load %s", src)
+		}
+	}
 	// Two cards per row.
-	first, _ := boundsOf(world, page, "sub-refresh-0")
 	second, _ := boundsOf(world, page, "sub-refresh-1")
 	if first.Y != second.Y || !(first.X < second.X) {
 		t.Fatalf("cards are not side by side: %+v %+v", first, second)

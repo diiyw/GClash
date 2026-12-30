@@ -17,6 +17,8 @@
     "tun-install": { "kind": "image", "path": "icons/tun-install.svg" },
     "tun-uninstall": { "kind": "image", "path": "icons/tun-uninstall.svg" },
     "takeover-settings": { "kind": "image", "path": "icons/takeover-settings.svg" },
+    "sub-edit": { "kind": "image", "path": "icons/sub-edit.svg" },
+    "sub-override": { "kind": "image", "path": "icons/sub-override.svg" },
     "sub-refresh": { "kind": "image", "path": "icons/sub-refresh.svg" },
     "sub-delete": { "kind": "image", "path": "icons/sub-delete.svg" },
     "caret-down": { "kind": "image", "path": "icons/caret-down.svg" },

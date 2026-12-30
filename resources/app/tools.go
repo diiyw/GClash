@@ -17,7 +17,7 @@ import (
 )
 
 var toolTitles = map[string]string{
-	"chain": "链式代理", "providers": "代理提供者", "ports": "独立端口与网卡", "pac": "PAC 与系统代理守护", "checks": "出口与解锁检测", "report": "运行诊断", "columns": "连接管理", "desktop": "桌面与语言", "dav": "WebDAV 备份与恢复",
+	"chain": "链式代理", "providers": "代理提供者", "ports": "独立端口与网卡", "pac": "PAC 与系统代理守护", "checks": "出口与解锁检测", "report": "运行诊断", "columns": "连接管理", "dav": "WebDAV 备份与恢复",
 }
 
 type toolDialog struct {
@@ -149,12 +149,6 @@ func (m *Mod) openTool(page string) {
 		m.toolInput("net-pac-script", cmp.Or(n.Script, core.DefaultPAC))
 		m.toolToggle("net-mode", n.PAC)
 		m.toolToggle("net-guard", n.Guard)
-	case "desktop":
-		m.toolSelect("desk-language", []string{"zh", "en"}, d.Language)
-		m.toolSelect("desk-accent", []string{"blue", "jade", "violet"}, d.Accent)
-		m.toolToggle("desk-silent", d.Silent)
-		m.toolToggle("desk-speed", d.TraySpeed)
-		m.toolToggle("desk-hotkeys", d.Hotkeys)
 	case "dav":
 		dav := m.store.WebDAV()
 		for k, v := range map[string]string{"dav-url": dav.URL, "dav-user": dav.User, "dav-password": dav.Password, "dav-key": dav.Passphrase, "dav-hours": strconv.Itoa(dav.Hours)} {
@@ -488,39 +482,20 @@ func (m *Mod) saveTool() error {
 		}
 		m.closeTool()
 		m.setStatus("已保存 WebDAV 设置")
-	case "desktop", "columns":
-		old := m.store.SettingsSnapshot().Desktop
-		d := old
-		if t.page == "columns" {
-			for i := range d.Columns {
-				d.Columns[i] = f["col-"+strconv.Itoa(i)]
-			}
-		} else {
-			d.Accent, d.Language = f["desk-accent"], f["desk-language"]
-			d.Silent, d.TraySpeed, d.Hotkeys = f["desk-silent"] == "1", f["desk-speed"] == "1", f["desk-hotkeys"] == "1"
+	case "columns":
+		var cols [4]string
+		for i := range cols {
+			cols[i] = f["col-"+strconv.Itoa(i)]
 		}
-		configure := m.session.ConfigureHotkeys
-		if configure != nil && old.Hotkeys != d.Hotkeys {
-			if err := configure(d.Hotkeys); err != nil {
-				return err
-			}
-		}
-		if err := m.store.Update(func(s *core.State) error { s.Settings.Desktop = d; return nil }); err != nil {
-			if configure != nil {
-				_ = configure(old.Hotkeys)
-			}
+		if err := m.store.Update(func(s *core.State) error {
+			s.Settings.Desktop.Columns = cols
+			return nil
+		}); err != nil {
 			return err
 		}
-		m.settings.Desktop = d
+		m.settings.Desktop.Columns = cols
 		m.closeTool()
-		m.engine.NotifyProxyChange()
-		m.renderTheme()
-		m.localize()
-		m.renderCounters()
-		m.refreshStatus()
-		if m.currentView == "traffic" {
-			m.renderTraffic()
-		}
+		m.renderTraffic()
 	}
 	return nil
 }
