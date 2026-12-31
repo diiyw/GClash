@@ -268,6 +268,7 @@ func TestProjectUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	click("set-save")
+	waitForSettingsSave(t, runtime, world, page)
 	state = readState(t)
 	if state.Settings.MixedPort != 8123 || !state.Settings.AllowLan || !state.Settings.DisableAutoFollow {
 		t.Fatalf("settings did not persist: %#v", state.Settings)

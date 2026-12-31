@@ -47,4 +47,4 @@ jobs:
           go-version: '1.27.3'
           cache: true
       - run: go test ./internal/emoji -count=1
-      - run: go test . -run '^(TestNodeCardsRendersGrid|TestWindowUsesSystemFont)$' -count=1
+      - run: go test . -run '^(TestNodeCardsRendersGrid|TestWindowUsesSystemFont|TestWindowsTrayEmoji)$' -count=1

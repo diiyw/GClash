@@ -481,7 +481,7 @@ func (m *Mod) renderNodeList() {
 		group.canDownload = slices.ContainsFunc(group.Nodes, testableNode)
 		order := m.groupSortIndex(groupSlug(group.Label))
 		m.filterMembers(&group, global)
-		m.sortGroupNodes(group.Proxy.Name, group.Nodes, order)
+		m.sortGroupNodes(group.Nodes, order)
 		if query != "" && len(group.Nodes) == 0 {
 			continue
 		}
@@ -493,7 +493,7 @@ func (m *Mod) renderNodeList() {
 	}
 }
 
-func (m *Mod) sortGroupNodes(group string, nodes []*core.Node, order int) {
+func (m *Mod) sortGroupNodes(nodes []*core.Node, order int) {
 	switch nodeSortOptions[order].value {
 	case "name":
 		sort.SliceStable(nodes, func(i, j int) bool { return strings.ToLower(nodes[i].Name) < strings.ToLower(nodes[j].Name) })
@@ -507,8 +507,6 @@ func (m *Mod) sortGroupNodes(group string, nodes []*core.Node, order int) {
 				return -node.DownloadRate
 			}
 			switch {
-			case m.measuring(group, node, false):
-				return 100003
 			case node.Delay > 0:
 				return int64(node.Delay)
 			case node.Delay == core.DelayTimeout:
@@ -516,7 +514,7 @@ func (m *Mod) sortGroupNodes(group string, nodes []*core.Node, order int) {
 			case node.Delay == core.DelayError:
 				return 100002
 			default:
-				return 100004
+				return 100003
 			}
 		}
 		sort.SliceStable(nodes, func(i, j int) bool { return rank(nodes[i]) < rank(nodes[j]) })

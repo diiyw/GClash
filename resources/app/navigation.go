@@ -190,6 +190,16 @@ func (m *Mod) renderTheme() {
 		}
 		root.SetAttribute("class", classes)
 	}
+	primarySuffix := ".svg"
+	if theme == "dark" && (m.settings.Desktop.Accent == "" || m.settings.Desktop.Accent == "blue") {
+		primarySuffix = "-dark.svg"
+	}
+	if icon, ok := m.document.FindByID("set-save-icon"); ok {
+		icon.SetAttribute("src", "icons/save"+primarySuffix)
+	}
+	if icon, ok := m.document.FindByID("check-run-icon"); ok {
+		icon.SetAttribute("src", "icons/check-refresh"+primarySuffix)
+	}
 	m.renderNavigation()
 	for _, name := range []string{"light", "dark"} {
 		if button, ok := m.document.FindByID("theme-" + name); ok {

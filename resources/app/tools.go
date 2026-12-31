@@ -21,19 +21,20 @@ var toolTitles = map[string]string{
 }
 
 type toolDialog struct {
-	page, confirm string
-	closing       bool
-	fields        map[string]string
-	chain         core.ProxyChain
-	nodes         []core.Node
-	targets       []string
-	providers     []core.ProviderStatus
-	cancel        context.CancelFunc
-	result        chan toolResult
+	page, confirm, expanded string
+	closing                 bool
+	fields                  map[string]string
+	chain                   core.ProxyChain
+	nodes                   []core.Node
+	targets                 []string
+	providers               []core.ProviderStatus
+	cancel                  context.CancelFunc
+	result                  chan toolResult
 }
 
 type toolResult struct {
 	output, text, message   string
+	checks                  []core.ExitCheck
 	providers               []core.ProviderStatus
 	files                   []string
 	saved, restored, listed bool
@@ -92,7 +93,10 @@ func (m *Mod) openTool(page string) {
 	m.setPageStatus("tools-status", "")
 	m.hideControl("tools-save", page == "checks" || page == "providers" || page == "report")
 	m.setPageStatus("tools-save", "保存并应用")
-	m.hideControl("tools-dialog", false)
+	dialog, _ := m.document.FindByID("tools-dialog")
+	dialog.SetAttribute("data-page", page)
+	dialog.SetHidden(false)
+	m.hideControl("check-globe", page != "checks")
 	s := m.store.SettingsSnapshot()
 	n, d := s.Network, s.Desktop
 	switch page {
@@ -118,7 +122,7 @@ func (m *Mod) openTool(page string) {
 		m.setPageStatus("provider-output", "")
 		m.toolClick("provider-list")
 	case "checks":
-		m.setPageStatus("check-output", "")
+		m.renderChecks(nil, false, nil)
 	case "report":
 		m.toolClick("report-state")
 	case "columns":
@@ -166,7 +170,11 @@ func (m *Mod) closeTool() {
 		}
 	}
 	m.setPageStatus("report-output", "")
-	m.setPageStatus("check-output", "")
+	if m.tools.page == "checks" {
+		list, _ := m.document.FindByID("check-list")
+		list.Clear()
+		m.renderExitIP(core.ExitCheck{}, false)
+	}
 	m.hideControl("tools-dialog", true)
 	m.tools = toolDialog{}
 }
@@ -285,6 +293,19 @@ func (m *Mod) toolClick(id string) {
 	if t.result != nil {
 		return
 	}
+	if t.page == "checks" {
+		if id == "check-start" {
+			engine := m.engine
+			m.renderChecks(nil, true, nil)
+			m.runTool(func(ctx context.Context) toolResult {
+				checks, err := engine.CheckExitDetails(ctx)
+				return toolResult{checks: checks, err: err}
+			})
+		} else if id == "check-ip-error" || strings.HasPrefix(id, "check-toggle-") {
+			m.toggleCheck(id)
+		}
+		return
+	}
 	if id == "chain-add" || strings.HasPrefix(id, "step-") {
 		m.editChain(id)
 		return
@@ -306,13 +327,10 @@ func (m *Mod) toolClick(id string) {
 		chain := m.store.SettingsSnapshot().Chain
 		chain.Enabled = false
 		m.applyTool(func() error { return engine.SetChain(chain) })
-	case "report-state", "report-config", "check-start":
+	case "report-state", "report-config":
 		m.runTool(func(ctx context.Context) (r toolResult) {
 			r.output = "report-output"
 			switch id {
-			case "check-start":
-				r.output = "check-output"
-				r.text, r.err = engine.CheckExit(ctx)
 			case "report-config":
 				r.text, r.err = engine.ConfigPreview()
 			case "report-state":
@@ -509,7 +527,9 @@ func (m *Mod) runTool(fn func(context.Context) toolResult) {
 	ch := make(chan toolResult, 1)
 	m.tools.cancel, m.tools.result = cancel, ch
 	m.tools.confirm = ""
-	m.setPageStatus("tools-status", "处理中…")
+	if m.tools.page != "checks" {
+		m.setPageStatus("tools-status", "处理中…")
+	}
 	wake := m.wakeTun
 	go func() {
 		defer cancel()
@@ -526,6 +546,10 @@ func (m *Mod) finishTool() {
 		m.tools.result, m.tools.cancel = nil, nil
 		if m.tools.closing && !r.saved && !r.restored {
 			m.closeTool()
+			return
+		}
+		if m.tools.page == "checks" {
+			m.renderChecks(r.checks, false, r.err)
 			return
 		}
 		if r.output != "" {

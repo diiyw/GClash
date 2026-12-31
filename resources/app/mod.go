@@ -25,6 +25,7 @@ import (
 type Mod struct {
 	localized bool
 	tools     toolDialog
+	operation operationDialog
 	session   *desktop.Session
 	store     *core.Store
 	engine    *core.Engine
@@ -290,6 +291,7 @@ func (m *Mod) Update(c *module.Context, _ module.Tick) error {
 	m.finishPicks()
 	m.finishProfileEdit()
 	m.finishTool()
+	m.pollOperation()
 	switch m.currentView {
 	case "rules":
 		m.refreshRuleRows(c.Content())
@@ -468,6 +470,9 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 	event, ok := message.Value[module.Input]()
 	if !ok {
 		return module.ErrType
+	}
+	if event.HTMLKind != htmlui.EventClick && (m.session.SettingsTask != nil || m.operation.task != nil) {
+		return nil
 	}
 	switch event.HTMLKind {
 	case htmlui.EventClick:

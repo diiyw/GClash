@@ -65,9 +65,9 @@ func emojiCandidate(r rune) bool {
 		r == '\ufe0f' || r == '\u20e3'
 }
 
-func (s *shaper) matches(value string) iter.Seq[emojiMatch] {
-	return func(yield func(emojiMatch) bool) {
-		if s == nil || strings.IndexFunc(value, emojiCandidate) < 0 {
+func candidates(value string) iter.Seq2[int, int] {
+	return func(yield func(int, int) bool) {
+		if strings.IndexFunc(value, emojiCandidate) < 0 {
 			return
 		}
 		clusters := graphemes.FromString(value)
@@ -80,7 +80,20 @@ func (s *shaper) matches(value string) iter.Seq[emojiMatch] {
 			if strings.IndexFunc(cluster, emojiCandidate) < 0 {
 				continue
 			}
-			if glyph := s.glyph(cluster); glyph != 0 && !yield(emojiMatch{clusters.Start(), clusters.End(), glyph}) {
+			if !yield(clusters.Start(), clusters.End()) {
+				return
+			}
+		}
+	}
+}
+
+func (s *shaper) matches(value string) iter.Seq[emojiMatch] {
+	return func(yield func(emojiMatch) bool) {
+		if s == nil {
+			return
+		}
+		for start, end := range candidates(value) {
+			if glyph := s.glyph(value[start:end]); glyph != 0 && !yield(emojiMatch{start, end, glyph}) {
 				return
 			}
 		}

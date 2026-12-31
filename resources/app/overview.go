@@ -211,7 +211,7 @@ func (m *Mod) renderOverviewNodes(group core.CoreProxy, nodes map[string]*core.N
 		list.Append(m.messageRow("无可用节点"))
 		return
 	}
-	m.sortGroupNodes(group.Name, members, order)
+	m.sortGroupNodes(members, order)
 	m.overviewCards.nodes = members
 	m.renderOverviewCards()
 }

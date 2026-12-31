@@ -132,8 +132,10 @@ type checkTransport struct{}
 func (checkTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	body := "ok"
 	switch r.URL.Host {
-	case "ipinfo.io":
-		body = `{"ip":"192.0.2.9","country":"XX"}`
+	case "api.ipquery.io":
+		if r.URL.Query().Get("format") == "json" {
+			body = `{"ip":"192.0.2.9","location":{"country_code":"SG","state":"Singapore","city":"Singapore"},"isp":{"asn":"AS64496","org":"Example Networks"}}`
+		}
 	case "www.netflix.com":
 		body = "80018499 og:title"
 	case "www.youtube.com":
@@ -145,10 +147,34 @@ func (checkTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestServiceChecks(t *testing.T) {
-	text := runChecks(t.Context(), &http.Client{Transport: checkTransport{}})
-	for _, want := range []string{"192.0.2.9", "地区受限", "状态未知", "片目可访问"} {
-		if !strings.Contains(text, want) {
-			t.Fatal(text)
+	got := runChecks(t.Context(), &http.Client{Transport: checkTransport{}})
+	if len(got) != 6 || got[0].IP != "192.0.2.9" || got[0].Location != "SG · Singapore" || got[0].Org != "AS64496 Example Networks" {
+		t.Fatalf("unexpected exit information: %+v", got)
+	}
+	for i, want := range []string{"可访问", "可访问", "可访问", "地区受限", "片目可访问", "解锁状态未知"} {
+		if got[i].Summary != want || got[i].Accessible != (i != 3 && i != 5) || got[i].StatusCode != 200 || got[i].Err != nil {
+			t.Errorf("check %d = %+v, want %s", i, got[i], want)
+		}
+	}
+}
+
+func TestIPQueryResponses(t *testing.T) {
+	r := ExitCheck{Service: "IP", StatusCode: http.StatusOK}
+	if _, ok := r.classify([]byte(`{"ip":"2001:db8::1","location":{"country":"Japan","city":"Tokyo"},"isp":{"isp":"Example ISP"}}`)); !ok ||
+		r.IP != "2001:db8::1" || r.Location != "Japan · Tokyo" || r.Org != "Example ISP" {
+		t.Fatalf("unexpected IPv6 result: %+v", r)
+	}
+	for _, tc := range []struct {
+		code       int
+		body, want string
+	}{
+		{http.StatusTooManyRequests, "Too Many Requests", "请求过多"},
+		{http.StatusOK, `{"ip":"invalid"}`, "出口信息不可用"},
+		{http.StatusOK, "<html>error</html>", "出口信息不可用"},
+	} {
+		r := ExitCheck{Service: "IP", StatusCode: tc.code}
+		if summary, ok := r.classify([]byte(tc.body)); ok || summary != tc.want || r.IP != "" {
+			t.Errorf("status %d: got %q, accessible=%v, IP=%q", tc.code, summary, ok, r.IP)
 		}
 	}
 }

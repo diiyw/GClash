@@ -76,13 +76,31 @@ func TestDelayScopeExpiryHistoryAndOrder(t *testing.T) {
 
 	m.testing = true
 	nodes := []*core.Node{{Name: "unknown"}, {Name: "N", ID: "n"}, {Name: "error", Delay: core.DelayError}, {Name: "timeout", Delay: core.DelayTimeout}, {Name: "B", Delay: 80}, {Name: "A", Delay: 15}, {Name: "C", Delay: 80}}
-	m.sortGroupNodes("Main", nodes, 1)
+	m.sortGroupNodes(nodes, 1)
 	var got []string
 	for _, n := range nodes {
 		got = append(got, n.Name)
 	}
-	if !slices.Equal(got, []string{"A", "B", "C", "timeout", "error", "N", "unknown"}) {
+	if !slices.Equal(got, []string{"A", "B", "C", "timeout", "error", "unknown", "N"}) {
 		t.Fatalf("unexpected delay order %q", got)
+	}
+}
+
+func TestPingKeepsPreviousRankUntilResult(t *testing.T) {
+	m := Mod{testing: true, testGroupName: "Main", testNodes: map[string]string{"N": "n"}}
+	target := &core.Node{Name: "N", ID: "n", Delay: 40}
+	nodes := []*core.Node{{Name: "B", Delay: 80}, target, {Name: "A", Delay: 15}}
+	m.sortGroupNodes(nodes, 1)
+	if nodes[1] != target {
+		t.Fatal("pending ping changed the node's position")
+	}
+
+	m.testing = false
+	m.cacheDelays(map[string]int64{"N": 10}, time.Now())
+	m.applyDelays("Main", nodes)
+	m.sortGroupNodes(nodes, 1)
+	if nodes[0].ID != target.ID {
+		t.Fatal("new ping result did not move the node to first place")
 	}
 }
 

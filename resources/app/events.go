@@ -6,9 +6,14 @@ import (
 	"strings"
 
 	"gclash/core"
+	"gclash/internal/desktop"
 )
 
 func (m *Mod) onClick(id string) error {
+	if m.operation.task != nil || m.session.SettingsTask != nil {
+		m.operationClick(id)
+		return nil
+	}
 	if m.tools.page != "" {
 		m.toolClick(id)
 		return nil
@@ -192,6 +197,7 @@ func (m *Mod) onClick(id string) error {
 		return nil
 	case "set-save":
 		m.saveSettings()
+		return nil
 	case "core-refresh":
 		m.redetectCore()
 	case "log-pause":
@@ -254,11 +260,8 @@ func (m *Mod) onClick(id string) error {
 			m.setStatus(err.Error())
 		}
 	case "core-restart":
-		if err := m.engine.RestartCore(); err != nil {
-			m.setStatus("重启内核失败：" + err.Error())
-		} else {
-			m.setStatus("内核已重启")
-		}
+		m.startOperation(desktop.RestartCore, m.engine.RestartCore)
+		return nil
 	case "core-update-geo":
 		m.setStatus("正在更新 Geo 数据…")
 		go func() {

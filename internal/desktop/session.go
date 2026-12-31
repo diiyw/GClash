@@ -27,8 +27,9 @@ type Session struct {
 	detached        atomic.Bool
 
 	// Tray actions and window updates both run on the Onix UI thread.
-	TrayChanged bool
-	TrayError   string
+	TrayChanged  bool
+	TrayError    string
+	SettingsTask *SettingsTask
 
 	Started        bool
 	CoreVersion    string
@@ -182,4 +183,36 @@ func (s *Session) StartInstall() bool {
 		s.InstallResults <- result
 	}()
 	return true
+}
+
+// Operation identifies the action that owns the settings progress dialog.
+type Operation int
+
+const (
+	SaveSettings Operation = iota
+	RestartCore
+)
+
+type SettingsTask struct {
+	Kind     Operation
+	Run      func() error
+	OnFinish func(error)
+	Done     <-chan error
+}
+
+// StartSettingsTask is called on the UI thread by either the tray or the window.
+// The task captures a form snapshot, so retry also works after a window reopen.
+func (s *Session) StartSettingsTask(task SettingsTask, wake func()) {
+	if s.SettingsTask != nil {
+		return
+	}
+	done := make(chan error, 1)
+	task.Done = done
+	s.SettingsTask = &task
+	go func() {
+		done <- task.Run()
+		if wake != nil {
+			wake()
+		}
+	}()
 }

@@ -602,7 +602,8 @@ func TestDynamicIconsDeclaredForPackaging(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"caret-down", "caret-right", "node-expand-all", "node-collapse-all", "group-sort-default", "group-sort-name", "group-sort-result", "group-ping", "group-download", "group-stop", "takeover-settings", "tun-install", "tun-uninstall", "sysproxy", "tun", "selected"} {
+	for _, name := range []string{"caret-down", "caret-right", "node-expand-all", "node-collapse-all", "group-sort-default", "group-sort-name", "group-sort-result", "group-ping", "group-download", "group-stop", "takeover-settings", "tun-install", "tun-uninstall", "sysproxy", "tun", "selected",
+		"save", "save-dark", "check-refresh", "check-refresh-dark", "globe", "progress", "result-ok", "result-warn", "result-error", "service-google", "service-github", "service-youtube", "service-netflix", "service-chatgpt"} {
 		path := "resources/app/icons/" + name + ".svg"
 		if !declared[path] {
 			t.Errorf("%s is not declared for packaging", path)
@@ -950,6 +951,14 @@ func TestThemeSelectionSurvivesOtherPreferencesAndRestart(t *testing.T) {
 		if want := "icons/" + activeNav + iconSuffix + ".svg"; src != want {
 			t.Fatalf("wanted %s theme icon %q, got %q", theme, want, src)
 		}
+		refresh, _ := htmlui.NodeByID(world, page, "check-run-icon")
+		want := "icons/check-refresh.svg"
+		if theme == "dark" {
+			want = "icons/check-refresh-dark.svg"
+		}
+		if got, _ := refresh.Attribute("src"); got != want {
+			t.Fatalf("wanted %s refresh icon %q, got %q", theme, want, got)
+		}
 	}
 	check("light", "nav-overview", "-active-light")
 	click("nav-settings")
@@ -1140,6 +1149,7 @@ func TestSettingsSectionsKeepDraftsSeparateFromImmediateActions(t *testing.T) {
 		t.Fatal("recording preference should take effect immediately")
 	}
 	click("set-save")
+	waitForSettingsSave(t, rt, world, page)
 	if saved := readState(t).Settings; !saved.IPv6 || saved.MixedPort != 8123 || saved.RecordTraffic || saved.UIState["theme"] != "dark" || !saved.Desktop.TraySpeed {
 		t.Fatal("saving the network draft lost changes to the port, IPv6, recording or theme")
 	}
@@ -1269,6 +1279,7 @@ func TestAutomaticGroupCards(t *testing.T) {
 	}
 	click("set-auto-close")
 	click("set-save")
+	waitForSettingsSave(t, rt, world, page)
 	if !readState(t).Settings.DisableAutoClose {
 		t.Fatal("auto-close setting not saved")
 	}

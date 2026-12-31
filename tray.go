@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gclash/core"
+	"gclash/internal/desktop"
 	"gclash/internal/locale"
 
 	"github.com/onix-engine/onix/systray"
@@ -61,7 +62,19 @@ func (d *desktopApp) menu(open bool) []systray.Item {
 			systray.Item{Label: "TUN", Checked: s.Engine.Snapshot().Tun, Action: func() { d.trayResult(s.Engine.SetTun(!s.Engine.Snapshot().Tun)) }},
 			systray.Item{Label: "订阅", Disabled: len(profiles) == 0, Submenu: profiles},
 			systray.Item{Label: "复制代理环境变量", Action: func() { d.trayResult(copyProxyEnvironment(s.Store.SettingsSnapshot())) }},
-			systray.Item{Label: "重启内核", Action: func() { d.trayResult(s.Engine.RestartCore()) }},
+			systray.Item{Label: "重启内核", Action: func() {
+				if s.SettingsTask != nil {
+					return
+				}
+				if d.window != nil {
+					s.StartSettingsTask(desktop.SettingsTask{
+						Kind: desktop.RestartCore, Run: s.Engine.RestartCore, OnFinish: d.trayResult,
+					}, d.window.RequestRender)
+					d.window.RequestRender()
+				} else {
+					d.trayResult(s.Engine.RestartCore())
+				}
+			}},
 			systray.Item{Label: "重启 GClash", Action: func() { d.restart = true; d.tray.Quit() }},
 		)
 		if s.TrayError != "" {

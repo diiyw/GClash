@@ -154,6 +154,7 @@ func TestGroupFilterAndURLSettings(t *testing.T) {
 	click("set-auto-delay")
 	change("set-auto-delay-minutes", "7")
 	click("set-save")
+	waitForSettingsSave(t, rt, world, page)
 	if s := readState(t).Settings; !s.AutoDelay || s.AutoDelayMinutes != 7 {
 		t.Fatalf("unexpected auto-delay settings %t %d", s.AutoDelay, s.AutoDelayMinutes)
 	}

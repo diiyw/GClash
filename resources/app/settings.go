@@ -8,6 +8,7 @@ import (
 
 	"gclash/core"
 	"gclash/internal/autostart"
+	"gclash/internal/desktop"
 	"gclash/internal/emoji"
 
 	"github.com/onix-engine/onix/module"
@@ -113,34 +114,32 @@ func (m *Mod) saveSettings() {
 		}
 		minutes = core.DefaultSettings().AutoDelayMinutes
 	}
-	applyErr := m.engine.EditSettings(func(settings *core.Settings) {
-		settings.MixedPort = port
-		settings.TestTimeout = timeout
-		settings.Controller = controller
-		settings.Secret = strings.TrimSpace(m.setSecret)
-		if level := strings.TrimSpace(m.setLog); level != "" {
-			settings.LogLevel = level
-		}
-		settings.TestURL = testURL
-		settings.AllowLan = m.setAllowLan
-		settings.IPv6 = m.setIPv6
-		settings.UnifiedDelay = m.setUnified
-		settings.DisableAutoFollow = !m.setFollow
-		settings.DisableAutoClose = !m.setAutoClose
-		settings.AutoDelay = m.setAutoDelay
-		settings.AutoDelayMinutes = minutes
-		settings.CoreBinary = strings.TrimSpace(m.setCore)
+	// Snapshot the form on the UI thread and merge only those fields into
+	// the latest settings when the engine acquires its configuration lock.
+	engine := m.engine
+	secret, level, binary := strings.TrimSpace(m.setSecret), strings.TrimSpace(m.setLog), strings.TrimSpace(m.setCore)
+	lan, ipv6, unified := m.setAllowLan, m.setIPv6, m.setUnified
+	follow, closeConnections, autoDelay := m.setFollow, m.setAutoClose, m.setAutoDelay
+	m.startOperation(desktop.SaveSettings, func() error {
+		return engine.EditSettings(func(settings *core.Settings) {
+			settings.MixedPort = port
+			settings.TestTimeout = timeout
+			settings.Controller = controller
+			settings.Secret = secret
+			if level != "" {
+				settings.LogLevel = level
+			}
+			settings.TestURL = testURL
+			settings.AllowLan = lan
+			settings.IPv6 = ipv6
+			settings.UnifiedDelay = unified
+			settings.DisableAutoFollow = !follow
+			settings.DisableAutoClose = !closeConnections
+			settings.AutoDelay = autoDelay
+			settings.AutoDelayMinutes = minutes
+			settings.CoreBinary = binary
+		})
 	})
-	if applyErr != nil {
-		// Keep the draft visible so the user can correct it and retry.
-		m.setStatus("设置未保存：" + applyErr.Error())
-		return
-	}
-	m.settings = m.store.SettingsSnapshot()
-	m.applySettingsDraft(m.settings)
-	m.renderCoreVersion()
-	m.renderSettingsForm()
-	m.setStatus("设置已保存并应用")
 }
 
 func (m *Mod) renderSwitches() {

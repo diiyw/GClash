@@ -22,7 +22,6 @@ import (
 	"github.com/onix-engine/onix/font"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
-	"github.com/onix-engine/onix/systray"
 	"github.com/onix-engine/onix/text"
 	windowsvg "github.com/onix-engine/onix/window/codec/svg"
 )
@@ -51,7 +50,7 @@ type desktopApp struct {
 	restart      bool
 	speedAt      time.Time
 	application  onix.Application
-	tray         systray.Tray
+	tray         desktopTray
 	window       *onix.App
 	plan         *project.CompiledProject
 	source       fs.FS
@@ -160,7 +159,7 @@ func run(ctx context.Context, quit func()) error {
 	// BetweenFrames is not called while the tray has no window.
 	stopWake := context.AfterFunc(ctx, d.tray.Quit)
 	defer stopWake()
-	return d.application.RunWithTray(&openedTray{Tray: &d.tray, app: d})
+	return d.application.RunWithTray(&openedTray{desktopTray: &d.tray, app: d})
 }
 
 // The last window, its layouts and the renderer must be gone before this runs.
@@ -175,7 +174,7 @@ func releaseWindowCaches() {
 // Probe tray availability before loading the UI. Onix owns dispatch and
 // cleanup once the event loop starts.
 type openedTray struct {
-	*systray.Tray
+	*desktopTray
 	app  *desktopApp
 	idle bool
 }
@@ -188,7 +187,7 @@ func (idleWake) Wake() {}
 func (t *openedTray) Dispatch(window interface{ Wake() }) bool {
 	if window != nil || !t.app.options.TraySpeed {
 		t.idle = false
-		return t.Tray.Dispatch(window)
+		return t.desktopTray.Dispatch(window)
 	}
 	if !t.idle {
 		t.idle = true
@@ -198,7 +197,7 @@ func (t *openedTray) Dispatch(window interface{ Wake() }) bool {
 	if t.app.window == nil {
 		time.Sleep(50 * time.Millisecond)
 	}
-	return t.Tray.Dispatch(idleWake{})
+	return t.desktopTray.Dispatch(idleWake{})
 }
 
 func (openedTray) Open() error { return nil }

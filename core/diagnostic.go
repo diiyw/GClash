@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,23 +18,20 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// These checks are opt-in. Use only the running mixed listener so a failed
-// proxy request cannot silently fall back to the application's own network.
-func (e *Engine) CheckExit(ctx context.Context) (string, error) {
-	e.mu.RLock()
-	port := e.appliedPort
-	e.mu.RUnlock()
-	if !e.ProcessAlive() || port <= 0 {
-		return "", errors.New("请先启动内核")
-	}
-	transport := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))})}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
-	return runChecks(ctx, client), nil
+// ExitCheck keeps the response and transport error separate. A reachable
+// public page alone does not establish account access or playback rights.
+type ExitCheck struct {
+	Service           string
+	Latency           time.Duration
+	Err               error
+	StatusCode        int
+	Summary           string
+	Accessible        bool
+	IP, Location, Org string
 }
 
 var serviceChecks = []struct{ label, address string }{
-	{"IP", "https://ipinfo.io/json"},
+	{"IP", "https://api.ipquery.io/?format=json"},
 	{"Google", "https://www.gstatic.com/generate_204"},
 	{"GitHub", "https://github.com/"},
 	{"YouTube Premium", "https://www.youtube.com/premium"},
@@ -41,70 +39,145 @@ var serviceChecks = []struct{ label, address string }{
 	{"ChatGPT", "https://chatgpt.com/"},
 }
 
-func runChecks(ctx context.Context, client *http.Client) string {
-	lines := make([]string, len(serviceChecks))
+// PendingExitChecks lists the targets in display order without network access.
+func PendingExitChecks() []ExitCheck {
+	checks := make([]ExitCheck, len(serviceChecks))
+	for i, service := range serviceChecks {
+		checks[i].Service = service.label
+	}
+	return checks
+}
+
+// CheckExit returns the plain-text report for callers that do not render rows.
+func (e *Engine) CheckExit(ctx context.Context) (string, error) {
+	checks, err := e.CheckExitDetails(ctx)
+	if err != nil {
+		return "", err
+	}
+	lines := make([]string, len(checks))
+	for i, r := range checks {
+		if r.Err != nil {
+			lines[i] = r.Service + " · " + r.Err.Error()
+			continue
+		}
+		text := r.Summary
+		switch {
+		case r.IP != "":
+			text = strings.TrimSpace(r.IP + "  " + r.Location + "  " + r.Org)
+		case r.StatusCode < 200 || r.StatusCode >= 300:
+			text = fmt.Sprintf("HTTP %d · %s", r.StatusCode, text)
+		case r.Accessible && r.Service == "Netflix":
+			text += "，播放需账号验证"
+		case r.Accessible && r.Service == "ChatGPT":
+			text += "，账号权限未检测"
+		}
+		lines[i] = fmt.Sprintf("%s   %s   (%d ms)", r.Service, text, r.Latency.Milliseconds())
+	}
+	return strings.Join(lines, "\n\n"), nil
+}
+
+// CheckExitDetails uses only the running mixed listener. A failed request must
+// never fall back to the application's own network.
+func (e *Engine) CheckExitDetails(ctx context.Context) ([]ExitCheck, error) {
+	e.mu.RLock()
+	port := e.appliedPort
+	e.mu.RUnlock()
+	if !e.ProcessAlive() || port <= 0 {
+		return nil, errors.New("请先启动内核")
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))})}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	return runChecks(ctx, client), nil
+}
+
+func runChecks(ctx context.Context, client *http.Client) []ExitCheck {
+	results := PendingExitChecks()
 	var wg sync.WaitGroup
 	for i, service := range serviceChecks {
 		wg.Go(func() {
+			result := &results[i]
 			start := time.Now()
 			req, err := http.NewRequestWithContext(ctx, "GET", service.address, nil)
 			if err != nil {
-				lines[i] = err.Error()
+				result.Err = err
 				return
 			}
 			req.Header.Set("Accept-Language", "en-US")
 			resp, err := client.Do(req)
 			if err != nil {
-				lines[i] = service.label + " · " + err.Error()
+				result.Err = err
 				return
 			}
 			defer resp.Body.Close()
 			data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			if err != nil {
-				lines[i] = service.label + " · " + err.Error()
+				result.Err = err
 				return
 			}
-			lines[i] = fmt.Sprintf("%s   %s   (%d ms)", service.label, checkResult(service.label, resp.StatusCode, data), time.Since(start).Milliseconds())
+			result.Latency = time.Since(start)
+			result.StatusCode = resp.StatusCode
+			result.Summary, result.Accessible = result.classify(data)
 		})
 	}
 	wg.Wait()
-	return strings.Join(lines, "\n\n")
+	return results
 }
 
-func checkResult(label string, status int, body []byte) string {
+func (r *ExitCheck) classify(body []byte) (string, bool) {
+	if r.StatusCode == http.StatusTooManyRequests {
+		return "请求过多", false
+	}
 	text := strings.ToLower(string(body))
-	if status == 451 || strings.Contains(text, "not available in your country") || strings.Contains(text, "not available in your region") || strings.Contains(text, "unsupported_country_region_territory") {
-		return "地区受限"
+	if r.StatusCode == 451 || strings.Contains(text, "not available in your country") || strings.Contains(text, "not available in your region") || strings.Contains(text, "unsupported_country_region_territory") {
+		return "地区受限", false
 	}
-	if status < 200 || status >= 300 {
-		return fmt.Sprintf("HTTP %d · 无法确认", status)
+	if r.StatusCode < 200 || r.StatusCode >= 300 {
+		return "无法确认", false
 	}
-	switch label {
+	switch r.Service {
 	case "IP":
-		var result struct{ IP, City, Region, Country, Org string }
-		if json.Unmarshal(body, &result) != nil || net.ParseIP(result.IP) == nil {
-			return "出口信息不可用"
+		var info struct {
+			IP       string
+			Location struct {
+				CountryCode          string `json:"country_code"`
+				Country, State, City string
+			}
+			ISP struct{ ASN, Org, ISP string }
 		}
-		return strings.Join([]string{result.IP, result.Country, result.Region, result.City, result.Org}, "  ")
+		if json.Unmarshal(body, &info) != nil || net.ParseIP(info.IP) == nil {
+			return "出口信息不可用", false
+		}
+		r.IP = info.IP
+		r.Org = strings.TrimSpace(info.ISP.ASN + " " + cmp.Or(info.ISP.Org, info.ISP.ISP))
+		loc := info.Location
+		places := []string{}
+		for _, place := range []string{cmp.Or(loc.CountryCode, loc.Country), loc.State, loc.City} {
+			if place != "" && (len(places) == 0 || places[len(places)-1] != place) {
+				places = append(places, place)
+			}
+		}
+		r.Location = strings.Join(places, " · ")
+		return "可访问", true
 	case "Netflix":
 		if strings.Contains(text, "80018499") && strings.Contains(text, "og:title") {
-			return "片目可访问，播放需账号验证"
+			return "片目可访问", true
 		}
 	case "YouTube Premium":
 		if strings.Contains(text, "premium is not available") {
-			return "地区受限"
+			return "地区受限", false
 		}
 		if strings.Contains(text, "purchasebutton") || strings.Contains(text, "start trial") {
-			return "可访问订阅入口"
+			return "入口可访问", true
 		}
 	case "ChatGPT":
 		if strings.Contains(text, "chatgpt") && !strings.Contains(text, "challenge-platform") {
-			return "首页可访问，账号权限未检测"
+			return "首页可访问", true
 		}
 	default:
-		return "可访问"
+		return "可访问", true
 	}
-	return "页面可达，解锁状态未知"
+	return "解锁状态未知", false
 }
 
 // Redact credentials and remote URLs before displaying the applied YAML.

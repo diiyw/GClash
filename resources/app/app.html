@@ -777,6 +777,67 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 #tools-dialog select { min-width: 0; }
 #tools-dialog .row > select { flex: 1; }
 .tool-output { height: 295px; overflow: hidden; }
+/* Exit checks share the tools shell, with a single close action in the header. */
+#open-checks, #check-start, #set-save { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0 12px; }
+#open-checks { background: #eaf2ff; color: #235cb4; border-color: #aecaf4; }
+#open-checks:hover { background: #d9e9ff; }
+.theme-dark #open-checks { background: #263d5d; color: #a4c7ff; border-color: #5275a6; }
+.theme-dark #open-checks:hover { background: #344e74; }
+#open-checks img, #check-start img, #set-save img, .check-icon { width: 16px; height: 16px; }
+#open-checks > *, #check-start > *, #set-save > *, .check-row * { pointer-events: none; }
+#tools-dialog[data-page=checks] .network-dialog { width: 560px; height: 470px; gap: 10px; }
+#tools-dialog[data-page=checks] #tools-actions, #tools-dialog[data-page=checks] #tools-status:empty { display: none; }
+#check-globe { width: 20px; height: 20px; }
+#tools-dialog #tools-checks { gap: 9px; }
+#check-ip, .check-detail, .check-mark, .operation-badge { background: #f3f7fc; border: 1px solid #dbe4f1; border-radius: 8px; }
+.theme-dark #check-ip, .theme-dark .check-detail, .theme-dark .check-mark, .theme-dark .operation-badge { background: #152031; border-color: #34465e; }
+#check-ip { padding: 10px 12px; min-height: 64px; display: flex; flex-direction: column; justify-content: center; }
+#check-ip-value { display: block; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+#check-ip-meta { line-height: 18px; text-align: right; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#check-ip-main { flex: 1; min-width: 0; }
+#check-start { flex-shrink: 0; }
+#check-start:disabled { opacity: .75; cursor: default; }
+.check-row { width: 100%; min-height: 44px; padding: 5px 2px; text-align: left; }
+#check-list > div { border-bottom: 1px solid #e2e9f3; }
+.theme-dark #check-list > div { border-color: #34455a; }
+.check-row:disabled { cursor: default; opacity: 1; }
+.check-row:enabled:hover { background: #edf4fc; }
+.theme-dark .check-row:enabled:hover { background: #263950; }
+.check-mark, .operation-badge { display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.check-mark { width: 26px; height: 26px; border-radius: 7px; }
+.check-name { flex: 1; min-width: 0; }
+.check-status { display: flex; align-items: center; width: 115px; gap: 5px; font-size: 12px; }
+.check-ok { color: #087759; }
+.check-warn { color: #925609; }
+.check-error { color: #bf3640; }
+.theme-dark .check-ok { color: #63dfc1; }
+.theme-dark .check-warn { color: #f6c16f; }
+.theme-dark .check-error { color: #ff929b; }
+.check-arrow { width: 12px; height: 12px; }
+[aria-expanded=true] .check-arrow { transform: rotate(180deg); }
+.check-detail { padding: 8px 10px; font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+#check-ip-error > * { pointer-events: none; }
+#check-ip-error { display: flex; align-items: center; gap: 6px; }
+#check-note { line-height: 18px; }
+#operation-dialog { z-index: 60; }
+#operation-dialog .dialog { width: 330px; border-color: #7397cb; }
+#operation-dialog h2 { margin: 0; }
+#operation-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#operation-info { max-height: 150px; overflow-y: auto; margin-top: 4px; line-height: 18px; }
+.operation-badge { width: 44px; height: 44px; border-radius: 10px; }
+.operation-badge img { width: 26px; height: 26px; }
+#operation-actions { margin-top: 16px; justify-content: flex-end; }
+@media (max-width: 520px) {
+  #tools-dialog[data-page=checks] .network-dialog { padding: 12px; }
+  .check-row { gap: 6px; }
+  .check-status { width: 104px; }
+}
+@media (max-width: 410px) {
+  #check-ip .row { flex-wrap: wrap; }
+  #check-ip-meta { flex-basis: 100%; text-align: left; }
+  .check-time, .check-mark { display: none; }
+  #open-checks { padding: 0 7px; }
+}
 #net-pac-script { height: 142px; overflow: hidden; }
 #chain-list { display: flex; flex-direction: column; gap: 6px; }
 .chain-step { padding: 6px 10px; border: 1px solid #869bb7; border-radius: 8px; }
@@ -842,7 +903,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     <section id="view-overview" class="view">
       <div class="view-head overview-head">
         <h1 id="lang-12">连接总览</h1>
-        <div class="row"><button id="open-checks" class="ghost">出口与解锁</button><span class="mode-label" id="lang-14">代理模式</span>
+        <div class="row"><button id="open-checks" class="ghost" aria-haspopup="dialog"><img src="icons/globe.svg" alt=""><span id="open-checks-label">出口与解锁</span></button><span class="mode-label" id="lang-14">代理模式</span>
           <div class="pills">
             <button id="mode-rule" class="pill">规则</button>
             <button id="mode-global" class="pill">全局</button>
@@ -1081,7 +1142,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
         <h1 id="lang-91">设置</h1>
         <div class="row">
           <button id="app-quit" class="ghost" hidden>退出 GClash</button>
-          <button id="set-save" class="primary" hidden>保存并应用</button>
+          <button id="set-save" class="primary" hidden><img id="set-save-icon" src="icons/save.svg" alt=""><span id="set-save-label">保存并应用</span></button>
         </div>
       </div>
       <div class="row settings-bar">
@@ -1342,9 +1403,21 @@ input::placeholder, textarea::placeholder { color: #677a91; }
     </div>
   </section>
 
+  <section id="operation-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="operation-title" hidden>
+    <div class="dialog">
+      <div class="row" role="status" aria-live="polite">
+        <div class="operation-badge"><img id="operation-icon" src="icons/progress.svg" alt=""></div>
+        <div id="operation-copy"><h2 id="operation-title"></h2><div class="status-line" id="operation-info"></div></div>
+      </div>
+      <div class="row" id="operation-actions" hidden>
+        <button class="ghost" id="operation-close">返回</button><button class="primary" id="operation-retry">重试</button>
+      </div>
+    </div>
+  </section>
+
   <section id="tools-dialog" class="dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="tools-title" hidden>
     <div class="dialog network-dialog">
-      <div class="row"><h2 id="tools-title">工具</h2><span class="spacer"></span><button id="tools-close" class="icon-btn" aria-label="关闭">×</button></div>
+      <div class="row"><img id="check-globe" src="icons/globe.svg" alt="" hidden><h2 id="tools-title">工具</h2><span class="spacer"></span><button id="tools-close" class="icon-btn" aria-label="关闭">×</button></div>
       <div class="network-form">
         <div class="tool-section" id="tools-providers" hidden>
           <div class="row"><select id="provider-choice" aria-label="代理提供者"></select><button id="provider-refresh" class="ghost">更新所选</button><button id="provider-all" class="ghost">全部更新</button></div>
@@ -1369,9 +1442,20 @@ input::placeholder, textarea::placeholder { color: #677a91; }
           <div class="status-line" id="lang-206">{{proxy}} 会替换为主机和混合端口。使用 PAC 时由脚本决定绕过规则。</div>
         </div>
         <div class="tool-section" id="tools-checks" hidden>
-          <div class="status-line" id="lang-207">经当前内核规则访问 IPinfo、Google、GitHub、YouTube、Netflix 和 ChatGPT。仅检测公开页面，不验证账号或实际播放。</div>
-          <button id="check-start" class="primary">开始检测</button>
-          <textarea class="tool-output" id="check-output" readonly></textarea>
+          <div id="check-ip">
+            <div class="row">
+              <div id="check-ip-main"><div class="status-line" id="check-ip-label">出口 IP · IPQuery</div><span id="check-ip-value"></span></div>
+              <div class="status-line" id="check-ip-meta"><div id="check-ip-location"></div><div id="check-ip-org"></div></div>
+              <button id="check-ip-error" aria-controls="check-ip-detail" class="check-error" hidden><span id="check-ip-reason"></span><img class="check-arrow" src="icons/caret-down.svg" alt=""></button>
+            </div>
+            <div class="check-detail" id="check-ip-detail" hidden></div>
+          </div>
+          <div class="row">
+            <span id="check-summary" class="status-line" role="status"></span><span class="spacer"></span>
+            <button id="check-start" class="primary"><img id="check-run-icon" src="icons/check-refresh.svg" alt=""><span id="check-start-label">开始检测</span></button>
+          </div>
+          <div id="check-list"></div>
+          <div class="status-line" id="check-note">按当前内核规则访问公开页面，不验证账号权限或实际播放。</div>
         </div>
         <div class="tool-section" id="tools-report" hidden>
           <div class="row"><button id="report-state" class="ghost">运行状态</button><button id="report-config" class="ghost">配置预览（已隐藏常见凭据）</button></div>
@@ -1391,7 +1475,7 @@ input::placeholder, textarea::placeholder { color: #677a91; }
         </div>
       </div>
       <div id="tools-status" class="status-line" role="status"></div>
-      <div class="row"><span class="spacer"></span><button class="ghost" id="tools-cancel">关闭</button><button class="primary" id="tools-save">保存并应用</button></div>
+      <div class="row" id="tools-actions"><span class="spacer"></span><button class="ghost" id="tools-cancel">关闭</button><button class="primary" id="tools-save">保存并应用</button></div>
     </div>
   </section>
 
@@ -1480,6 +1564,15 @@ input::placeholder, textarea::placeholder { color: #677a91; }
 </div>
 
 <div hidden>
+  <div id="check-template">
+    <button class="row check-row" id="check-toggle">
+      <span class="check-mark"><img id="check-logo" class="check-icon" alt=""></span>
+      <span class="check-name" id="check-name"></span>
+      <span class="check-time status-line" id="check-time"></span>
+      <span class="check-status" id="check-status"><img id="check-icon" class="check-icon" alt=""><span id="check-text"></span><img class="check-arrow" id="check-arrow" src="icons/caret-down.svg" alt=""></span>
+    </button>
+    <div id="check-detail" class="check-detail" hidden></div>
+  </div>
   <div id="list-empty-template" class="list-empty"></div>
   <div id="proxy-bypass-chip-template" class="proxy-bypass-chip">
     <span id="proxy-bypass-chip-text"></span><button id="proxy-bypass-chip-remove" type="button">×</button>
